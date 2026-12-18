@@ -59,9 +59,9 @@ export default function CoopPage() {
   // Ref to track that we're intentionally starting the game (not closing to go home)
   const isStartingGameRef = useRef(false);
 
-  // Handle exit from game - navigate back to homepage
+  // Handle exit from game - navigate back to the city landing page
   const handleExitGame = () => {
-    router.push('/');
+    router.push('/city');
   };
 
   // Handle co-op game start
@@ -101,11 +101,11 @@ export default function CoopPage() {
     setShowCoopModal(false);
   };
 
-  // Handle modal close - go back to homepage if not connected
+  // Handle modal close - go back to the city landing page if not connected
   const handleModalClose = (open: boolean) => {
     // Don't redirect if we're intentionally starting the game
     if (!open && !showGame && !isStartingGameRef.current) {
-      router.push('/');
+      router.push('/city');
     }
     setShowCoopModal(open);
   };

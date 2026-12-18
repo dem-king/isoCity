@@ -21,22 +21,22 @@ const dmSans = DM_Sans({
 export const metadata: Metadata = {
   metadataBase: new URL('https://iso-city.com'),
   title: {
-    default: '大帅哥城市 — 大都会城市建造',
-    template: '大帅哥城市 — %s',
+    default: 'ISO 世界 — 游戏大厅',
+    template: 'ISO 世界 — %s',
   },
-  description: '细节丰富的等距视角城市建造游戏。规划大都会、管理资源，看汽车、飞机、直升机、船只与火车穿梭其间。',
+  description: '一个入口，两个世界：在《大帅哥城市》规划你的大都会，或在《IsoCoaster》打造你的过山车乐园。',
   openGraph: {
-    title: '大帅哥城市 — 大都会城市建造',
-    description: '细节丰富的等距视角城市建造游戏。规划大都会、管理资源，看汽车、飞机、直升机、船只与火车穿梭其间。',
+    title: 'ISO 世界 — 游戏大厅',
+    description: '一个入口，两个世界：在《大帅哥城市》规划你的大都会，或在《IsoCoaster》打造你的过山车乐园。',
     type: 'website',
-    siteName: '大帅哥城市',
+    siteName: 'ISO 世界',
     images: [
       {
         url: '/opengraph-image.png',
         width: 1179,
         height: 1406,
         type: 'image/png',
-        alt: '大帅哥城市 等距视角城市建造游戏截图'
+        alt: 'ISO 世界 等距视角游戏截图'
       }
     ],
   },
@@ -47,7 +47,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: '大帅哥城市'
+    title: 'ISO 世界'
   },
   formatDetection: {
     telephone: false

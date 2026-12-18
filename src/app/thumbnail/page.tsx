@@ -150,7 +150,9 @@ export default function ThumbnailPreview() {
   }, [pathParam]);
 
   const quickLinks = [
-    { label: 'Homepage', path: '/' },
+    { label: 'Game Hub', path: '/' },
+    { label: 'City', path: '/city' },
+    { label: 'Coaster', path: '/coaster' },
     { label: 'Co-op ABC12', path: '/coop/ABC12' },
     { label: 'Co-op XYZ99', path: '/coop/XYZ99' },
   ];

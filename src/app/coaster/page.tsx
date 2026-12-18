@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { CoasterProvider } from '@/context/CoasterContext';
 import { MultiplayerContextProvider, useMultiplayerOptional } from '@/context/MultiplayerContext';
@@ -421,12 +422,13 @@ function CoasterPageContent() {
                   加载示例
                 </Button>
 
-                <a
+                <Link
                   href="/"
+                  prefetch={false}
                   className="w-full text-center py-2 text-sm font-light tracking-wide text-white/40 hover:text-white/70 transition-colors duration-200"
                 >
-                  返回 大帅哥城市
-                </a>
+                  返回游戏大厅
+                </Link>
               </div>
 
               {/* Saved Parks */}

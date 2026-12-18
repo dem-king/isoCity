@@ -64,8 +64,9 @@ Made with [Cursor](https://cursor.com).
     ```
 
 4.  **Open the game**
-    Visit [http://localhost:3000](http://localhost:3000) to play IsoCity. 
-    Visit [http://localhost:3000/coaster](http://localhost:3000/coaster) for IsoCoaster.
+    Visit [http://localhost:3000](http://localhost:3000) for the game hub (ISO WORLD) and choose a world:
+    - [http://localhost:3000/city](http://localhost:3000/city) — IsoCity (city builder)
+    - [http://localhost:3000/coaster](http://localhost:3000/coaster) — IsoCoaster (theme park builder)
 
 ## Contributing
 

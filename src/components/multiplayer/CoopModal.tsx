@@ -188,8 +188,8 @@ export function CoopModal({
     setWaitingForState(false);
     setIsLoading(false);
     leaveRoom();
-    // Clear the URL parameter
-    window.history.replaceState({}, '', '/');
+    // Clear the room code from the URL
+    window.history.replaceState({}, '', '/city');
     setMode('select');
   };
 
@@ -258,7 +258,7 @@ export function CoopModal({
             </Button>
             <Button
               onClick={() => {
-                window.location.href = '/';
+                window.location.href = '/city';
               }}
               variant="ghost"
               className="w-full py-4 text-base font-light text-slate-500 hover:text-white hover:bg-transparent"

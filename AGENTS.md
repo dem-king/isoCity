@@ -9,6 +9,10 @@
 ## Architecture
 Next.js 16 + React 19 isometric city-builder game with canvas rendering.
 - `src/app/` - Next.js App Router pages
+  - `src/app/page.tsx` - Unified game hub / launcher (choose a game)
+  - `src/app/city/page.tsx` - IsoCity landing page + game
+  - `src/app/coaster/page.tsx` - IsoCoaster landing page + game
+  - `src/app/coop/[roomCode]/` and `src/app/coaster/coop/[roomCode]/` - co-op rooms
 - `src/components/` - React components (Game.tsx is main entry, `game/` for game UI, `buildings/` for building renderers, `ui/` for shadcn components)
 - `src/context/` - React context (GameContext for global state)
 - `src/hooks/` - Custom hooks (useMobile, useCheatCodes)
