@@ -956,7 +956,7 @@ export function countRoadTiles(
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
       const type = grid[y][x].building.type;
-      if (type === 'road' || type === 'bridge') {
+      if (type === 'road' || type === 'road_oneway' || type === 'bridge') {
         count++;
       }
     }

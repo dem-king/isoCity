@@ -119,7 +119,7 @@ export function useBuildingHelpers(
     const isRoad = (checkX: number, checkY: number): boolean => {
       if (checkX < 0 || checkY < 0 || checkX >= gridSize || checkY >= gridSize) return false;
       const type = grid[checkY][checkX].building.type;
-      return type === 'road' || type === 'bridge';
+      return type === 'road' || type === 'road_oneway' || type === 'bridge';
     };
     
     // Second pass: compute all derived metadata
@@ -158,6 +158,8 @@ export function useBuildingHelpers(
           buildingType !== 'empty' &&
           buildingType !== 'water' &&
           buildingType !== 'road' &&
+          buildingType !== 'road_oneway' &&
+          buildingType !== 'pedestrian_path' &&
           buildingType !== 'bridge' &&
           buildingType !== 'rail' &&
           buildingType !== 'tree';
@@ -285,7 +287,9 @@ export function useBuildingHelpers(
     if (tile.building.type !== 'empty' && 
         tile.building.type !== 'grass' && 
         tile.building.type !== 'water' && 
-        tile.building.type !== 'road' && 
+        tile.building.type !== 'road' &&
+        tile.building.type !== 'road_oneway' &&
+        tile.building.type !== 'pedestrian_path' &&
         tile.building.type !== 'rail' && 
         tile.building.type !== 'tree') {
       const size = sizeOf(tile.building.type);
@@ -308,6 +312,8 @@ export function useBuildingHelpers(
                 originTile.building.type !== 'grass' &&
                 originTile.building.type !== 'water' &&
                 originTile.building.type !== 'road' &&
+                originTile.building.type !== 'road_oneway' &&
+                originTile.building.type !== 'pedestrian_path' &&
                 originTile.building.type !== 'tree') {
               const size = sizeOf(originTile.building.type);
               

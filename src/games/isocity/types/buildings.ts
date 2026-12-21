@@ -3,7 +3,7 @@
  */
 
 export type BuildingType =
-  | 'empty' | 'grass' | 'water' | 'road' | 'bridge' | 'rail' | 'tree'
+  | 'empty' | 'grass' | 'water' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bridge' | 'rail' | 'tree'
   // Residential
   | 'house_small' | 'house_medium' | 'mansion' | 'apartment_low' | 'apartment_high'
   // Commercial
@@ -26,7 +26,13 @@ export type BuildingType =
   | 'mini_golf_course' | 'bleachers_field' | 'go_kart_track' | 'amphitheater'
   | 'greenhouse_garden' | 'animal_pens_farm' | 'cabin_house' | 'campground'
   | 'marina_docks_small' | 'pier_large' | 'roller_coaster_small'
-  | 'community_garden' | 'pond_park' | 'park_gate' | 'mountain_lodge' | 'mountain_trailhead';
+  | 'community_garden' | 'pond_park' | 'park_gate' | 'mountain_lodge' | 'mountain_trailhead'
+  // Services-2 sprite sheet (research / utility / industrial / military)
+  | 'satellite_station' | 'research_lab' | 'data_center' | 'nuclear_plant' | 'future_city'
+  | 'recycling_center' | 'logistics_center' | 'industrial_complex' | 'chemical_plant' | 'eco_factory'
+  | 'sewage_treatment' | 'water_treatment' | 'water_recycling' | 'green_energy_plant' | 'desalination_plant'
+  | 'military_base' | 'army_barracks' | 'tank_factory' | 'military_airport' | 'shield_dome'
+  | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex';
 
 export type BridgeType = 'small' | 'medium' | 'large' | 'suspension';
 export type BridgeOrientation = 'ns' | 'ew';
@@ -64,6 +70,8 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   grass: { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 0 },
   water: { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 5 },
   road: { maxPop: 0, maxJobs: 0, pollution: 2, landValue: 0 },
+  road_oneway: { maxPop: 0, maxJobs: 0, pollution: 2, landValue: 0 },
+  pedestrian_path: { maxPop: 0, maxJobs: 0, pollution: -3, landValue: 6 },
   bridge: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 5 },
   rail: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: -2 },
   tree: { maxPop: 0, maxJobs: 0, pollution: -5, landValue: 2 },
@@ -126,4 +134,29 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   park_gate: { maxPop: 0, maxJobs: 1, pollution: -2, landValue: 8 },
   mountain_lodge: { maxPop: 0, maxJobs: 15, pollution: -5, landValue: 35 },
   mountain_trailhead: { maxPop: 0, maxJobs: 2, pollution: -10, landValue: 15 },
+  satellite_station: { maxPop: 0, maxJobs: 30, pollution: 0, landValue: 25 },
+  research_lab: { maxPop: 0, maxJobs: 70, pollution: 0, landValue: 40 },
+  data_center: { maxPop: 0, maxJobs: 90, pollution: 2, landValue: 45 },
+  nuclear_plant: { maxPop: 0, maxJobs: 120, pollution: 12, landValue: -5 },
+  future_city: { maxPop: 0, maxJobs: 180, pollution: 2, landValue: 90 },
+  recycling_center: { maxPop: 0, maxJobs: 35, pollution: -8, landValue: 15 },
+  logistics_center: { maxPop: 0, maxJobs: 80, pollution: 8, landValue: 10 },
+  industrial_complex: { maxPop: 0, maxJobs: 140, pollution: 25, landValue: -8 },
+  chemical_plant: { maxPop: 0, maxJobs: 110, pollution: 45, landValue: -20 },
+  eco_factory: { maxPop: 0, maxJobs: 95, pollution: 5, landValue: 20 },
+  sewage_treatment: { maxPop: 0, maxJobs: 25, pollution: 4, landValue: -5 },
+  water_treatment: { maxPop: 0, maxJobs: 25, pollution: 0, landValue: 15 },
+  water_recycling: { maxPop: 0, maxJobs: 20, pollution: -5, landValue: 18 },
+  green_energy_plant: { maxPop: 0, maxJobs: 60, pollution: -15, landValue: 30 },
+  desalination_plant: { maxPop: 0, maxJobs: 55, pollution: 5, landValue: 20 },
+  military_base: { maxPop: 0, maxJobs: 120, pollution: 5, landValue: 10 },
+  army_barracks: { maxPop: 0, maxJobs: 60, pollution: 2, landValue: 5 },
+  tank_factory: { maxPop: 0, maxJobs: 150, pollution: 30, landValue: -12 },
+  military_airport: { maxPop: 0, maxJobs: 140, pollution: 15, landValue: 15 },
+  shield_dome: { maxPop: 0, maxJobs: 100, pollution: 0, landValue: 70 },
+  prison: { maxPop: 0, maxJobs: 80, pollution: 5, landValue: -10 },
+  heavy_factory: { maxPop: 0, maxJobs: 160, pollution: 40, landValue: -15 },
+  construction_site: { maxPop: 0, maxJobs: 40, pollution: 12, landValue: -5 },
+  aircraft_hangar: { maxPop: 0, maxJobs: 90, pollution: 10, landValue: 15 },
+  high_tech_complex: { maxPop: 0, maxJobs: 200, pollution: 0, landValue: 85 },
 };

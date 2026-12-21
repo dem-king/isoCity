@@ -6,6 +6,7 @@ import { useGame } from '@/context/GameContext';
 import { Tool, TOOL_INFO } from '@/types/game';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { BuildingThumb } from '@/components/game/BuildingThumb';
 import {
   CloseIcon,
   RoadIcon,
@@ -58,6 +59,26 @@ const CategoryIcons: Record<string, React.ReactNode> = {
     </svg>
   ),
   'PARKS': <TreeIcon size={20} />,
+  'RESIDENTIAL': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M3 11l9-8 9 8" />
+      <path d="M5 10v10h14V10" />
+      <rect x="9" y="14" width="6" height="6" />
+    </svg>
+  ),
+  'COMMERCIAL': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M3 9h18l-1.5-5h-15L3 9z" />
+      <path d="M5 9v11h14V9" />
+      <path d="M9 20v-6h6v6" />
+    </svg>
+  ),
+  'INDUSTRIAL': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M3 20V9l6 4V9l6 4V4h6v16H3z" />
+      <path d="M7 20v-4M12 20v-4M17 20v-4" />
+    </svg>
+  ),
   'SPORTS': (
     <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <circle cx="12" cy="12" r="10" />
@@ -202,6 +223,11 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'ZONING': msg('Zoning'),
   'UTILITIES': msg('Utilities'),
   'SERVICES': msg('Services'),
+  'RESIDENTIAL': msg('住宅'),
+  'COMMERCIAL': msg('商业'),
+  'INDUSTRIAL': msg('工业'),
+  'RESEARCH': msg('科研'),
+  'MILITARY': msg('军事'),
   'PARKS': msg('Parks'),
   'SPORTS': msg('Sports'),
   'WATERFRONT': msg('Waterfront'),
@@ -227,16 +253,21 @@ const UI_LABELS = {
 };
 
 const toolCategories = {
-  'TOOLS': ['select', 'bulldoze', 'road', 'rail', 'subway'] as Tool[],
+  'TOOLS': ['select', 'bulldoze', 'road', 'road_oneway', 'pedestrian_path', 'rail', 'subway'] as Tool[],
   'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   'ZONING': ['zone_dezone', 'zone_water', 'zone_land'] as Tool[],
-  'UTILITIES': ['power_plant', 'water_tower', 'subway_station', 'rail_station'] as Tool[],
+  'UTILITIES': ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
   'SERVICES': ['police_station', 'fire_station', 'hospital', 'school', 'university'] as Tool[],
+  'RESIDENTIAL': ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high'] as Tool[],
+  'COMMERCIAL': ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'] as Tool[],
+  'INDUSTRIAL': ['factory_small', 'factory_medium', 'factory_large', 'warehouse', 'industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar'] as Tool[],
+  'RESEARCH': ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex'] as Tool[],
+  'MILITARY': ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'] as Tool[],
   'PARKS': ['park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead'] as Tool[],
   'SPORTS': ['tennis', 'basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field'] as Tool[],
   'WATERFRONT': ['marina_docks_small', 'pier_large'] as Tool[],
   'COMMUNITY': ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[],
-  'SPECIAL': ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park'] as Tool[],
+  'SPECIAL': ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
 };
 
 type OverlayMode = 'none' | 'power' | 'water' | 'fire' | 'police' | 'health' | 'education' | 'subway';
@@ -248,7 +279,7 @@ interface MobileToolbarProps {
 }
 
 export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMode }: MobileToolbarProps) {
-  const { state, setTool, expandCity, shrinkCity } = useGame();
+  const { state, setTool, expandCity, shrinkCity, currentSpritePack } = useGame();
   const { selectedTool, stats } = state;
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
   const [showMenu, setShowMenu] = useState(false);
@@ -585,6 +616,7 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
                               disabled={!canAfford && info.cost > 0}
                               onClick={() => handleToolSelect(tool, true)}
                             >
+                              <BuildingThumb tool={tool} pack={currentSpritePack} size={32} />
                               <span className="flex-1 text-left">{m(info.name)}</span>
                               {info.cost > 0 && (
                                 <span className={`text-xs font-mono ${canAfford ? 'text-green-400' : 'text-red-400'}`}>

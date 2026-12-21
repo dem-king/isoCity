@@ -473,28 +473,28 @@ export function hasRoadAtEdge(grid: Tile[][], gridSize: number, direction: 'nort
       // Check top edge (y = 0)
       for (let x = 0; x < gridSize; x++) {
         const type = grid[0][x].building.type;
-        if (type === 'road' || type === 'bridge') return true;
+        if (isCarRoadType(type) || type === 'bridge') return true;
       }
       return false;
     case 'south':
       // Check bottom edge (y = gridSize - 1)
       for (let x = 0; x < gridSize; x++) {
         const type = grid[gridSize - 1][x].building.type;
-        if (type === 'road' || type === 'bridge') return true;
+        if (isCarRoadType(type) || type === 'bridge') return true;
       }
       return false;
     case 'east':
       // Check right edge (x = gridSize - 1)
       for (let y = 0; y < gridSize; y++) {
         const type = grid[y][gridSize - 1].building.type;
-        if (type === 'road' || type === 'bridge') return true;
+        if (isCarRoadType(type) || type === 'bridge') return true;
       }
       return false;
     case 'west':
       // Check left edge (x = 0)
       for (let y = 0; y < gridSize; y++) {
         const type = grid[y][0].building.type;
-        if (type === 'road' || type === 'bridge') return true;
+        if (isCarRoadType(type) || type === 'bridge') return true;
       }
       return false;
   }
@@ -703,7 +703,7 @@ export function getRoadAdjacency(
     const checkX = x + dx;
     const checkY = y + height;
     const checkType = grid[checkY]?.[checkX]?.building.type;
-    if (checkY < gridSize && (checkType === 'road' || checkType === 'bridge')) {
+    if (checkY < gridSize && (isCarRoadType(checkType) || checkType === 'bridge')) {
       roadOnSouthOrEast = true;
       break;
     }
@@ -715,7 +715,7 @@ export function getRoadAdjacency(
       const checkX = x + width;
       const checkY = y + dy;
       const checkType = grid[checkY]?.[checkX]?.building.type;
-      if (checkX < gridSize && (checkType === 'road' || checkType === 'bridge')) {
+      if (checkX < gridSize && (isCarRoadType(checkType) || checkType === 'bridge')) {
         roadOnSouthOrEast = true;
         break;
       }
@@ -727,7 +727,7 @@ export function getRoadAdjacency(
     const checkX = x + dx;
     const checkY = y - 1;
     const checkType = grid[checkY]?.[checkX]?.building.type;
-    if (checkY >= 0 && (checkType === 'road' || checkType === 'bridge')) {
+    if (checkY >= 0 && (isCarRoadType(checkType) || checkType === 'bridge')) {
       roadOnNorthOrWest = true;
       break;
     }
@@ -739,7 +739,7 @@ export function getRoadAdjacency(
       const checkX = x - 1;
       const checkY = y + dy;
       const checkType = grid[checkY]?.[checkX]?.building.type;
-      if (checkX >= 0 && (checkType === 'road' || checkType === 'bridge')) {
+      if (checkX >= 0 && (isCarRoadType(checkType) || checkType === 'bridge')) {
         roadOnNorthOrWest = true;
         break;
       }
@@ -768,7 +768,7 @@ function createTile(x: number, y: number, buildingType: BuildingType = 'grass'):
 }
 
 // Building types that don't require construction (already complete when placed)
-const NO_CONSTRUCTION_TYPES: BuildingType[] = ['grass', 'empty', 'water', 'road', 'bridge', 'tree'];
+const NO_CONSTRUCTION_TYPES: BuildingType[] = ['grass', 'empty', 'water', 'road', 'road_oneway', 'pedestrian_path', 'bridge', 'tree'];
 
 function createBuilding(type: BuildingType): Building {
   // Buildings that don't require construction start at 100% complete
@@ -863,10 +863,18 @@ function isWaterTile(grid: Tile[][], gridSize: number, x: number, y: number): bo
 }
 
 /** Check if a tile at position is a road or bridge */
+export function isCarRoadType(type: BuildingType): boolean {
+  return type === 'road' || type === 'road_oneway';
+}
+
+export function isPathTile(type: BuildingType): boolean {
+  return isCarRoadType(type) || type === 'pedestrian_path';
+}
+
 function isRoadOrBridgeTile(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const type = grid[y][x].building.type;
-  return type === 'road' || type === 'bridge';
+  return isCarRoadType(type) || type === 'bridge';
 }
 
 /** Bridge opportunity data */
@@ -1501,7 +1509,7 @@ function hasRoadAccess(
 
       const neighbor = grid[ny][nx];
 
-      if (neighbor.building.type === 'road' || neighbor.building.type === 'bridge') {
+      if (isCarRoadType(neighbor.building.type) || neighbor.building.type === 'bridge') {
         return true;
       }
 
@@ -1525,7 +1533,7 @@ function evolveBuilding(grid: Tile[][], x: number, y: number, services: ServiceC
   const zone = tile.zone;
 
   // Only evolve zoned tiles with real buildings
-  if (zone === 'none' || building.type === 'grass' || building.type === 'water' || building.type === 'road' || building.type === 'bridge') {
+  if (zone === 'none' || building.type === 'grass' || building.type === 'water' || isPathTile(building.type) || building.type === 'bridge') {
     return building;
   }
 
@@ -2551,6 +2559,18 @@ const BUILDING_SIZES: Partial<Record<BuildingType, { width: number; height: numb
   mountain_trailhead: { width: 3, height: 3 },
   // Transportation
   rail_station: { width: 2, height: 2 },
+  // Services-2 sheet buildings with 2x2 footprints
+  nuclear_plant: { width: 2, height: 2 },
+  future_city: { width: 2, height: 2 },
+  industrial_complex: { width: 2, height: 2 },
+  chemical_plant: { width: 2, height: 2 },
+  eco_factory: { width: 2, height: 2 },
+  military_base: { width: 2, height: 2 },
+  army_barracks: { width: 2, height: 2 },
+  tank_factory: { width: 2, height: 2 },
+  military_airport: { width: 2, height: 2 },
+  shield_dome: { width: 2, height: 2 },
+  high_tech_complex: { width: 2, height: 2 },
 };
 
 // Get the size of a building (how many tiles it spans)
@@ -2634,7 +2654,7 @@ function isMergeableZoneTile(
   
   if (tile.zone !== zone) return false;
   if (tile.building.onFire) return false;
-  if (tile.building.type === 'water' || tile.building.type === 'road' || tile.building.type === 'bridge') return false;
+  if (tile.building.type === 'water' || isPathTile(tile.building.type) || tile.building.type === 'bridge') return false;
   
   // Always allow merging grass and trees - truly unoccupied tiles
   if (MERGEABLE_TILE_TYPES.has(tile.building.type)) {
@@ -2696,7 +2716,7 @@ function scoreFootprint(grid: Tile[][], originX: number, originY: number, width:
         const ny = gy + oy;
         if (nx >= 0 && ny >= 0 && nx < gridSize && ny < gridSize) {
           const adjacentType = grid[ny][nx].building.type;
-          if (adjacentType === 'road' || adjacentType === 'bridge') {
+          if (isCarRoadType(adjacentType) || adjacentType === 'bridge') {
             roadScore++;
           }
         }
@@ -2788,10 +2808,10 @@ export function placeBuilding(
 
   // Can't place roads on existing buildings (only allow on grass, tree, existing roads, or rail - rail+road creates combined tile)
   // Note: 'empty' tiles are part of multi-tile building footprints, so roads can't be placed there either
-  if (buildingType === 'road') {
-    const allowedTypes: BuildingType[] = ['grass', 'tree', 'road', 'rail'];
+  if (buildingType && isPathTile(buildingType)) {
+    const allowedTypes: BuildingType[] = ['grass', 'tree', 'road', 'road_oneway', 'pedestrian_path', 'rail'];
     if (!allowedTypes.includes(tile.building.type)) {
-      return state; // Can't place road on existing building
+      return state; // Can't place a path on an existing building
     }
   }
 
@@ -2804,10 +2824,10 @@ export function placeBuilding(
   }
 
   // Roads, bridges, and rail can be combined, but other buildings require clearing first
-  if (buildingType && buildingType !== 'road' && buildingType !== 'rail' && (tile.building.type === 'road' || tile.building.type === 'bridge')) {
+  if (buildingType && !isPathTile(buildingType) && buildingType !== 'rail' && (isPathTile(tile.building.type) || tile.building.type === 'bridge')) {
     return state;
   }
-  if (buildingType && buildingType !== 'road' && buildingType !== 'rail' && tile.building.type === 'rail') {
+  if (buildingType && !isPathTile(buildingType) && buildingType !== 'rail' && tile.building.type === 'rail') {
     return state;
   }
 
@@ -2880,7 +2900,7 @@ export function placeBuilding(
       // Can't place on water, existing buildings, or 'empty' tiles (part of multi-tile buildings)
       // Note: 'road' and 'rail' are included here so they can extend over existing roads/rails,
       // but non-road/rail buildings are already blocked from roads/rails by the checks above
-      const allowedTypes: BuildingType[] = ['grass', 'tree', 'road', 'rail'];
+      const allowedTypes: BuildingType[] = ['grass', 'tree', 'road', 'road_oneway', 'pedestrian_path', 'rail'];
       if (!allowedTypes.includes(tile.building.type)) {
         return state; // Can't place on existing building or part of multi-tile building
       }
@@ -3248,7 +3268,7 @@ export function generateRandomAdvancedCity(size: number = DEFAULT_GRID_SIZE, cit
   function createAdvancedBuilding(type: BuildingType): Building {
     return {
       type,
-      level: type === 'grass' || type === 'empty' || type === 'water' || type === 'road' || type === 'bridge' ? 0 : Math.floor(Math.random() * 3) + 3,
+      level: type === 'grass' || type === 'empty' || type === 'water' || isCarRoadType(type) || type === 'bridge' ? 0 : Math.floor(Math.random() * 3) + 3,
       population: 0,
       jobs: 0,
       powered: true,
@@ -3286,7 +3306,7 @@ export function generateRandomAdvancedCity(size: number = DEFAULT_GRID_SIZE, cit
     for (let dy = 0; dy < buildingSize.height; dy++) {
       for (let dx = 0; dx < buildingSize.width; dx++) {
         const tileType = grid[y + dy][x + dx].building.type;
-        if (tileType === 'road' || tileType === 'bridge') return false;
+        if (isCarRoadType(tileType) || tileType === 'bridge') return false;
       }
     }
     
@@ -3418,7 +3438,7 @@ export function generateRandomAdvancedCity(size: number = DEFAULT_GRID_SIZE, cit
         for (let dx = -2; dx <= 2 && !nearRoad; dx++) {
           const checkTile = grid[y + dy]?.[x + dx];
           const tileType = checkTile?.building.type;
-          if (tileType === 'road' || tileType === 'bridge') nearRoad = true;
+          if (isCarRoadType(tileType) || tileType === 'bridge') nearRoad = true;
         }
       }
       if (!nearRoad) continue;

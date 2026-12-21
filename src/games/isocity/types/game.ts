@@ -9,11 +9,14 @@ import { Stats, Budget, CityEconomy, HistoryPoint } from './economy';
 import { ServiceCoverage } from './services';
 
 export type Tool =
-  | 'select' | 'bulldoze' | 'road' | 'rail' | 'subway'
+  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'rail' | 'subway'
   | 'expand_city' | 'shrink_city' | 'tree'
   | 'zone_residential' | 'zone_commercial' | 'zone_industrial' | 'zone_dezone'
   | 'zone_water' | 'zone_land'
   | 'police_station' | 'fire_station' | 'hospital' | 'school' | 'university'
+  | 'house_small' | 'house_medium' | 'mansion' | 'apartment_low' | 'apartment_high'
+  | 'shop_small' | 'shop_medium' | 'office_low' | 'office_high' | 'mall'
+  | 'factory_small' | 'factory_medium' | 'factory_large' | 'warehouse'
   | 'park' | 'park_large' | 'tennis' | 'power_plant' | 'water_tower'
   | 'subway_station' | 'rail_station' | 'stadium' | 'museum' | 'airport'
   | 'space_program' | 'city_hall' | 'amusement_park'
@@ -23,7 +26,12 @@ export type Tool =
   | 'mini_golf_course' | 'bleachers_field' | 'go_kart_track' | 'amphitheater'
   | 'greenhouse_garden' | 'animal_pens_farm' | 'cabin_house' | 'campground'
   | 'marina_docks_small' | 'pier_large' | 'roller_coaster_small'
-  | 'community_garden' | 'pond_park' | 'park_gate' | 'mountain_lodge' | 'mountain_trailhead';
+  | 'community_garden' | 'pond_park' | 'park_gate' | 'mountain_lodge' | 'mountain_trailhead'
+  | 'satellite_station' | 'research_lab' | 'data_center' | 'nuclear_plant' | 'future_city'
+  | 'recycling_center' | 'logistics_center' | 'industrial_complex' | 'chemical_plant' | 'eco_factory'
+  | 'sewage_treatment' | 'water_treatment' | 'water_recycling' | 'green_energy_plant' | 'desalination_plant'
+  | 'military_base' | 'army_barracks' | 'tank_factory' | 'military_airport' | 'shield_dome'
+  | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex';
 
 export interface ToolInfo {
   name: string;
@@ -36,6 +44,8 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   select: { name: msg('Select'), cost: 0, description: msg('Click to view tile info') },
   bulldoze: { name: msg('Bulldoze'), cost: 10, description: msg('Remove buildings and zones') },
   road: { name: msg('Road'), cost: 25, description: msg('Connect your city') },
+  road_oneway: { name: msg('单行道'), cost: 35, description: msg('单向通行的道路，再次点击可反向') },
+  pedestrian_path: { name: msg('步行街'), cost: 20, description: msg('只供行人通行的铺装步道') },
   rail: { name: msg('Rail'), cost: 40, description: msg('Build railway tracks') },
   subway: { name: msg('Subway'), cost: 50, description: msg('Underground transit') },
   expand_city: { name: msg('Expand City'), cost: 0, description: msg('Add 15 tiles to each edge') },
@@ -52,6 +62,21 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   hospital: { name: msg('Hospital'), cost: 1000, description: msg('Improve health (2x2)'), size: 2 },
   school: { name: msg('School'), cost: 400, description: msg('Basic education (2x2)'), size: 2 },
   university: { name: msg('University'), cost: 2000, description: msg('Higher education (3x3)'), size: 3 },
+  // Manually placeable growth buildings (zoning still grows these automatically)
+  house_small: { name: msg('小住宅'), cost: 150, description: msg('1x1 住宅，可直接放置'), size: 1 },
+  house_medium: { name: msg('中型住宅'), cost: 400, description: msg('2x2 住宅，可直接放置'), size: 2 },
+  mansion: { name: msg('豪宅'), cost: 1200, description: msg('2x2 高档住宅'), size: 2 },
+  apartment_low: { name: msg('低层公寓'), cost: 2500, description: msg('2x2 公寓楼'), size: 2 },
+  apartment_high: { name: msg('高层公寓'), cost: 6000, description: msg('2x2 高层公寓楼'), size: 2 },
+  shop_small: { name: msg('小商店'), cost: 200, description: msg('1x1 商铺'), size: 1 },
+  shop_medium: { name: msg('中型商店'), cost: 600, description: msg('1x1 较大商铺'), size: 1 },
+  office_low: { name: msg('低层写字楼'), cost: 1500, description: msg('2x2 办公楼'), size: 2 },
+  office_high: { name: msg('高层写字楼'), cost: 4000, description: msg('2x2 高层办公楼'), size: 2 },
+  mall: { name: msg('购物中心'), cost: 8000, description: msg('3x3 大型商业中心'), size: 3 },
+  factory_small: { name: msg('小工厂'), cost: 300, description: msg('1x1 工厂'), size: 1 },
+  factory_medium: { name: msg('中型工厂'), cost: 1200, description: msg('2x2 工厂'), size: 2 },
+  factory_large: { name: msg('大型工厂'), cost: 3500, description: msg('3x3 大型工厂'), size: 3 },
+  warehouse: { name: msg('仓库'), cost: 800, description: msg('2x2 仓储设施'), size: 2 },
   park: { name: msg('Small Park'), cost: 150, description: msg('Boost happiness and land value (1x1)'), size: 1 },
   park_large: { name: msg('Large Park'), cost: 600, description: msg('Large park (3x3)'), size: 3 },
   tennis: { name: msg('Tennis Court'), cost: 200, description: msg('Recreation facility'), size: 1 },
@@ -92,6 +117,32 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   park_gate: { name: msg('Park Gate'), cost: 150, description: msg('Decorative park entrance'), size: 1 },
   mountain_lodge: { name: msg('Mountain Lodge'), cost: 1500, description: msg('Nature retreat lodge (2x2)'), size: 2 },
   mountain_trailhead: { name: msg('Trailhead'), cost: 400, description: msg('Hiking trail entrance (3x3)'), size: 3 },
+  // Services-2 sprite sheet buildings
+  satellite_station: { name: msg('卫星站'), cost: 900, description: msg('1x1 卫星通信站'), size: 1 },
+  research_lab: { name: msg('科研中心'), cost: 1800, description: msg('1x1 太阳能科研楼'), size: 1 },
+  data_center: { name: msg('数据中心'), cost: 2600, description: msg('1x1 风光互补数据中心'), size: 1 },
+  nuclear_plant: { name: msg('核电站'), cost: 9000, description: msg('2x2 大型核电设施'), size: 2 },
+  future_city: { name: msg('未来都市'), cost: 15000, description: msg('2x2 科幻城区'), size: 2 },
+  recycling_center: { name: msg('回收中心'), cost: 900, description: msg('1x1 资源回收站'), size: 1 },
+  logistics_center: { name: msg('物流中心'), cost: 1600, description: msg('1x1 太阳能物流园'), size: 1 },
+  industrial_complex: { name: msg('工业园'), cost: 4000, description: msg('2x2 综合工业园区'), size: 2 },
+  chemical_plant: { name: msg('化工厂'), cost: 4500, description: msg('2x2 化工炼制设施'), size: 2 },
+  eco_factory: { name: msg('环保工厂'), cost: 3000, description: msg('2x2 绿色生态工厂'), size: 2 },
+  sewage_treatment: { name: msg('污水处理厂'), cost: 1200, description: msg('1x1 污水净化设施'), size: 1 },
+  water_treatment: { name: msg('净水厂'), cost: 1400, description: msg('1x1 自来水净化厂'), size: 1 },
+  water_recycling: { name: msg('中水厂'), cost: 1100, description: msg('1x1 中水回用设施'), size: 1 },
+  green_energy_plant: { name: msg('清洁能源厂'), cost: 2200, description: msg('1x1 综合清洁能源站'), size: 1 },
+  desalination_plant: { name: msg('海水淡化厂'), cost: 2500, description: msg('1x1 淡化与供水设施'), size: 1 },
+  military_base: { name: msg('军事基地'), cost: 8000, description: msg('2x2 综合军事基地'), size: 2 },
+  army_barracks: { name: msg('军营'), cost: 2500, description: msg('2x2 部队营区'), size: 2 },
+  tank_factory: { name: msg('坦克工厂'), cost: 7000, description: msg('2x2 装甲车辆制造厂'), size: 2 },
+  military_airport: { name: msg('军用机场'), cost: 9000, description: msg('2x2 军用航空基地'), size: 2 },
+  shield_dome: { name: msg('护盾基地'), cost: 18000, description: msg('2x2 科幻护盾要塞'), size: 2 },
+  prison: { name: msg('监狱'), cost: 3500, description: msg('1x1 城市监狱'), size: 1 },
+  heavy_factory: { name: msg('重型工厂'), cost: 5000, description: msg('1x1 大型重工业厂房'), size: 1 },
+  construction_site: { name: msg('建筑工地'), cost: 1200, description: msg('1x1 施工中的工地'), size: 1 },
+  aircraft_hangar: { name: msg('飞机库'), cost: 4500, description: msg('1x1 大型机库'), size: 1 },
+  high_tech_complex: { name: msg('高科技园区'), cost: 12000, description: msg('2x2 未来科技园区'), size: 2 },
 };
 
 export interface Tile {

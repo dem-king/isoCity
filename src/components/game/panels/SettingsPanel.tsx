@@ -5,6 +5,7 @@ import Image from 'next/image';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { msg, useMessages } from 'gt-next';
 import { useGame, DayNightMode } from '@/context/GameContext';
+import { RoadMaterial } from '@/lib/roadTheme';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -71,6 +72,11 @@ const UI_LABELS = {
   auto: msg('Auto'),
   day: msg('Day'),
   night: msg('Night'),
+  roadMaterial: msg('路面材质'),
+  roadMaterialDesc: msg('切换所有道路与步道的表面样式'),
+  asphalt: msg('沥青'),
+  concrete: msg('混凝土'),
+  brick: msg('砖石'),
   cannotShrink: msg('Cannot shrink city further - minimum size reached.'),
 };
 
@@ -129,7 +135,7 @@ function formatMoney(money: number): string {
 }
 
 export function SettingsPanel() {
-  const { state, setActivePanel, setDisastersEnabled, newGame, loadState, exportState, expandCity, shrinkCity, currentSpritePack, availableSpritePacks, setSpritePack, dayNightMode, setDayNightMode, getSavedCityInfo, restoreSavedCity, clearSavedCity, savedCities, saveCity, loadSavedCity, deleteSavedCity, renameSavedCity } = useGame();
+  const { state, setActivePanel, setDisastersEnabled, newGame, loadState, exportState, expandCity, shrinkCity, currentSpritePack, availableSpritePacks, setSpritePack, dayNightMode, setDayNightMode, roadMaterial, setRoadMaterial, getSavedCityInfo, restoreSavedCity, clearSavedCity, savedCities, saveCity, loadSavedCity, deleteSavedCity, renameSavedCity } = useGame();
   const { disastersEnabled, cityName, gridSize, id: currentCityId } = state;
   const m = useMessages();
   const searchParams = useSearchParams();
@@ -646,6 +652,28 @@ export function SettingsPanel() {
                     {mode === 'auto' && m(UI_LABELS.auto)}
                     {mode === 'day' && m(UI_LABELS.day)}
                     {mode === 'night' && m(UI_LABELS.night)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-border">
+              <Label>{m(UI_LABELS.roadMaterial)}</Label>
+              <p className="text-muted-foreground text-xs mb-2">{m(UI_LABELS.roadMaterialDesc)}</p>
+              <div className="flex rounded-md border border-border overflow-hidden">
+                {(['asphalt', 'concrete', 'brick'] as RoadMaterial[]).map((material) => (
+                  <button
+                    key={material}
+                    onClick={() => setRoadMaterial(material)}
+                    className={`flex-1 px-3 py-2 text-sm font-medium transition-colors ${
+                      roadMaterial === material
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {material === 'asphalt' && m(UI_LABELS.asphalt)}
+                    {material === 'concrete' && m(UI_LABELS.concrete)}
+                    {material === 'brick' && m(UI_LABELS.brick)}
                   </button>
                 ))}
               </div>

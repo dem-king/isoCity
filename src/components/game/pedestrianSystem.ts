@@ -41,7 +41,31 @@ import {
   PEDESTRIAN_BEACH_SWIM_CHANCE,
   PEDESTRIAN_MAT_COLORS,
 } from './constants';
-import { isRoadTile, getDirectionOptions, findPathOnRoads, getDirectionToTile, findNearestRoadToBuilding } from './utils';
+import {
+  isRoadTile as isRoadTileBase,
+  getDirectionOptions,
+  findPathOnRoads as findPathOnRoadsBase,
+  getDirectionToTile,
+  findNearestRoadToBuilding as findNearestRoadBase,
+} from './utils';
+
+// Pedestrians may walk on dedicated pedestrian paths; cars may not.
+const isRoadTile = (grid: Parameters<typeof isRoadTileBase>[0], size: number, x: number, y: number) =>
+  isRoadTileBase(grid, size, x, y, true);
+const findPathOnRoads = (
+  grid: Parameters<typeof findPathOnRoadsBase>[0],
+  size: number,
+  startX: number,
+  startY: number,
+  targetX: number,
+  targetY: number
+) => findPathOnRoadsBase(grid, size, startX, startY, targetX, targetY, true);
+const findNearestRoadToBuilding = (
+  grid: Parameters<typeof findNearestRoadBase>[0],
+  size: number,
+  x: number,
+  y: number
+) => findNearestRoadBase(grid, size, x, y, true);
 
 // Building types that are recreational (pedestrians do activities here)
 const RECREATION_BUILDINGS: BuildingType[] = [

@@ -21,7 +21,13 @@ const BUILDING_TYPES: BuildingType[] = [
   'bleachers_field', 'go_kart_track', 'amphitheater', 'greenhouse_garden',
   'animal_pens_farm', 'cabin_house', 'campground', 'marina_docks_small', 'pier_large',
   'roller_coaster_small', 'community_garden', 'pond_park', 'park_gate',
-  'mountain_lodge', 'mountain_trailhead'
+  'mountain_lodge', 'mountain_trailhead',
+  'satellite_station', 'research_lab', 'data_center', 'nuclear_plant', 'future_city',
+  'recycling_center', 'logistics_center', 'industrial_complex', 'chemical_plant', 'eco_factory',
+  'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant',
+  'military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome',
+  'prison', 'heavy_factory', 'construction_site', 'aircraft_hangar', 'high_tech_complex',
+  'road_oneway', 'pedestrian_path'
 ];
 
 const BUILDING_MAP: Record<BuildingType, number> = BUILDING_TYPES.reduce((acc, type, idx) => {

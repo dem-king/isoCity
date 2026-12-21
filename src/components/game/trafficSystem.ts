@@ -4,6 +4,7 @@
  */
 
 import { Tile } from '@/types/game';
+import { getRoadColors } from '@/lib/roadTheme';
 import { TILE_WIDTH, TILE_HEIGHT, CarDirection } from './types';
 import { 
   TRAFFIC_LIGHT_MIN_ZOOM, 
@@ -37,6 +38,8 @@ export interface MergedRoadInfo {
   mergeWidth: number; // Total tiles in this merged section
   // Which side of the road this tile represents (for proper lane directions)
   side: 'left' | 'right' | 'center' | 'single';
+  oneWay?: boolean;
+  oneWayDirection?: CarDirection;
 }
 
 /** Traffic light at an intersection */
@@ -106,7 +109,7 @@ function isRoad(grid: Tile[][], gridSize: number, x: number, y: number): boolean
   if (type === 'bridge') {
     return tile.building.bridgeTrackType !== 'rail';
   }
-  return type === 'road';
+  return type === 'road' || type === 'road_oneway';
 }
 
 /**
@@ -150,6 +153,26 @@ export function analyzeMergedRoad(
   }
 
   const adj = getAdjacentRoads(grid, gridSize, x, y);
+
+  // One-way roads are always treated as isolated single segments.
+  if (grid[y][x].building.type === 'road_oneway') {
+    const orientation = (adj.north || adj.south) ? 'ns' : 'ew';
+    const flipped = grid[y][x].building.flipped === true;
+    return {
+      type: 'single',
+      orientation,
+      laneCount: 1,
+      hasMedian: false,
+      medianType: 'none',
+      positionInMerge: 0,
+      mergeWidth: 1,
+      side: 'single',
+      oneWay: true,
+      oneWayDirection: flipped
+        ? (orientation === 'ns' ? 'south' : 'west')
+        : (orientation === 'ns' ? 'north' : 'east'),
+    };
+  }
   
   // Count connections - intersection detection
   const connectionCount = [adj.north, adj.east, adj.south, adj.west].filter(Boolean).length;
@@ -396,7 +419,7 @@ export function drawTrafficLight(
   const lightSize = 1.5 * (zoom > 0.8 ? 1 : 0.8);
   
   // Draw pole (simple vertical line)
-  ctx.strokeStyle = ROAD_COLORS.TRAFFIC_LIGHT_POLE;
+  ctx.strokeStyle = getRoadColors().TRAFFIC_LIGHT_POLE;
   ctx.lineWidth = 0.8;
   ctx.beginPath();
   ctx.moveTo(lightX, lightY);
@@ -440,40 +463,40 @@ export function drawTrafficLight(
   const baseY = lightY - poleHeight - housingHeight + lightSize * 0.8;
   
   // Red light (top)
-  ctx.fillStyle = redOn ? ROAD_COLORS.TRAFFIC_LIGHT_RED : ROAD_COLORS.TRAFFIC_LIGHT_OFF;
+  ctx.fillStyle = redOn ? getRoadColors().TRAFFIC_LIGHT_RED : getRoadColors().TRAFFIC_LIGHT_OFF;
   ctx.beginPath();
   ctx.arc(lightX, baseY, lightSize * 0.6, 0, Math.PI * 2);
   ctx.fill();
   
   // Add glow effect when on
   if (redOn) {
-    ctx.shadowColor = ROAD_COLORS.TRAFFIC_LIGHT_RED;
+    ctx.shadowColor = getRoadColors().TRAFFIC_LIGHT_RED;
     ctx.shadowBlur = 2;
     ctx.fill();
     ctx.shadowBlur = 0;
   }
   
   // Yellow light (middle)
-  ctx.fillStyle = yellowOn ? ROAD_COLORS.TRAFFIC_LIGHT_YELLOW : ROAD_COLORS.TRAFFIC_LIGHT_OFF;
+  ctx.fillStyle = yellowOn ? getRoadColors().TRAFFIC_LIGHT_YELLOW : getRoadColors().TRAFFIC_LIGHT_OFF;
   ctx.beginPath();
   ctx.arc(lightX, baseY + lightSpacing, lightSize * 0.6, 0, Math.PI * 2);
   ctx.fill();
   
   if (yellowOn) {
-    ctx.shadowColor = ROAD_COLORS.TRAFFIC_LIGHT_YELLOW;
+    ctx.shadowColor = getRoadColors().TRAFFIC_LIGHT_YELLOW;
     ctx.shadowBlur = 2;
     ctx.fill();
     ctx.shadowBlur = 0;
   }
   
   // Green light (bottom)
-  ctx.fillStyle = greenOn ? ROAD_COLORS.TRAFFIC_LIGHT_GREEN : ROAD_COLORS.TRAFFIC_LIGHT_OFF;
+  ctx.fillStyle = greenOn ? getRoadColors().TRAFFIC_LIGHT_GREEN : getRoadColors().TRAFFIC_LIGHT_OFF;
   ctx.beginPath();
   ctx.arc(lightX, baseY + lightSpacing * 2, lightSize * 0.6, 0, Math.PI * 2);
   ctx.fill();
   
   if (greenOn) {
-    ctx.shadowColor = ROAD_COLORS.TRAFFIC_LIGHT_GREEN;
+    ctx.shadowColor = getRoadColors().TRAFFIC_LIGHT_GREEN;
     ctx.shadowBlur = 2;
     ctx.fill();
     ctx.shadowBlur = 0;
@@ -496,7 +519,7 @@ export function drawMedian(
   
   if (medianType === 'line') {
     // Double yellow line
-    ctx.strokeStyle = ROAD_COLORS.CENTER_LINE;
+    ctx.strokeStyle = getRoadColors().CENTER_LINE;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([]);
     
@@ -518,8 +541,8 @@ export function drawMedian(
     ctx.stroke();
   } else if (medianType === 'plants') {
     // Raised median with plants
-    ctx.fillStyle = ROAD_COLORS.MEDIAN_CONCRETE;
-    ctx.strokeStyle = ROAD_COLORS.CURB;
+    ctx.fillStyle = getRoadColors().MEDIAN_CONCRETE;
+    ctx.strokeStyle = getRoadColors().CURB;
     ctx.lineWidth = 1;
     
     // Draw concrete base
@@ -543,7 +566,7 @@ export function drawMedian(
       const plantSpacing = 8;
       const numPlants = Math.floor(len / plantSpacing);
       
-      ctx.fillStyle = ROAD_COLORS.MEDIAN_PLANTS;
+      ctx.fillStyle = getRoadColors().MEDIAN_PLANTS;
       for (let i = 1; i < numPlants; i++) {
         const t = i / numPlants;
         const px = startX + dx * t;
@@ -557,8 +580,8 @@ export function drawMedian(
     }
   } else if (medianType === 'barrier') {
     // Concrete barrier (for highways)
-    ctx.fillStyle = ROAD_COLORS.MEDIAN_CONCRETE;
-    ctx.strokeStyle = ROAD_COLORS.CURB;
+    ctx.fillStyle = getRoadColors().MEDIAN_CONCRETE;
+    ctx.strokeStyle = getRoadColors().CURB;
     ctx.lineWidth = 1;
     
     const dx = endX - startX;
@@ -589,7 +612,7 @@ export function drawLaneMarkings(
   endY: number,
   isSolid: boolean = false
 ): void {
-  ctx.strokeStyle = ROAD_COLORS.LANE_MARKING;
+  ctx.strokeStyle = getRoadColors().LANE_MARKING;
   ctx.lineWidth = 0.8;
   
   if (isSolid) {
@@ -652,6 +675,8 @@ export function drawRoadArrow(
 export function getTrafficFlowDirection(
   mergeInfo: MergedRoadInfo
 ): CarDirection[] {
+  if (mergeInfo.oneWay && mergeInfo.oneWayDirection) return [mergeInfo.oneWayDirection];
+
   if (mergeInfo.type === 'single') {
     // Single roads are bidirectional
     if (mergeInfo.orientation === 'ns') return ['north', 'south'];
@@ -726,8 +751,8 @@ export function drawMergedRoadSegment(
   if (drawSidewalks) {
     // Only draw sidewalk on the outer edge of merged roads
     const sidewalkWidth = w * ROAD_CONFIG.SIDEWALK_WIDTH;
-    ctx.fillStyle = ROAD_COLORS.SIDEWALK;
-    ctx.strokeStyle = ROAD_COLORS.CURB;
+    ctx.fillStyle = getRoadColors().SIDEWALK;
+    ctx.strokeStyle = getRoadColors().CURB;
     ctx.lineWidth = 1;
     
     if (mergeInfo.orientation === 'ns') {
@@ -782,7 +807,7 @@ export function drawMergedRoadSegment(
   }
   
   // Draw the main road surface
-  ctx.fillStyle = ROAD_COLORS.ASPHALT;
+  ctx.fillStyle = getRoadColors().ASPHALT;
   ctx.beginPath();
   ctx.moveTo(topCorner.x, topCorner.y);
   ctx.lineTo(rightCorner.x, rightCorner.y);
@@ -825,7 +850,7 @@ export function drawMergedRoadSegment(
     
     // Draw center line for single roads
     if (mergeInfo.type === 'single') {
-      ctx.strokeStyle = ROAD_COLORS.CENTER_LINE;
+      ctx.strokeStyle = getRoadColors().CENTER_LINE;
       ctx.lineWidth = 0.8;
       ctx.setLineDash([1.5, 2]);
       

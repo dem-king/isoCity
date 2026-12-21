@@ -150,103 +150,45 @@ export interface CanvasIsometricGridProps {
 }
 
 type RoadPathPoint = { x: number; y: number };
-type PathAxis = 'h' | 'v';
 
 /**
- * Extend an orthogonal drag path toward the cursor tile, following the pointer
- * trajectory so the road can bend any number of times during a single drag
- * (e.g. straight -> turn -> straight -> turn again).
- *
- * Rules:
- *  - Orthogonally adjacent cursor tiles are appended one step at a time.
- *  - Moving back onto any earlier tile of the path retracts (undoes) the path to that tile.
- *  - Diagonal / fast jumps are bridged with an L-shaped leg, continuing the previous axis first.
+ * Build an ordered orthogonal path from start to end that can bend once (L-shape).
+ * firstAxis decides which leg comes first:
+ *  - 'h': move horizontally first, then vertically (elbow at (end.x, start.y))
+ *  - 'v': move vertically first, then horizontally (elbow at (start.x, end.y))
+ * Adjacent points in the returned array are always 4-neighbours.
  */
-function extendBentDragPath(
-  path: RoadPathPoint[],
-  cursor: RoadPathPoint,
-  previousAxis: PathAxis | null
-): { path: RoadPathPoint[]; axis: PathAxis | null; changed: boolean } {
-  if (path.length === 0) {
-    return { path: [{ x: cursor.x, y: cursor.y }], axis: previousAxis, changed: true };
-  }
+function buildBentPath(start: RoadPathPoint, end: RoadPathPoint, firstAxis: 'h' | 'v' | null): RoadPathPoint[] {
+  const path: RoadPathPoint[] = [{ x: start.x, y: start.y }];
+  const horizontalFirst = firstAxis !== 'v';
 
-  const last = path[path.length - 1];
-  if (last.x === cursor.x && last.y === cursor.y) {
-    return { path, axis: previousAxis, changed: false };
-  }
-
-  // Moving back onto an earlier tile: retract the path (natural undo while dragging)
-  if (path.length > 1) {
-    for (let i = path.length - 2; i >= 0; i--) {
-      if (path[i].x === cursor.x && path[i].y === cursor.y) {
-        const nextPath = path.slice(0, i + 1);
-        let axis = previousAxis;
-        if (i > 0) {
-          const prev = nextPath[i - 1];
-          const tip = nextPath[i];
-          axis = prev.y === tip.y ? 'h' : 'v';
-        }
-        return { path: nextPath, axis, changed: true };
-      }
-    }
-  }
-
-  const dx = cursor.x - last.x;
-  const dy = cursor.y - last.y;
-  const absX = Math.abs(dx);
-  const absY = Math.abs(dy);
-
-  // Orthogonally adjacent: append directly (this is the normal case when turning a corner)
-  if (absX + absY === 1) {
-    return {
-      path: [...path, { x: cursor.x, y: cursor.y }],
-      axis: absY === 0 ? 'h' : 'v',
-      changed: true,
-    };
-  }
-
-  // Diagonal or fast jump: fill in an L-shaped bridge.
-  // Continue the previous axis first to avoid stair-stepping during diagonal moves.
-  const horizontalFirst =
-    absY === 0 ? true :
-    absX === 0 ? false :
-    previousAxis ? previousAxis === 'h' : absX >= absY;
-
-  const nextPath = path.slice();
-  let x = last.x;
-  let y = last.y;
-
-  const pushHorizontal = () => {
-    if (absX === 0) return;
-    const step = dx > 0 ? 1 : -1;
-    for (let i = 0; i < absX; i++) {
-      x += step;
-      nextPath.push({ x, y });
+  const pushHorizontalLeg = (y: number, fromX: number, toX: number) => {
+    if (fromX === toX) return;
+    const step = toX > fromX ? 1 : -1;
+    for (let x = fromX + step; ; x += step) {
+      path.push({ x, y });
+      if (x === toX) break;
     }
   };
 
-  const pushVertical = () => {
-    if (absY === 0) return;
-    const step = dy > 0 ? 1 : -1;
-    for (let i = 0; i < absY; i++) {
-      y += step;
-      nextPath.push({ x, y });
+  const pushVerticalLeg = (x: number, fromY: number, toY: number) => {
+    if (fromY === toY) return;
+    const step = toY > fromY ? 1 : -1;
+    for (let y = fromY + step; ; y += step) {
+      path.push({ x, y });
+      if (y === toY) break;
     }
   };
 
   if (horizontalFirst) {
-    pushHorizontal();
-    pushVertical();
+    pushHorizontalLeg(start.y, start.x, end.x);
+    pushVerticalLeg(end.x, start.y, end.y);
   } else {
-    pushVertical();
-    pushHorizontal();
+    pushVerticalLeg(start.x, start.y, end.y);
+    pushHorizontalLeg(end.y, start.x, end.x);
   }
 
-  const axis: PathAxis | null =
-    absX > 0 && absY > 0 ? (horizontalFirst ? 'v' : 'h') : (absX > 0 ? 'h' : 'v');
-
-  return { path: nextPath, axis, changed: true };
+  return path;
 }
 
 // Canvas-based Isometric Grid - HIGH PERFORMANCE
@@ -418,9 +360,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     speed,
     canvasSize: { width: 1200, height: 800 },
   });
-  const [dragPath, setDragPath] = useState<RoadPathPoint[]>([]);
-  const dragPathRef = useRef<RoadPathPoint[]>([]);
-  const lastDragAxisRef = useRef<PathAxis | null>(null);
+  const [roadDrawDirection, setRoadDrawDirection] = useState<'h' | 'v' | null>(null);
   const placedRoadTilesRef = useRef<Set<string>>(new Set());
   // Track progressive image loading - start true to render immediately with placeholders
   const [imagesLoaded, setImagesLoaded] = useState(true);
@@ -1258,7 +1198,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     function hasRoad(gridX: number, gridY: number): boolean {
       if (gridX < 0 || gridX >= gridSize || gridY < 0 || gridY >= gridSize) return false;
       const type = grid[gridY][gridX].building.type;
-      return type === 'road' || type === 'bridge';
+      return type === 'road' || type === 'road_oneway' || type === 'bridge';
     }
     
     // Helper function to check if a tile is a bridge (for beach exclusion)
@@ -1352,7 +1292,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       if (tile.building.type === 'water') {
         topColor = '#2b6a86';
         strokeColor = '#1f4457';
-      } else if (tile.building.type === 'road' || tile.building.type === 'bridge') {
+      } else if (tile.building.type === 'road' || tile.building.type === 'road_oneway' || tile.building.type === 'pedestrian_path' || tile.building.type === 'bridge') {
         topColor = '#46484c';
         strokeColor = '#333';
       } else if (isPark) {
@@ -1521,8 +1461,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       const h = TILE_HEIGHT;
       
       // Handle roads separately with adjacency
-      if (buildingType === 'road') {
-        drawRoad(ctx, x, y, tile.x, tile.y, zoom, roadDrawingOptions);
+      if (buildingType === 'road' || buildingType === 'road_oneway' || buildingType === 'pedestrian_path') {
+        drawRoad(ctx, x, y, tile.x, tile.y, zoom, roadDrawingOptions, buildingType);
         return;
       }
       
@@ -1934,7 +1874,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           waterQueue.push({ screenX, screenY, tile, depth });
         }
         // Roads go to their own queue (drawn above water)
-        else if (tile.building.type === 'road') {
+        else if (tile.building.type === 'road' || tile.building.type === 'road_oneway' || tile.building.type === 'pedestrian_path') {
           const depth = x + y;
           roadQueue.push({ screenX, screenY, tile, depth });
         }
@@ -1971,7 +1911,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
             ? tile.building.type !== 'water'  // For subway mode, show all non-water tiles
             : (tile.building.type !== 'grass' &&
                tile.building.type !== 'water' &&
-               tile.building.type !== 'road'));
+               tile.building.type !== 'road' &&
+               tile.building.type !== 'road_oneway' &&
+               tile.building.type !== 'pedestrian_path'));
         if (showOverlay) {
           overlayQueue.push({ screenX, screenY, tile });
         }
@@ -2507,9 +2449,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     // Draw road/rail/subway drag preview with bridge validity indication
-    if (isDragging && (selectedTool === 'road' || selectedTool === 'rail' || selectedTool === 'subway') && dragPath.length > 0) {
-      // Use the same multi-bend path that will be committed on mouse up
-      const pathTiles = dragPath.filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
+    if (isDragging && (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') && dragStartTile && dragEndTile) {
+      // Use the same L-shaped path that will be committed on mouse up
+      const pathTiles = buildBentPath(dragStartTile, dragEndTile, roadDrawDirection)
+        .filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
 
       const isWaterAt = (p: { x: number; y: number }) => worldGrid[p.y]?.[p.x]?.building.type === 'water';
       const isSubway = selectedTool === 'subway';
@@ -2602,7 +2545,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }, [hoveredTile, selectedTile, selectedTool, offset, zoom, gridSize, worldGrid, isDragging, dragPath, viewRotation]);
+  }, [hoveredTile, selectedTile, selectedTool, offset, zoom, gridSize, worldGrid, isDragging, dragStartTile, dragEndTile, roadDrawDirection, viewRotation]);
   
   // Animate decorative car traffic AND emergency vehicles on top of the base canvas
   useEffect(() => {
@@ -2820,20 +2763,14 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           setDragStartTile({ x: gridX, y: gridY });
           setDragEndTile({ x: gridX, y: gridY });
           setIsDragging(true);
-          // Reset drag path state for the new drag
+          // Reset road drawing state for new drag
+          setRoadDrawDirection(null);
           placedRoadTilesRef.current.clear();
-          lastDragAxisRef.current = null;
           // Place immediately on first click
           placeAtTile(gridX, gridY);
-          // Track initial tile and start the bendable path for roads, rail, and subways
-          if (selectedTool === 'road' || selectedTool === 'rail' || selectedTool === 'subway') {
+          // Track initial tile for roads, rail, and subways
+          if (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') {
             placedRoadTilesRef.current.add(`${gridX},${gridY}`);
-            const initialPath: RoadPathPoint[] = [{ x: gridX, y: gridY }];
-            dragPathRef.current = initialPath;
-            setDragPath(initialPath);
-          } else {
-            dragPathRef.current = [];
-            setDragPath([]);
           }
         }
       }
@@ -2976,18 +2913,23 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         if (isDragging && showsDragGrid && dragStartTile) {
           setDragEndTile({ x: gridX, y: gridY });
         }
-        // For roads, rail, and subways, follow the pointer trajectory with a multi-bend path
-        else if (isDragging && (selectedTool === 'road' || selectedTool === 'rail' || selectedTool === 'subway')) {
-          const result = extendBentDragPath(
-            dragPathRef.current,
-            { x: gridX, y: gridY },
-            lastDragAxisRef.current
-          );
-          if (result.changed) {
-            dragPathRef.current = result.path;
-            lastDragAxisRef.current = result.axis;
-            setDragPath(result.path);
+        // For roads, rail, and subways, build an L-shaped path so the drag can bend around one corner
+        else if (isDragging && (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') && dragStartTile) {
+          const dx = Math.abs(gridX - dragStartTile.x);
+          const dy = Math.abs(gridY - dragStartTile.y);
+
+          // Lock the first leg's axis after the first moved tile.
+          // The other axis becomes the bend, letting the path turn a corner while dragging.
+          let firstAxis = roadDrawDirection;
+          if (!firstAxis && (dx > 0 || dy > 0)) {
+            // Lock to the axis with more initial movement, or horizontal if equal
+            firstAxis = dx >= dy ? 'h' : 'v';
+            setRoadDrawDirection(firstAxis);
           }
+
+          // Track the actual cursor tile as the endpoint; the bend point is derived from it.
+          // Tiles are committed as one path on mouse up so the preview can change freely.
+          setDragEndTile(prev => (prev?.x === gridX && prev?.y === gridY) ? prev : { x: gridX, y: gridY });
         }
         // For other drag-to-place tools, place continuously
         else if (isDragging && supportsDragPlace && dragStartTile) {
@@ -2995,7 +2937,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         }
       }
     }
-  }, [isPanning, dragStart, offset, zoom, gridSize, isDragging, showsDragGrid, dragStartTile, selectedTool, supportsDragPlace, placeAtTile, clampOffset, worldGrid, onRotateView]);
+  }, [isPanning, dragStart, offset, zoom, gridSize, isDragging, showsDragGrid, dragStartTile, selectedTool, supportsDragPlace, placeAtTile, clampOffset, worldGrid, onRotateView, roadDrawDirection]);
   
   const handleMouseUp = useCallback(() => {
     rotateDragRef.current = null;
@@ -3025,10 +2967,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       }
     }
     
-    // Commit the drag path for roads, rail, and subways (supports multiple bends in one drag)
-    if (isDragging && (selectedTool === 'road' || selectedTool === 'rail' || selectedTool === 'subway') && dragPathRef.current.length > 0) {
-      // Use the same multi-bend path that was shown in the drag preview
-      const pathTiles = dragPathRef.current
+    // Commit the drag path for roads, rail, and subways (supports bending around one corner)
+    if (isDragging && (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') && dragStartTile && dragEndTile) {
+      // Use the same L-shaped path that was shown in the drag preview
+      const pathTiles = buildBentPath(dragStartTile, dragEndTile, roadDrawDirection)
         .filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
 
       // Place every land tile along the path (water tiles are handled as bridges below)
@@ -3042,7 +2984,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         placeAtTile(tile.x, tile.y);
       }
 
-      if (selectedTool === 'road' || selectedTool === 'rail') {
+      if (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail') {
         // Create bridges for valid water crossings in the drag path
         finishTrackDrag(pathTiles, selectedTool as 'road' | 'rail');
 
@@ -3061,16 +3003,14 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     setDragStartTile(null);
     setDragEndTile(null);
     setIsPanning(false);
-    dragPathRef.current = [];
-    setDragPath([]);
-    lastDragAxisRef.current = null;
+    setRoadDrawDirection(null);
     placedRoadTilesRef.current.clear();
     
     // Clear hovered tile when mouse leaves
     if (!containerRef.current) {
       setHoveredTile(null);
     }
-  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, worldGrid, gridSize]);
+  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, worldGrid, gridSize]);
   
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();

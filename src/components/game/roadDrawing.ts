@@ -22,7 +22,8 @@ import {
   drawRoadArrow,
 } from './trafficSystem';
 import { drawRoadSurfaceDetails, drawRoadStreetLamps, RoadAdjacency4 } from './roadDetail';
-import { Tile } from '@/types/game';
+import { BuildingType, Tile } from '@/types/game';
+import { getRoadColors } from '@/lib/roadTheme';
 
 // ============================================================================
 // Types
@@ -51,6 +52,52 @@ export interface RoadDrawingOptions {
 // Road Drawing
 // ============================================================================
 
+/** Draw a pedestrian-only paved tile (no lane markings, lights or crosswalks). */
+function drawPedestrianPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  currentZoom: number
+): void {
+  const w = TILE_WIDTH;
+  const h = TILE_HEIGHT;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  ctx.fillStyle = getRoadColors().SIDEWALK;
+  ctx.beginPath();
+  ctx.moveTo(cx, y);
+  ctx.lineTo(x + w, cy);
+  ctx.lineTo(cx, y + h);
+  ctx.lineTo(x, cy);
+  ctx.closePath();
+  ctx.fill();
+
+  const rx = w * 0.34;
+  const ry = h * 0.34;
+  ctx.fillStyle = getRoadColors().ASPHALT_LIGHT;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - ry);
+  ctx.lineTo(cx + rx, cy);
+  ctx.lineTo(cx, cy + ry);
+  ctx.lineTo(cx - rx, cy);
+  ctx.closePath();
+  ctx.fill();
+
+  if (currentZoom >= LANE_MARKINGS_MIN_ZOOM) {
+    ctx.strokeStyle = getRoadColors().CURB;
+    ctx.lineWidth = 0.6;
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath();
+    ctx.moveTo(cx - rx * 0.5, cy - ry * 0.5);
+    ctx.lineTo(cx + rx * 0.5, cy + ry * 0.5);
+    ctx.moveTo(cx + rx * 0.5, cy - ry * 0.5);
+    ctx.lineTo(cx - rx * 0.5, cy + ry * 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+}
+
 /**
  * Draw a sophisticated road tile with merged avenues/highways, traffic lights, and proper lane directions
  */
@@ -61,9 +108,15 @@ export function drawRoad(
   gridX: number,
   gridY: number,
   currentZoom: number,
-  options: RoadDrawingOptions
+  options: RoadDrawingOptions,
+  buildingType: BuildingType = 'road'
 ): void {
   const { hasRoad, getMergeInfo, isMobile, isPanning, isPinchZooming, trafficLightTimer } = options;
+
+  if (buildingType === 'pedestrian_path') {
+    drawPedestrianPath(ctx, x, y, currentZoom);
+    return;
+  }
   
   const w = TILE_WIDTH;
   const h = TILE_HEIGHT;
@@ -81,15 +134,16 @@ export function drawRoad(
   
   // Calculate base road width based on road type
   // Using narrower widths to ensure sidewalks remain visible on tile edges
-  const laneWidthRatio = mergeInfo.type === 'highway' ? 0.16 :
+  const laneWidthRatio = mergeInfo.oneWay ? 0.11 :
+                        mergeInfo.type === 'highway' ? 0.16 :
                         mergeInfo.type === 'avenue' ? 0.15 :
                         0.14;
   const roadW = w * laneWidthRatio;
   
   // Sidewalk configuration
   const sidewalkWidth = w * 0.08;
-  const sidewalkColor = ROAD_COLORS.SIDEWALK;
-  const curbColor = ROAD_COLORS.CURB;
+  const sidewalkColor = getRoadColors().SIDEWALK;
+  const curbColor = getRoadColors().CURB;
   
   // Edge stop distance - keep at or below 1.0 to avoid road surfaces overlapping adjacent tile sidewalks
   const edgeStop = 0.98;
@@ -270,7 +324,7 @@ export function drawRoad(
   // ============================================
   // Use different asphalt color for highways
   ctx.fillStyle = mergeInfo.type === 'highway' ? '#3d3d3d' : 
-                  mergeInfo.type === 'avenue' ? '#454545' : ROAD_COLORS.ASPHALT;
+                  mergeInfo.type === 'avenue' ? '#454545' : getRoadColors().ASPHALT;
   
   // Draw road segments
   if (north) {
@@ -425,7 +479,7 @@ export function drawRoad(
     // For merged roads, draw white lane divider lines instead of yellow center
     if (mergeInfo.type !== 'single' && mergeInfo.side === 'center') {
       // Center tiles of merged roads get white lane dividers
-      ctx.strokeStyle = ROAD_COLORS.LANE_MARKING;
+      ctx.strokeStyle = getRoadColors().LANE_MARKING;
       ctx.lineWidth = 0.6;
       ctx.setLineDash([2, 3]);
       
@@ -475,7 +529,7 @@ export function drawRoad(
             }
           } else {
             // Draw double yellow line
-            ctx.strokeStyle = ROAD_COLORS.CENTER_LINE;
+            ctx.strokeStyle = getRoadColors().CENTER_LINE;
             ctx.lineWidth = 1.2;
             ctx.setLineDash([]);
             
@@ -508,7 +562,7 @@ export function drawRoad(
               ctx.fill();
             }
           } else {
-            ctx.strokeStyle = ROAD_COLORS.CENTER_LINE;
+            ctx.strokeStyle = getRoadColors().CENTER_LINE;
             ctx.lineWidth = 1.2;
             ctx.setLineDash([]);
             
@@ -528,9 +582,9 @@ export function drawRoad(
     }
     
     // Draw yellow center dashes for non-intersection roads only
-    // Skip if this tile IS an intersection (3+ adjacent roads)
-    if (!isIntersection) {
-      ctx.strokeStyle = ROAD_COLORS.CENTER_LINE;
+    // Skip if this tile IS an intersection (3+ adjacent roads) or a one-way road
+    if (!isIntersection && !mergeInfo.oneWay) {
+      ctx.strokeStyle = getRoadColors().CENTER_LINE;
       ctx.lineWidth = 0.8;
       ctx.setLineDash([1.5, 2]);
       ctx.lineCap = 'round';
@@ -622,7 +676,7 @@ export function drawRoad(
     }
     
     // Draw directional arrows for merged roads
-    if (mergeInfo.type !== 'single' && currentZoom >= DIRECTION_ARROWS_MIN_ZOOM && mergeInfo.side !== 'center') {
+    if ((mergeInfo.type !== 'single' || mergeInfo.oneWay) && currentZoom >= DIRECTION_ARROWS_MIN_ZOOM && (mergeInfo.side !== 'center' || mergeInfo.oneWay)) {
       const flowDirs = getTrafficFlowDirection(mergeInfo);
       if (flowDirs.length === 1) {
         drawRoadArrow(ctx, cx, cy, flowDirs[0], currentZoom);

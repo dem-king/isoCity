@@ -1,7 +1,7 @@
 // Consolidated GameContext for the SimCity-like game
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useState, useRef } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { compressToUTF16, decompressFromUTF16 } from 'lz-string';
 import { serializeAndCompressAsync } from '@/lib/saveWorkerManager';
 import { simulateTick, START_YEAR } from '@/lib/simulation';
@@ -37,6 +37,7 @@ import {
   setActiveSpritePack,
   SpritePack,
 } from '@/lib/renderConfig';
+import { RoadMaterial, setActiveRoadMaterial } from '@/lib/roadTheme';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITY_STORAGE_KEY = 'isocity-saved-city'; // For restoring after viewing shared city
@@ -44,6 +45,7 @@ const SAVED_CITIES_INDEX_KEY = 'isocity-saved-cities-index'; // Index of all sav
 const SAVED_CITY_PREFIX = 'isocity-city-'; // Prefix for individual saved city states
 const SPRITE_PACK_STORAGE_KEY = 'isocity-sprite-pack';
 const DAY_NIGHT_MODE_STORAGE_KEY = 'isocity-day-night-mode';
+const ROAD_MATERIAL_STORAGE_KEY = 'isocity-road-material';
 
 export type DayNightMode = 'auto' | 'day' | 'night';
 
@@ -92,6 +94,9 @@ type GameContextValue = {
   // Day/night mode override
   dayNightMode: DayNightMode;
   setDayNightMode: (mode: DayNightMode) => void;
+  // Road surface material preference
+  roadMaterial: RoadMaterial;
+  setRoadMaterial: (material: RoadMaterial) => void;
   visualHour: number; // The hour to use for rendering (respects day/night mode override)
   // Save/restore city for shared links
   saveCurrentCityForRestore: () => void;
@@ -112,8 +117,13 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
+// Keep the render-to-ref sync before paint on the client, but avoid SSR warnings.
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
 const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   road: 'road',
+  road_oneway: 'road_oneway',
+  pedestrian_path: 'pedestrian_path',
   rail: 'rail',
   rail_station: 'rail_station',
   tree: 'tree',
@@ -122,6 +132,47 @@ const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   hospital: 'hospital',
   school: 'school',
   university: 'university',
+  // Manually placeable growth buildings
+  house_small: 'house_small',
+  house_medium: 'house_medium',
+  mansion: 'mansion',
+  apartment_low: 'apartment_low',
+  apartment_high: 'apartment_high',
+  shop_small: 'shop_small',
+  shop_medium: 'shop_medium',
+  office_low: 'office_low',
+  office_high: 'office_high',
+  mall: 'mall',
+  factory_small: 'factory_small',
+  factory_medium: 'factory_medium',
+  factory_large: 'factory_large',
+  warehouse: 'warehouse',
+  // Services-2 sheet buildings
+  satellite_station: 'satellite_station',
+  research_lab: 'research_lab',
+  data_center: 'data_center',
+  nuclear_plant: 'nuclear_plant',
+  future_city: 'future_city',
+  recycling_center: 'recycling_center',
+  logistics_center: 'logistics_center',
+  industrial_complex: 'industrial_complex',
+  chemical_plant: 'chemical_plant',
+  eco_factory: 'eco_factory',
+  sewage_treatment: 'sewage_treatment',
+  water_treatment: 'water_treatment',
+  water_recycling: 'water_recycling',
+  green_energy_plant: 'green_energy_plant',
+  desalination_plant: 'desalination_plant',
+  military_base: 'military_base',
+  army_barracks: 'army_barracks',
+  tank_factory: 'tank_factory',
+  military_airport: 'military_airport',
+  shield_dome: 'shield_dome',
+  prison: 'prison',
+  heavy_factory: 'heavy_factory',
+  construction_site: 'construction_site',
+  aircraft_hangar: 'aircraft_hangar',
+  high_tech_complex: 'high_tech_complex',
   park: 'park',
   park_large: 'park_large',
   tennis: 'tennis',
@@ -461,6 +512,26 @@ function saveDayNightMode(mode: DayNightMode): void {
   }
 }
 
+function loadRoadMaterial(): RoadMaterial {
+  if (typeof window === 'undefined') return 'asphalt';
+  try {
+    const saved = localStorage.getItem(ROAD_MATERIAL_STORAGE_KEY);
+    if (saved === 'asphalt' || saved === 'concrete' || saved === 'brick') return saved;
+  } catch (e) {
+    console.error('Failed to load road material preference:', e);
+  }
+  return 'asphalt';
+}
+
+function saveRoadMaterial(material: RoadMaterial): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(ROAD_MATERIAL_STORAGE_KEY, material);
+  } catch (e) {
+    console.error('Failed to save road material preference:', e);
+  }
+}
+
 // Save current city for later restoration (when viewing shared cities)
 function saveCityForRestore(state: GameState): void {
   if (typeof window === 'undefined') return;
@@ -683,43 +754,58 @@ export function GameProvider({ children, startFresh = false }: { children: React
   
   // Day/night mode state
   const [dayNightMode, setDayNightModeState] = useState<DayNightMode>('auto');
+
+  // Road surface material
+  const [roadMaterial, setRoadMaterialState] = useState<RoadMaterial>('asphalt');
   
   // Saved cities state for multi-city save system
   const [savedCities, setSavedCities] = useState<SavedCityMeta[]>([]);
   
   // Load game state and sprite pack from localStorage on mount (client-side only)
   useEffect(() => {
-    // Load sprite pack preference
+    // Load sprite pack preference (module-level cache must be set synchronously)
     const savedPackId = loadSpritePackId();
     const pack = getSpritePack(savedPackId);
-    setCurrentSpritePack(pack);
     setActiveSpritePack(pack);
-    
-    // Load day/night mode preference
-    const savedDayNightMode = loadDayNightMode();
-    setDayNightModeState(savedDayNightMode);
-    
-    // Load saved cities index
-    const cities = loadSavedCitiesIndex();
-    setSavedCities(cities);
-    
-    // Load game state (unless startFresh is true - used for co-op to start with a new city)
-    if (!startFresh) {
-      const saved = loadGameState();
-      if (saved) {
-        skipNextSaveRef.current = true; // Set skip flag BEFORE updating state
-        setState(saved);
-        setHasExistingGame(true);
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setCurrentSpritePack(pack);
+
+      // Load day/night mode preference
+      setDayNightModeState(loadDayNightMode());
+
+      // Load road material preference
+      const material = loadRoadMaterial();
+      setActiveRoadMaterial(material);
+      setRoadMaterialState(material);
+
+      // Load saved cities index
+      setSavedCities(loadSavedCitiesIndex());
+
+      // Load game state (unless startFresh is true - used for co-op to start with a new city)
+      if (!startFresh) {
+        const saved = loadGameState();
+        if (saved) {
+          skipNextSaveRef.current = true; // Set skip flag BEFORE updating state
+          setState(saved);
+          setHasExistingGame(true);
+        } else {
+          setHasExistingGame(false);
+        }
       } else {
         setHasExistingGame(false);
       }
-    } else {
-      setHasExistingGame(false);
-    }
-    // Mark as loaded immediately - the skipNextSaveRef will handle skipping the first save
-    hasLoadedRef.current = true;
-    // Mark state as ready - consumers should wait for this before using state
-    setIsStateReady(true);
+      // Mark as loaded - the skipNextSaveRef will handle skipping the first save
+      hasLoadedRef.current = true;
+      // Mark state as ready - consumers should wait for this before using state
+      setIsStateReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [startFresh]);
   
   // Track the state that needs to be saved
@@ -730,7 +816,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
   // PERF: Just mark that state has changed - defer expensive deep copy to actual save time
   const stateChangedRef = useRef(false);
   const latestStateRef = useRef(state);
-  latestStateRef.current = state;
+  useIsomorphicLayoutEffect(() => {
+    latestStateRef.current = state;
+  }, [state]);
   
   useEffect(() => {
     if (!hasLoadedRef.current) {
@@ -898,10 +986,23 @@ export function GameProvider({ children, startFresh = false }: { children: React
       if (tool === 'select') return prev;
 
       const info = TOOL_INFO[tool];
-      const cost = info?.cost ?? 0;
       const tile = prev.grid[y]?.[x];
 
       if (!tile) return prev;
+
+      // Clicking an existing one-way road with the same tool flips its direction for free.
+      const isOneWayToggle = tool === 'road_oneway' && tile.building.type === 'road_oneway';
+      const cost = isOneWayToggle ? 0 : (info?.cost ?? 0);
+
+      if (isOneWayToggle) {
+        const newGrid = prev.grid.map(row => row.map(t => ({
+          ...t,
+          building: { ...t.building },
+        })));
+        newGrid[y][x].building.flipped = !newGrid[y][x].building.flipped;
+        return { ...prev, grid: newGrid };
+      }
+
       if (cost > 0 && !canAffordMoney(prev.stats.money, cost)) return prev;
 
       // Prevent wasted spend if nothing would change
@@ -1133,6 +1234,12 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const setDayNightMode = useCallback((mode: DayNightMode) => {
     setDayNightModeState(mode);
     saveDayNightMode(mode);
+  }, []);
+
+  const setRoadMaterial = useCallback((material: RoadMaterial) => {
+    setRoadMaterialState(material);
+    setActiveRoadMaterial(material);
+    saveRoadMaterial(material);
   }, []);
 
   // Compute the visual hour based on the day/night mode override
@@ -1683,6 +1790,8 @@ export function GameProvider({ children, startFresh = false }: { children: React
     // Day/night mode override
     dayNightMode,
     setDayNightMode,
+    roadMaterial,
+    setRoadMaterial,
     visualHour,
     // Save/restore city for shared links
     saveCurrentCityForRestore,

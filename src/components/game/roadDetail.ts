@@ -15,6 +15,7 @@
  */
 
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
+import { getActiveRoadMaterial, getRoadColors } from '@/lib/roadTheme';
 import { ROAD_COLORS } from './trafficSystem';
 import {
   ROAD_TEXTURE_MIN_ZOOM,
@@ -65,6 +66,31 @@ export function drawRoadSurfaceDetails(ctx: CanvasRenderingContext2D, opts: Road
   // Radius of the center intersection diamond (matches drawRoad's centerSize).
   // Everything below stays inside this diamond -> always on asphalt.
   const R = roadW * 1.4;
+
+  // Brick material reads as staggered pavers instead of asphalt grain.
+  if (getActiveRoadMaterial() === 'brick') {
+    ctx.strokeStyle = 'rgba(60,30,20,0.22)';
+    ctx.lineWidth = 0.5;
+    for (let i = -2; i <= 2; i++) {
+      const offset = i * R * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(cx + offset - R * 0.4, cy - R * 0.4);
+      ctx.lineTo(cx + offset + R * 0.4, cy + R * 0.4);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  // Concrete has a much cleaner surface: skip patches, keep faint grain.
+  if (getActiveRoadMaterial() === 'concrete') {
+    ctx.strokeStyle = 'rgba(0,0,0,0.10)';
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - R * 0.5, cy - R * 0.2);
+    ctx.lineTo(cx + R * 0.5, cy - R * 0.2);
+    ctx.stroke();
+    return;
+  }
 
   // --- Fine asphalt grain: faint light/dark specks -------------------------
   const grainCount = 8;

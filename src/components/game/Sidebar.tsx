@@ -4,6 +4,8 @@ import React, { useRef, useState, useCallback, useEffect, useMemo } from 'react'
 import { msg, useMessages } from 'gt-next';
 import { useGame } from '@/context/GameContext';
 import { Tool, TOOL_INFO } from '@/types/game';
+import { SpritePack } from '@/lib/renderConfig';
+import { BuildingThumb } from '@/components/game/BuildingThumb';
 
 // Translatable category labels
 const CATEGORY_LABELS: Record<string, unknown> = {
@@ -14,6 +16,13 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   zoning: msg('Zoning'),
   expandCity: msg('Expand City'),
   services: msg('Services'),
+  residential: msg('住宅'),
+  commercial: msg('商业'),
+  industrial: msg('工业'),
+  research: msg('科研'),
+  military: msg('军事'),
+  buildings: msg('建筑'),
+  searchBuildings: msg('搜索建筑…'),
   parks: msg('Parks'),
   sports: msg('Sports'),
   waterfront: msg('Waterfront'),
@@ -57,6 +66,7 @@ const HoverSubmenu = React.memo(function HoverSubmenu({
   tools,
   selectedTool,
   money,
+  pack,
   onSelectTool,
   forceOpenUpward = false,
 }: {
@@ -64,6 +74,7 @@ const HoverSubmenu = React.memo(function HoverSubmenu({
   tools: Tool[];
   selectedTool: Tool;
   money: number;
+  pack: SpritePack;
   onSelectTool: (tool: Tool) => void;
   forceOpenUpward?: boolean;
 }) {
@@ -77,7 +88,7 @@ const HoverSubmenu = React.memo(function HoverSubmenu({
   
   const hasSelectedTool = tools.includes(selectedTool);
   const SUBMENU_GAP = 12; // Gap between sidebar and submenu
-  const SUBMENU_MAX_HEIGHT = 220; // Approximate max height of submenu
+  const SUBMENU_MAX_HEIGHT = 360; // Approximate max height of submenu
   
   const clearCloseTimeout = useCallback(() => {
     if (timeoutRef.current) {
@@ -209,7 +220,7 @@ const HoverSubmenu = React.memo(function HoverSubmenu({
       {isOpen && (
         <div 
           ref={submenuRef}
-          className="fixed w-52 bg-sidebar backdrop-blur-sm border border-sidebar-border rounded-md shadow-xl overflow-hidden animate-submenu-in"
+          className="fixed w-64 bg-sidebar backdrop-blur-sm border border-sidebar-border rounded-md shadow-xl overflow-hidden animate-submenu-in"
           style={{ 
             boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.1)',
             zIndex: 9999,
@@ -222,9 +233,11 @@ const HoverSubmenu = React.memo(function HoverSubmenu({
           onMouseLeave={handleSubmenuLeave}
         >
           <div className="px-3 py-2 border-b border-sidebar-border/50 bg-muted/30">
-            <span className="text-[10px] font-bold tracking-widest text-muted-foreground uppercase">{m(label as Parameters<typeof m>[0])}</span>
+            <span className="text-[10px] font-bold tracking-widest text-muted-foreground uppercase">
+              {m(label as Parameters<typeof m>[0])} · {tools.length}
+            </span>
           </div>
-          <div className="p-1.5 flex flex-col gap-0.5 max-h-48 overflow-y-auto">
+          <div className="p-1.5 flex flex-col gap-0.5 max-h-[60vh] overflow-y-auto">
             {tools.map(tool => {
               const info = TOOL_INFO[tool];
               if (!info) return null;
@@ -242,6 +255,7 @@ const HoverSubmenu = React.memo(function HoverSubmenu({
                   }`}
                   title={`${m(info.description)} - 费用：$${info.cost.toLocaleString()}`}
                 >
+                  <BuildingThumb tool={tool} pack={pack} size={32} />
                   <span className="flex-1 text-left truncate">{m(info.name)}</span>
                   <span className={`text-xs ${isSelected ? 'opacity-80' : 'opacity-50'}`}>${info.cost.toLocaleString()}</span>
                 </Button>
@@ -271,7 +285,7 @@ const ActionSubmenu = React.memo(function ActionSubmenu({
   const m = useMessages();
   
   const SUBMENU_GAP = 12;
-  const SUBMENU_MAX_HEIGHT = 220;
+  const SUBMENU_MAX_HEIGHT = 360;
   
   const clearCloseTimeout = useCallback(() => {
     if (timeoutRef.current) {
@@ -387,7 +401,7 @@ const ActionSubmenu = React.memo(function ActionSubmenu({
       {isOpen && (
         <div 
           ref={submenuRef}
-          className="fixed w-52 bg-sidebar backdrop-blur-sm border border-sidebar-border rounded-md shadow-xl overflow-hidden animate-submenu-in"
+          className="fixed w-64 bg-sidebar backdrop-blur-sm border border-sidebar-border rounded-md shadow-xl overflow-hidden animate-submenu-in"
           style={{ 
             boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.1)',
             zIndex: 9999,
@@ -464,10 +478,11 @@ function ExitDialog({
 
 // Memoized Sidebar Component
 export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => void }) {
-  const { state, setTool, setActivePanel, saveCity, expandCity, shrinkCity } = useGame();
+  const { state, setTool, setActivePanel, saveCity, expandCity, shrinkCity, currentSpritePack } = useGame();
   const { selectedTool, stats, activePanel } = state;
   const [showExitDialog, setShowExitDialog] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [toolSearch, setToolSearch] = useState('');
   const multiplayer = useMultiplayerOptional();
   const hasShownShareModalRef = useRef(false);
   
@@ -477,7 +492,10 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
     const isHost = multiplayer?.connectionState === 'connected' && multiplayer?.roomCode && !multiplayer?.initialState;
     if (isHost && !hasShownShareModalRef.current) {
       hasShownShareModalRef.current = true;
-      setShowShareModal(true);
+      // Defer to the next tick: opening a dialog synchronously from an effect
+      // triggers a cascading render on mount.
+      const timer = window.setTimeout(() => setShowShareModal(true), 0);
+      return () => window.clearTimeout(timer);
     }
   }, [multiplayer?.connectionState, multiplayer?.roomCode, multiplayer?.initialState]);
   const m = useMessages();
@@ -495,7 +513,7 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
   
   // Direct tool categories (shown inline)
   const directCategories = useMemo(() => ({
-    'TOOLS': ['select', 'bulldoze', 'road', 'rail', 'subway'] as Tool[],
+    'TOOLS': ['select', 'bulldoze', 'road', 'road_oneway', 'pedestrian_path', 'rail', 'subway'] as Tool[],
     'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   }), []);
   
@@ -524,6 +542,31 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
   
   // Submenu categories (hover to expand) - includes all new assets from main
   const submenuCategories = useMemo(() => [
+    {
+      key: 'residential',
+      label: CATEGORY_LABELS.residential,
+      tools: ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high'] as Tool[]
+    },
+    {
+      key: 'commercial',
+      label: CATEGORY_LABELS.commercial,
+      tools: ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'] as Tool[]
+    },
+    {
+      key: 'industrial',
+      label: CATEGORY_LABELS.industrial,
+      tools: ['factory_small', 'factory_medium', 'factory_large', 'warehouse', 'industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar'] as Tool[]
+    },
+    {
+      key: 'research',
+      label: CATEGORY_LABELS.research,
+      tools: ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex'] as Tool[]
+    },
+    {
+      key: 'military',
+      label: CATEGORY_LABELS.military,
+      tools: ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'] as Tool[]
+    },
     { 
       key: 'services', 
       label: CATEGORY_LABELS.services, 
@@ -552,16 +595,36 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
     { 
       key: 'utilities', 
       label: CATEGORY_LABELS.utilities, 
-      tools: ['power_plant', 'water_tower', 'subway_station', 'rail_station'] as Tool[],
+      tools: ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
       forceOpenUpward: true
     },
     { 
       key: 'special', 
       label: CATEGORY_LABELS.special, 
-      tools: ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park'] as Tool[],
+      tools: ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
       forceOpenUpward: true
     },
   ], []);
+
+  // Filter building categories by name / description / category label.
+  const filteredSubmenuCategories = useMemo(() => {
+    const query = toolSearch.trim().toLowerCase();
+    if (!query) return submenuCategories;
+
+    return submenuCategories
+      .map(category => {
+        const categoryMatch = String(m(category.label as Parameters<typeof m>[0])).toLowerCase().includes(query);
+        const tools = categoryMatch ? category.tools : category.tools.filter(tool => {
+          const info = TOOL_INFO[tool];
+          if (!info) return false;
+          return tool.toLowerCase().includes(query) ||
+            String(m(info.name)).toLowerCase().includes(query) ||
+            String(m(info.description)).toLowerCase().includes(query);
+        });
+        return { ...category, tools };
+      })
+      .filter(category => category.tools.length > 0);
+  }, [submenuCategories, toolSearch, m]);
   
   return (
     <div className="w-56 bg-sidebar border-r border-sidebar-border flex flex-col h-screen fixed left-0 top-0 z-40">
@@ -671,6 +734,7 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
                   tools={zoningSubmenu.tools}
                   selectedTool={selectedTool}
                   money={stats.money}
+                  pack={currentSpritePack}
                   onSelectTool={setTool}
                 />
               )}
@@ -681,24 +745,37 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
         {/* Separator */}
         <div className="mx-4 my-2 h-px bg-sidebar-border/50" />
         
-        {/* Buildings header */}
+        {/* Buildings header + search */}
         <div className="px-4 py-2 text-[10px] font-bold tracking-widest text-muted-foreground">
-          建筑
+          {m(CATEGORY_LABELS.buildings as Parameters<typeof m>[0])}
+        </div>
+        <div className="px-3 pb-2">
+          <input
+            type="search"
+            value={toolSearch}
+            onChange={(event) => setToolSearch(event.target.value)}
+            placeholder={String(m(CATEGORY_LABELS.searchBuildings as Parameters<typeof m>[0]))}
+            className="h-8 w-full rounded-md border border-sidebar-border bg-muted/30 px-2 text-xs text-sidebar-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
+          />
         </div>
         
         {/* Submenu categories */}
         <div className="px-2 flex flex-col gap-0.5">
-          {submenuCategories.map(({ key, label, tools, forceOpenUpward }) => (
+          {filteredSubmenuCategories.map(({ key, label, tools, forceOpenUpward }) => (
             <HoverSubmenu
               key={key}
               label={label}
               tools={tools}
               selectedTool={selectedTool}
               money={stats.money}
+              pack={currentSpritePack}
               onSelectTool={setTool}
               forceOpenUpward={forceOpenUpward}
             />
           ))}
+          {filteredSubmenuCategories.length === 0 && (
+            <div className="px-3 py-4 text-center text-xs text-muted-foreground">没有匹配的建筑</div>
+          )}
         </div>
       </ScrollArea>
       

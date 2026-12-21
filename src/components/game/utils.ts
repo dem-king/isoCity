@@ -19,7 +19,7 @@ export function getOppositeDirection(direction: CarDirection): CarDirection {
 
 // Check if a tile is a road or road bridge (vehicles can traverse both)
 // Rail bridges are NOT valid for cars
-export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number, y: number): boolean {
+export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number, y: number, includePedestrian = false): boolean {
   if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
   const tile = gridData[y][x];
   const type = tile.building.type;
@@ -27,7 +27,24 @@ export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number,
   if (type === 'bridge') {
     return tile.building.bridgeTrackType !== 'rail';
   }
-  return type === 'road';
+  if (type === 'pedestrian_path') return includePedestrian;
+  return type === 'road' || type === 'road_oneway';
+}
+
+// One-way roads derive their axis from neighbouring roads; `flipped` reverses the flow.
+function getOneWayAxis(gridData: Tile[][], gridSizeValue: number, x: number, y: number): 'ns' | 'ew' {
+  const ns = isRoadTile(gridData, gridSizeValue, x - 1, y) || isRoadTile(gridData, gridSizeValue, x + 1, y);
+  const ew = isRoadTile(gridData, gridSizeValue, x, y - 1) || isRoadTile(gridData, gridSizeValue, x, y + 1);
+  return ns && !ew ? 'ns' : ew && !ns ? 'ew' : 'ns';
+}
+
+export function getOneWayDirection(gridData: Tile[][], gridSizeValue: number, x: number, y: number): CarDirection | null {
+  const tile = gridData[y]?.[x];
+  if (!tile || tile.building.type !== 'road_oneway') return null;
+  const flipped = tile.building.flipped === true;
+  return getOneWayAxis(gridData, gridSizeValue, x, y) === 'ns'
+    ? (flipped ? 'south' : 'north')
+    : (flipped ? 'west' : 'east');
 }
 
 // Check if a car can enter a tile from a given direction
@@ -51,17 +68,31 @@ function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x:
     return false;
   }
   
-  // Regular road tiles can be entered from any direction
-  return tile.building.type === 'road';
+  // Regular roads can be entered from any direction; one-way roads only from their flow direction
+  if (tile.building.type === 'road') return true;
+  if (tile.building.type === 'road_oneway') {
+    return direction === getOneWayDirection(gridData, gridSizeValue, x, y);
+  }
+  return false;
 }
 
 // Get available direction options from a tile
 export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x: number, y: number): CarDirection[] {
   const options: CarDirection[] = [];
-  if (isRoadTile(gridData, gridSizeValue, x - 1, y)) options.push('north');
-  if (isRoadTile(gridData, gridSizeValue, x, y - 1)) options.push('east');
-  if (isRoadTile(gridData, gridSizeValue, x + 1, y)) options.push('south');
-  if (isRoadTile(gridData, gridSizeValue, x, y + 1)) options.push('west');
+  const currentOneWay = getOneWayDirection(gridData, gridSizeValue, x, y);
+  const candidates: { dir: CarDirection; nx: number; ny: number }[] = [
+    { dir: 'north', nx: x - 1, ny: y },
+    { dir: 'east', nx: x, ny: y - 1 },
+    { dir: 'south', nx: x + 1, ny: y },
+    { dir: 'west', nx: x, ny: y + 1 },
+  ];
+
+  for (const { dir, nx, ny } of candidates) {
+    if (currentOneWay && dir !== currentOneWay) continue;
+    if (!isRoadTile(gridData, gridSizeValue, nx, ny)) continue;
+    if (!canEnterTileFromDirection(gridData, gridSizeValue, nx, ny, dir)) continue;
+    options.push(dir);
+  }
   return options;
 }
 
@@ -129,13 +160,14 @@ export function findNearestRoadToBuilding(
   gridData: Tile[][],
   gridSizeValue: number,
   buildingX: number,
-  buildingY: number
+  buildingY: number,
+  includePedestrian = false
 ): { x: number; y: number } | null {
   // Check adjacent tiles first (distance 1) - including diagonals
   for (let d = 0; d < 8; d++) {
     const nx = buildingX + ADJ_DX[d];
     const ny = buildingY + ADJ_DY[d];
-    if (isRoadTile(gridData, gridSizeValue, nx, ny)) {
+    if (isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
       return { x: nx, y: ny };
     }
   }
@@ -144,7 +176,7 @@ export function findNearestRoadToBuilding(
   const maxIdx = gridSizeValue * gridSizeValue;
   if (maxIdx > ROAD_BFS_VISITED.length) {
     // Fallback to string-based Set for very large grids
-    return findNearestRoadLegacy(gridData, gridSizeValue, buildingX, buildingY);
+    return findNearestRoadLegacy(gridData, gridSizeValue, buildingX, buildingY, includePedestrian);
   }
   
   // Clear visited array for the area we need
@@ -178,7 +210,7 @@ export function findNearestRoadToBuilding(
       if (ROAD_BFS_VISITED[visitedIdx]) continue;
       ROAD_BFS_VISITED[visitedIdx] = 1;
       
-      if (isRoadTile(gridData, gridSizeValue, nx, ny)) {
+      if (isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
         return { x: nx, y: ny };
       }
       
@@ -197,7 +229,8 @@ function findNearestRoadLegacy(
   gridData: Tile[][],
   gridSizeValue: number,
   buildingX: number,
-  buildingY: number
+  buildingY: number,
+  includePedestrian = false
 ): { x: number; y: number } | null {
   const queue: { x: number; y: number; dist: number }[] = [{ x: buildingX, y: buildingY, dist: 0 }];
   const visited = new Set<number>(); // PERF: Use numeric keys
@@ -217,7 +250,7 @@ function findNearestRoadLegacy(
       if (visited.has(key)) continue;
       visited.add(key);
       
-      if (isRoadTile(gridData, gridSizeValue, nx, ny)) {
+      if (isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
         return { x: nx, y: ny };
       }
       
@@ -236,14 +269,15 @@ export function findPathOnRoads(
   startX: number,
   startY: number,
   targetX: number,
-  targetY: number
+  targetY: number,
+  includePedestrian = false
 ): { x: number; y: number }[] | null {
   // Find the nearest road tile to the target (since buildings aren't on roads)
-  const targetRoad = findNearestRoadToBuilding(gridData, gridSizeValue, targetX, targetY);
+  const targetRoad = findNearestRoadToBuilding(gridData, gridSizeValue, targetX, targetY, includePedestrian);
   if (!targetRoad) return null;
   
   // Find the nearest road tile to the start (station)
-  const startRoad = findNearestRoadToBuilding(gridData, gridSizeValue, startX, startY);
+  const startRoad = findNearestRoadToBuilding(gridData, gridSizeValue, startX, startY, includePedestrian);
   if (!startRoad) return null;
   
   // If start and target roads are the same, return a simple path
@@ -256,7 +290,7 @@ export function findPathOnRoads(
   const maxIdx = gridSizeValue * gridSizeValue;
   if (maxIdx > BFS_VISITED.length) {
     // Fallback to old method for very large grids
-    return findPathOnRoadsLegacy(gridData, gridSizeValue, startRoad, targetRoad);
+    return findPathOnRoadsLegacy(gridData, gridSizeValue, startRoad, targetRoad, includePedestrian);
   }
   
   // Clear visited (only the portion we'll use)
@@ -299,7 +333,7 @@ export function findPathOnRoads(
       
       const visitedIdx = ny * gridSizeValue + nx;
       if (BFS_VISITED[visitedIdx]) continue;
-      if (!isRoadTile(gridData, gridSizeValue, nx, ny)) continue;
+      if (!isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) continue;
       
       BFS_VISITED[visitedIdx] = 1;
       BFS_QUEUE_X[queueTail] = nx;
@@ -346,7 +380,8 @@ function findPathOnRoadsLegacy(
   gridData: Tile[][],
   gridSizeValue: number,
   startRoad: { x: number; y: number },
-  targetRoad: { x: number; y: number }
+  targetRoad: { x: number; y: number },
+  includePedestrian = false
 ): { x: number; y: number }[] | null {
   const queue: { x: number; y: number; path: { x: number; y: number }[] }[] = [
     { x: startRoad.x, y: startRoad.y, path: [{ x: startRoad.x, y: startRoad.y }] }
@@ -375,7 +410,7 @@ function findPathOnRoadsLegacy(
       
       if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
       if (visited.has(key)) continue;
-      if (!isRoadTile(gridData, gridSizeValue, nx, ny)) continue;
+      if (!isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) continue;
       
       visited.add(key);
       queue.push({

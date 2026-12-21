@@ -37,6 +37,11 @@ const MENU_CATEGORIES = [
   { key: 'zones', label: msg('Zones') },
   { key: 'zoning', label: msg('Zoning') },
   { key: 'services', label: msg('Services') },
+  { key: 'residential', label: msg('住宅') },
+  { key: 'commercial', label: msg('商业') },
+  { key: 'industrial', label: msg('工业') },
+  { key: 'research', label: msg('科研') },
+  { key: 'military', label: msg('军事') },
   { key: 'parks', label: msg('Parks') },
   { key: 'sports', label: msg('Sports') },
   { key: 'waterfront', label: msg('Waterfront') },
@@ -51,7 +56,7 @@ function buildMenuItems(): MenuItem[] {
   const items: MenuItem[] = [];
 
   // Tools category
-  const toolsCategory: Tool[] = ['select', 'bulldoze', 'road', 'rail', 'subway'];
+  const toolsCategory: Tool[] = ['select', 'bulldoze', 'road', 'road_oneway', 'pedestrian_path', 'rail', 'subway'];
   toolsCategory.forEach(tool => {
     const info = TOOL_INFO[tool];
     items.push({
@@ -119,6 +124,52 @@ function buildMenuItems(): MenuItem[] {
       cost: info.cost,
       category: 'services',
       keywords: [info.name.toLowerCase(), tool, 'service', 'building'],
+    });
+  });
+
+  // Manually placeable growth buildings
+  const growthCategories: { key: string; tools: Tool[]; keywords: string[] }[] = [
+    { key: 'residential', tools: ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high'], keywords: ['house', 'home', 'residential', 'apartment', '住宅', '公寓'] },
+    { key: 'commercial', tools: ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'], keywords: ['shop', 'office', 'commercial', 'mall', '商店', '写字楼'] },
+    { key: 'industrial', tools: ['factory_small', 'factory_medium', 'factory_large', 'warehouse'], keywords: ['factory', 'industrial', 'warehouse', '工厂', '仓库'] },
+  ];
+  growthCategories.forEach(({ key, tools, keywords }) => {
+    tools.forEach(tool => {
+      const info = TOOL_INFO[tool];
+      items.push({
+        id: tool,
+        type: 'tool',
+        tool,
+        name: info.name,
+        description: info.description,
+        cost: info.cost,
+        category: key,
+        keywords: [info.name.toLowerCase(), tool, ...keywords],
+      });
+    });
+  });
+
+  // Services-2 sheet buildings
+  const services2Categories: { key: string; tools: Tool[]; keywords: string[] }[] = [
+    { key: 'research', tools: ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex'], keywords: ['research', 'science', 'data', 'lab', '卫星', '科研', '数据中心', '科技'] },
+    { key: 'military', tools: ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'], keywords: ['military', 'army', 'defense', '军事', '军营', '基地'] },
+    { key: 'utilities', tools: ['nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'], keywords: ['utility', 'power', 'water', 'recycle', '核电', '回收', '净水', '能源'] },
+    { key: 'industrial', tools: ['industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar'], keywords: ['industrial', 'factory', 'chemical', '工业', '工厂', '化工', '机库'] },
+    { key: 'special', tools: ['prison'], keywords: ['prison', 'jail', '监狱'] },
+  ];
+  services2Categories.forEach(({ key, tools, keywords }) => {
+    tools.forEach(tool => {
+      const info = TOOL_INFO[tool];
+      items.push({
+        id: tool,
+        type: 'tool',
+        tool,
+        name: info.name,
+        description: info.description,
+        cost: info.cost,
+        category: key,
+        keywords: [info.name.toLowerCase(), tool, ...keywords],
+      });
     });
   });
 

@@ -67,7 +67,7 @@ export function isWater(grid: Tile[][], gridSize: number, x: number, y: number):
 export function isRoadOrBridge(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const type = grid[y][x].building.type;
-  return type === 'road' || type === 'bridge';
+  return type === 'road' || type === 'road_oneway' || type === 'bridge';
 }
 
 /**
