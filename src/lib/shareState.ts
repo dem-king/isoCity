@@ -1,6 +1,7 @@
 // Share state utility - compress game state for URL sharing
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
 import { GameState, Tile, Building, ZoneType, BuildingType } from '@/types/game';
+import { DECOR_BUILDING_TYPES } from '@/games/isocity/types/decorations';
 
 // Short key mappings for maximum compression
 const ZONE_MAP: Record<ZoneType, number> = { 'none': 0, 'residential': 1, 'commercial': 2, 'industrial': 3 };
@@ -27,7 +28,10 @@ const BUILDING_TYPES: BuildingType[] = [
   'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant',
   'military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome',
   'prison', 'heavy_factory', 'construction_site', 'aircraft_hangar', 'high_tech_complex',
-  'road_oneway', 'pedestrian_path'
+  'road_oneway', 'pedestrian_path',
+  'bike_lane', 'highway', 'avenue', 'cobblestone_road', 'dirt_road', 'road_ramp',
+  // 装饰元素
+  ...DECOR_BUILDING_TYPES,
 ];
 
 const BUILDING_MAP: Record<BuildingType, number> = BUILDING_TYPES.reduce((acc, type, idx) => {

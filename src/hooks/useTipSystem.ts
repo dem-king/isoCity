@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { GameState } from '@/types/game';
 import { msg } from 'gt-next';
+import { isCarRoadType } from '@/lib/roadTypes';
 
 // Tip definitions with their conditions and messages
 export type TipId = 
@@ -69,7 +70,7 @@ const TIP_DEFINITIONS: TipDefinition[] = [
           const type = tile.building.type;
           if (type === 'power_plant') hasPowerPlant = true;
           if (type === 'water_tower') hasWaterTower = true;
-          if (type === 'road' || type === 'bridge') hasRoad = true;
+          if (isCarRoadType(type) || type === 'bridge') hasRoad = true;
         }
       }
       

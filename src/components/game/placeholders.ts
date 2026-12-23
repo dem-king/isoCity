@@ -4,6 +4,8 @@
 // Colors for rendering buildings before sprites are loaded
 // Based on zone/category for visual consistency
 
+import { DECOR_DEFINITION_LIST, type DecorCategory } from '@/games/isocity/types/decorations';
+
 export interface PlaceholderColor {
   top: string;
   left: string;
@@ -54,6 +56,18 @@ export const PLACEHOLDER_COLORS: Record<string, PlaceholderColor> = {
   // Default for unknown/park buildings
   default: { top: '#9ca3af', left: '#6b7280', right: '#d1d5db', height: 0.6 },
 };
+
+// 装饰元素占位色（按类别区分，精灵图加载前短暂显示）
+const DECOR_PLACEHOLDER_COLORS: Record<DecorCategory, PlaceholderColor> = {
+  water: { top: '#7dd3fc', left: '#38bdf8', right: '#bae6fd', height: 0.3 },
+  street: { top: '#d6d3d1', left: '#a8a29e', right: '#e7e5e4', height: 0.45 },
+  nature: { top: '#86efac', left: '#4ade80', right: '#bbf7d0', height: 0.7 },
+  vendor: { top: '#fdba74', left: '#fb923c', right: '#fed7aa', height: 0.5 },
+};
+
+for (const definition of DECOR_DEFINITION_LIST) {
+  PLACEHOLDER_COLORS[definition.type] = DECOR_PLACEHOLDER_COLORS[definition.category];
+}
 
 /**
  * Draw a placeholder isometric building box when sprites aren't loaded yet.

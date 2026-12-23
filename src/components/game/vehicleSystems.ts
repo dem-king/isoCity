@@ -5,8 +5,14 @@ import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, ge
 import { findBusStops, findResidentialBuildings, findPedestrianDestinations, findStations, findFires, findRecreationAreas, findEnterableBuildings, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
 import { drawPedestrians as drawPedestriansUtil } from './drawPedestrians';
 import { BuildingType, Tile } from '@/types/game';
-import { getTrafficLightState, canProceedThroughIntersection, TRAFFIC_LIGHT_TIMING } from './trafficSystem';
+import {
+  getTrafficLightState,
+  canProceedThroughIntersection,
+  TRAFFIC_LIGHT_TIMING,
+  countSignalRoadConnections,
+} from './trafficSystem';
 import { isRailroadCrossing, shouldStopAtCrossing } from './railSystem';
+import { isRoadType } from '@/lib/roadTypes';
 import { CrimeType, getRandomCrimeType, getCrimeDuration } from './incidentData';
 import {
   createPedestrian,
@@ -525,7 +531,7 @@ export function useVehicleSystems(
         const tile = currentGrid[y][x];
         const isBuilding = tile.building.type !== 'grass' && 
             tile.building.type !== 'water' && 
-            tile.building.type !== 'road' && 
+            !isRoadType(tile.building.type) && 
             tile.building.type !== 'bridge' && 
             tile.building.type !== 'tree' &&
             tile.building.type !== 'empty';
@@ -933,7 +939,7 @@ export function useVehicleSystems(
       for (let y = 0; y < currentGridSize; y++) {
         for (let x = 0; x < currentGridSize; x++) {
           const type = currentGrid[y][x].building.type;
-          if (type === 'road' || type === 'bridge') {
+          if (isRoadType(type) || type === 'bridge') {
             roadTileCount++;
           }
         }
@@ -1194,7 +1200,7 @@ export function useVehicleSystems(
       for (let y = 0; y < currentGridSize; y++) {
         for (let x = 0; x < currentGridSize; x++) {
           const type = currentGrid[y][x].building.type;
-          if (type === 'road' || type === 'bridge') {
+          if (isRoadType(type) || type === 'bridge') {
             roadTileCount++;
           }
         }
@@ -1348,7 +1354,7 @@ export function useVehicleSystems(
       for (let y = 0; y < currentGridSize; y++) {
         for (let x = 0; x < currentGridSize; x++) {
           const type = currentGrid[y][x].building.type;
-          if (type === 'road' || type === 'bridge') {
+          if (isRoadType(type) || type === 'bridge') {
             roadTileCount++;
           }
         }
@@ -1403,12 +1409,8 @@ export function useVehicleSystems(
           // Only 80% respect lights (skip check for some pedestrians)
           if ((ped.id % 5) !== 0) {
             const nextTile = ped.path[ped.pathIndex + 1];
-            // Quick intersection check - only count if likely an intersection
-            let roadCount = 0;
-            if (isRoadTile(currentGrid, currentGridSize, nextTile.x - 1, nextTile.y)) roadCount++;
-            if (roadCount < 3 && isRoadTile(currentGrid, currentGridSize, nextTile.x, nextTile.y - 1)) roadCount++;
-            if (roadCount < 3 && isRoadTile(currentGrid, currentGridSize, nextTile.x + 1, nextTile.y)) roadCount++;
-            if (roadCount < 3 && isRoadTile(currentGrid, currentGridSize, nextTile.x, nextTile.y + 1)) roadCount++;
+            // Quick intersection check - only count real crossings (parallel partner lanes excluded)
+            const roadCount = countSignalRoadConnections(currentGrid, currentGridSize, nextTile.x, nextTile.y);
             
             if (roadCount >= 3 && !canProceedThroughIntersection(ped.direction, lightState)) {
               // Stop at edge of sidewalk (0.5 = middle of tile, near sidewalk edge)
@@ -1658,8 +1660,8 @@ export function useVehicleSystems(
           if (!tile) continue;
           
           const buildingType = tile.building.type;
-          const skipTypes: BuildingType[] = ['road', 'grass', 'empty', 'water', 'tree'];
-          if (skipTypes.includes(buildingType)) {
+          const skipTypes: BuildingType[] = ['grass', 'empty', 'water', 'tree'];
+          if (skipTypes.includes(buildingType) || isRoadType(buildingType)) {
             continue;
           }
           

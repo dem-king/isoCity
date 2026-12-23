@@ -15,6 +15,7 @@ import {
   TOOL_INFO,
   ZoneType,
 } from '@/types/game';
+import { DECOR_TOOL_BUILDING_MAP } from '@/games/isocity/types/decorations';
 import {
   bulldozeTile,
   createInitialGameState,
@@ -124,6 +125,12 @@ const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   road: 'road',
   road_oneway: 'road_oneway',
   pedestrian_path: 'pedestrian_path',
+  highway: 'highway',
+  avenue: 'avenue',
+  bike_lane: 'bike_lane',
+  cobblestone_road: 'cobblestone_road',
+  dirt_road: 'dirt_road',
+  road_ramp: 'road_ramp',
   rail: 'rail',
   rail_station: 'rail_station',
   tree: 'tree',
@@ -213,6 +220,8 @@ const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   park_gate: 'park_gate',
   mountain_lodge: 'mountain_lodge',
   mountain_trailhead: 'mountain_trailhead',
+  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
+  ...DECOR_TOOL_BUILDING_MAP,
 };
 
 const toolZoneMap: Partial<Record<Tool, ZoneType>> = {

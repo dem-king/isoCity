@@ -6,8 +6,8 @@ import { useGame } from '@/context/GameContext';
 import { TOOL_INFO, Tile, Building, BuildingType, AdjacentCity, Tool } from '@/types/game';
 import { getBuildingSize, requiresWaterAdjacency, getWaterAdjacency } from '@/lib/simulation';
 import { FireIcon, SafetyIcon } from '@/components/ui/Icons';
-import { getSpriteCoords, BUILDING_TO_SPRITE, SPRITE_VERTICAL_OFFSETS, SPRITE_HORIZONTAL_OFFSETS, getActiveSpritePack } from '@/lib/renderConfig';
-import { selectSpriteSource, calculateSpriteCoords, calculateSpriteScale, calculateSpriteOffsets, getSpriteRenderInfo } from '@/components/game/buildingSprite';
+import { getActiveSpritePack } from '@/lib/renderConfig';
+import { selectSpriteSource, hasBuildingSprite, calculateSpriteCoords, calculateSpriteScale, calculateSpriteOffsets } from '@/components/game/buildingSprite';
 
 // Import shadcn components
 import { Button } from '@/components/ui/button';
@@ -103,6 +103,7 @@ import {
   analyzeMergedRoad,
 } from '@/components/game/trafficSystem';
 import { drawRoad, RoadDrawingOptions } from '@/components/game/roadDrawing';
+import { isRoadType, isRoadTool, ROAD_TYPE_META } from '@/lib/roadTypes';
 import {
   drawBridgeTile,
   drawSuspensionBridgeTowers,
@@ -147,53 +148,51 @@ export interface CanvasIsometricGridProps {
   viewRotation?: ViewRotation;
   /** Rotate the camera view by ±90° (from keyboard / buttons) */
   onRotateView?: (direction: 1 | -1) => void;
+  /** 桌面端右键单击取消（退出当前工具 / 关闭覆盖层 / 取消选中） */
+  onCancel?: () => void;
 }
 
 type RoadPathPoint = { x: number; y: number };
 
+/** 使用直线拖动铺设的线性工具（所有道路类型 + 铁路 + 地铁） */
+function isLinearTrackTool(tool: Tool): boolean {
+  return isRoadTool(tool) || tool === 'rail' || tool === 'subway';
+}
+
 /**
- * Build an ordered orthogonal path from start to end that can bend once (L-shape).
- * firstAxis decides which leg comes first:
- *  - 'h': move horizontally first, then vertically (elbow at (end.x, start.y))
- *  - 'v': move vertically first, then horizontally (elbow at (start.x, end.y))
- * Adjacent points in the returned array are always 4-neighbours.
+ * Build an ordered straight path from start to end (original drag behaviour).
+ * axis locks the drag to a single row ('h') or column ('v'); when it is null the
+ * dominant movement axis is used. Adjacent points are always 4-neighbours and
+ * the path never bends around a corner.
  */
-function buildBentPath(start: RoadPathPoint, end: RoadPathPoint, firstAxis: 'h' | 'v' | null): RoadPathPoint[] {
+function buildStraightPath(start: RoadPathPoint, end: RoadPathPoint, axis: 'h' | 'v' | null): RoadPathPoint[] {
   const path: RoadPathPoint[] = [{ x: start.x, y: start.y }];
-  const horizontalFirst = firstAxis !== 'v';
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const direction = axis ?? (Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v');
 
-  const pushHorizontalLeg = (y: number, fromX: number, toX: number) => {
-    if (fromX === toX) return;
-    const step = toX > fromX ? 1 : -1;
-    for (let x = fromX + step; ; x += step) {
-      path.push({ x, y });
-      if (x === toX) break;
+  if (direction === 'h') {
+    if (dx === 0) return path;
+    const step = dx > 0 ? 1 : -1;
+    for (let x = start.x + step; ; x += step) {
+      path.push({ x, y: start.y });
+      if (x === end.x) break;
     }
-  };
-
-  const pushVerticalLeg = (x: number, fromY: number, toY: number) => {
-    if (fromY === toY) return;
-    const step = toY > fromY ? 1 : -1;
-    for (let y = fromY + step; ; y += step) {
-      path.push({ x, y });
-      if (y === toY) break;
-    }
-  };
-
-  if (horizontalFirst) {
-    pushHorizontalLeg(start.y, start.x, end.x);
-    pushVerticalLeg(end.x, start.y, end.y);
   } else {
-    pushVerticalLeg(start.x, start.y, end.y);
-    pushHorizontalLeg(end.y, start.x, end.x);
+    if (dy === 0) return path;
+    const step = dy > 0 ? 1 : -1;
+    for (let y = start.y + step; ; y += step) {
+      path.push({ x: start.x, y });
+      if (y === end.y) break;
+    }
   }
 
   return path;
 }
 
 // Canvas-based Isometric Grid - HIGH PERFORMANCE
-export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile, isMobile = false, navigationTarget, onNavigationComplete, onViewportChange, onBargeDelivery, viewRotation = 0, onRotateView }: CanvasIsometricGridProps) {
-  const { state, latestStateRef, placeAtTile, finishTrackDrag, connectToCity, checkAndDiscoverCities, currentSpritePack, visualHour } = useGame();
+export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile, isMobile = false, navigationTarget, onNavigationComplete, onViewportChange, onBargeDelivery, viewRotation = 0, onRotateView, onCancel }: CanvasIsometricGridProps) {
+  const { state, latestStateRef, placeAtTile, finishTrackDrag, connectToCity, checkAndDiscoverCities, currentSpritePack, visualHour, setSpeed } = useGame();
   const { grid: worldGrid, gridSize, selectedTool, speed, adjacentCities, waterBodies, gameVersion } = state;
 
   // Keep the module-level rotation state in sync BEFORE anything below runs
@@ -232,6 +231,12 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const panCandidateRef = useRef<{ startX: number; startY: number; gridX: number; gridY: number } | null>(null);
   const rotateDragRef = useRef<{ lastX: number } | null>(null); // Right-button drag rotates the view
+  // 右键按下记录：未发生拖动时，松开视为“取消当前工具”
+  const rightClickRef = useRef<{ x: number; y: number; rotated: boolean } | null>(null);
+  // 空格键：轻按 = 暂停/继续；按住 + 左键拖动 = 平移视角
+  const spaceHeldRef = useRef(false);
+  const spacePanUsedRef = useRef(false);
+  const [isSpaceHeld, setIsSpaceHeld] = useState(false);
   const [hoveredTile, setHoveredTile] = useState<{ x: number; y: number } | null>(null);
   const [hoveredIncident, setHoveredIncident] = useState<{
     x: number;
@@ -715,26 +720,93 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     onViewportChange?.({ offset, zoom, canvasSize });
   }, [offset, zoom, canvasSize, onViewportChange]);
 
-  // Keyboard panning (WASD / arrow keys)
+  // Keyboard controls: WASD/arrows pan, +/- zoom, hold Space + drag pan, tap Space pause
   useEffect(() => {
     const pressed = keysPressedRef.current;
     const isTypingTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;
       return !!el?.closest('input, textarea, select, [contenteditable="true"]');
     };
+    const isDialogOpen = () => !!document.querySelector('[role="dialog"][data-state="open"]');
+
+    // 以画布中心为锚点缩放，并限制在地图边界内
+    const zoomByFactor = (factor: number) => {
+      const { zoom: currentZoom, offset: currentOffset, gridSize: n, canvasSize: cs } = worldStateRef.current;
+      const newZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, currentZoom * factor));
+      if (newZoom === currentZoom) return;
+
+      const centerX = cs.width / 2;
+      const centerY = cs.height / 2;
+      const worldX = (centerX - currentOffset.x) / currentZoom;
+      const worldY = (centerY - currentOffset.y) / currentZoom;
+
+      const padding = 100;
+      const mapLeft = -(n - 1) * TILE_WIDTH / 2;
+      const mapRight = (n - 1) * TILE_WIDTH / 2;
+      const mapTop = 0;
+      const mapBottom = (n - 1) * TILE_HEIGHT;
+      const minOffsetX = padding - mapRight * newZoom;
+      const maxOffsetX = cs.width - padding - mapLeft * newZoom;
+      const minOffsetY = padding - mapBottom * newZoom;
+      const maxOffsetY = cs.height - padding - mapTop * newZoom;
+
+      const nextX = Math.max(minOffsetX, Math.min(maxOffsetX, centerX - worldX * newZoom));
+      const nextY = Math.max(minOffsetY, Math.min(maxOffsetY, centerY - worldY * newZoom));
+
+      setOffset({ x: nextX, y: nextY });
+      setZoom(newZoom);
+    };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target) || isDialogOpen()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
       const key = e.key.toLowerCase();
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright'].includes(key)) {
         pressed.add(key);
         e.preventDefault();
+      } else if (e.code === 'Space' || key === ' ') {
+        // 阻止页面滚动 / 触发聚焦按钮，空格由游戏接管
+        e.preventDefault();
+        if (!e.repeat) {
+          spaceHeldRef.current = true;
+          spacePanUsedRef.current = false;
+          setIsSpaceHeld(true);
+        }
+      } else if (key === '+' || key === '=' || key === '-' || key === '_') {
+        e.preventDefault();
+        zoomByFactor(key === '+' || key === '=' ? 1.2 : 1 / 1.2);
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       pressed.delete(key);
+
+      if (e.code === 'Space' || key === ' ') {
+        if (!spaceHeldRef.current) return;
+        e.preventDefault();
+        spaceHeldRef.current = false;
+        setIsSpaceHeld(false);
+        // 弹窗打开时只重置状态，不切换暂停
+        if (isDialogOpen()) return;
+        // 轻按空格（未用于拖动平移）=> 暂停 / 继续
+        if (!spacePanUsedRef.current) {
+          const currentSpeed = latestStateRef.current?.speed ?? 0;
+          setSpeed(currentSpeed === 0 ? 1 : 0);
+        }
+        spacePanUsedRef.current = false;
+      }
+    };
+
+    // 窗口失焦时清空按键状态，避免按键“卡住”
+    const handleBlur = () => {
+      pressed.clear();
+      if (spaceHeldRef.current) {
+        spaceHeldRef.current = false;
+        spacePanUsedRef.current = false;
+        setIsSpaceHeld(false);
+      }
     };
 
     let animationFrameId = 0;
@@ -775,15 +847,17 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     animationFrameId = requestAnimationFrame(tick);
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
       cancelAnimationFrame(animationFrameId);
       pressed.clear();
     };
-  }, []);
+  }, [setSpeed, latestStateRef]);
 
   // Find marinas and piers (uses imported utility)
   const findMarinasAndPiersCallback = useCallback(() => {
@@ -1025,6 +1099,12 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       if (currentSpritePack.mansionsSrc) {
         loadSpriteImage(currentSpritePack.mansionsSrc, true).catch(console.error);
       }
+      // 附加精灵表（装饰元素）
+      if (currentSpritePack.extraSheets) {
+        for (const sheet of currentSpritePack.extraSheets) {
+          loadSpriteImage(sheet.src, true).catch(console.error);
+        }
+      }
       // Load airplane sprite sheet (always loaded, not dependent on sprite pack)
       loadSpriteImage(AIRPLANE_SPRITE_SRC, false).catch(console.error);
     };
@@ -1037,12 +1117,23 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   // Building helper functions moved to buildingHelpers.ts
   
   // Update canvas size on resize with high-DPI support
+  // 同时监听容器尺寸变化（侧边栏折叠、窗口缩放等），保证画布始终铺满容器
   useEffect(() => {
+    let lastWidth = -1;
+    let lastHeight = -1;
+
     const updateSize = () => {
       if (containerRef.current && canvasRef.current) {
         const dpr = window.devicePixelRatio || 1;
         const rect = containerRef.current.getBoundingClientRect();
-        
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        const nextWidth = Math.round(rect.width * dpr);
+        const nextHeight = Math.round(rect.height * dpr);
+        if (nextWidth === lastWidth && nextHeight === lastHeight) return;
+        lastWidth = nextWidth;
+        lastHeight = nextHeight;
+
         // Set display size
         canvasRef.current.style.width = `${rect.width}px`;
         canvasRef.current.style.height = `${rect.height}px`;
@@ -1068,15 +1159,21 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         }
         
         // Set actual size in memory (scaled for DPI)
-        setCanvasSize({
-          width: Math.round(rect.width * dpr),
-          height: Math.round(rect.height * dpr),
-        });
+        setCanvasSize({ width: nextWidth, height: nextHeight });
       }
     };
     updateSize();
     window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => updateSize())
+      : null;
+    if (resizeObserver && containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', updateSize);
+      resizeObserver?.disconnect();
+    };
   }, []);
   
   // Main render function - PERF: Uses requestAnimationFrame throttling to batch multiple state updates
@@ -1195,10 +1292,12 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     // Helper function to check if a tile has a road or bridge
+    // 所有道路类型（含步行街）都视为路网的一部分；具体是否真正接上（并排经过 vs 收头/交叉）
+    // 由 roadDrawing 里的 connectsToRoad 结合周围道路走向再判定。
     function hasRoad(gridX: number, gridY: number): boolean {
       if (gridX < 0 || gridX >= gridSize || gridY < 0 || gridY >= gridSize) return false;
       const type = grid[gridY][gridX].building.type;
-      return type === 'road' || type === 'road_oneway' || type === 'bridge';
+      return isRoadType(type) || type === 'bridge';
     }
     
     // Helper function to check if a tile is a bridge (for beach exclusion)
@@ -1261,6 +1360,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       isPanning: isPanningRef.current,
       isPinchZooming: isPinchZoomingRef.current,
       trafficLightTimer: trafficLightTimerRef.current,
+      getRoadTypeAt: (gx: number, gy: number) => {
+        if (gx < 0 || gy < 0 || gx >= gridSize || gy >= gridSize) return null;
+        return grid[gy]?.[gx]?.building?.type ?? null;
+      },
     };
     
     
@@ -1292,9 +1395,13 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       if (tile.building.type === 'water') {
         topColor = '#2b6a86';
         strokeColor = '#1f4457';
-      } else if (tile.building.type === 'road' || tile.building.type === 'road_oneway' || tile.building.type === 'pedestrian_path' || tile.building.type === 'bridge') {
+      } else if (tile.building.type === 'bridge') {
         topColor = '#46484c';
         strokeColor = '#333';
+      } else if (isRoadType(tile.building.type)) {
+        const roadMeta = ROAD_TYPE_META[tile.building.type];
+        topColor = roadMeta.baseColor;
+        strokeColor = roadMeta.baseStroke;
       } else if (isPark) {
         topColor = '#56764d';
         strokeColor = '#3d5638';
@@ -1461,7 +1568,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       const h = TILE_HEIGHT;
       
       // Handle roads separately with adjacency
-      if (buildingType === 'road' || buildingType === 'road_oneway' || buildingType === 'pedestrian_path') {
+      if (isRoadType(buildingType)) {
         drawRoad(ctx, x, y, tile.x, tile.y, zoom, roadDrawingOptions, buildingType);
         return;
       }
@@ -1486,11 +1593,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         }
       }
       
-      // Check if this building type has a sprite in the tile renderer, parks sheet, or stations sheet
+      // Check if this building type has a sprite anywhere in the active pack
+      // (main sheet, parks, stations, services, infrastructure, variants, decor sheets)
       const activePack = getActiveSpritePack();
-      const hasTileSprite = BUILDING_TO_SPRITE[buildingType] || 
-        (activePack.parksBuildings && activePack.parksBuildings[buildingType]) ||
-        (activePack.stationsVariants && activePack.stationsVariants[buildingType]);
+      const hasTileSprite = hasBuildingSprite(buildingType, activePack);
       
       if (hasTileSprite) {
         // Special handling for water: use separate water.png image with blending for adjacent water tiles
@@ -1758,7 +1864,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
               
               if (isFlipped) {
                 ctx.save();
-                const centerX = Math.round(drawX + destWidth / 2);
+                // 以地块占地中心线镜像（而不是精灵矩形中心）：
+                // 附加表里底面没有居中绘制的精灵也已在 horizontalOffsets 中
+                // 对正，绕过精灵中心翻转会把这类建筑整体甩到另一侧。
+                const centerX = Math.round(drawPosX + w / 2);
                 ctx.translate(centerX, 0);
                 ctx.scale(-1, 1);
                 ctx.translate(-centerX, 0);
@@ -1874,7 +1983,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           waterQueue.push({ screenX, screenY, tile, depth });
         }
         // Roads go to their own queue (drawn above water)
-        else if (tile.building.type === 'road' || tile.building.type === 'road_oneway' || tile.building.type === 'pedestrian_path') {
+        else if (isRoadType(tile.building.type)) {
           const depth = x + y;
           roadQueue.push({ screenX, screenY, tile, depth });
         }
@@ -1911,9 +2020,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
             ? tile.building.type !== 'water'  // For subway mode, show all non-water tiles
             : (tile.building.type !== 'grass' &&
                tile.building.type !== 'water' &&
-               tile.building.type !== 'road' &&
-               tile.building.type !== 'road_oneway' &&
-               tile.building.type !== 'pedestrian_path'));
+               !isRoadType(tile.building.type)));
         if (showOverlay) {
           overlayQueue.push({ screenX, screenY, tile });
         }
@@ -2000,12 +2107,14 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     
     // Draw roads (above water, needs full redraw including base tile)
     insertionSortByDepth(roadQueue);
-    // PERF: Use for loop instead of forEach
+    // Pass 1: 先铺完所有道路地块的底图，避免按深度逐个绘制时后一块的底图
+    // 擦掉前一块延伸过界的路面，导致彩色路面在接缝处出现缺口。
     for (let i = 0; i < roadQueue.length; i++) {
       const { tile, screenX, screenY } = roadQueue[i];
-      
-      // Draw road base tile first (grey diamond)
-      ctx.fillStyle = '#46484c';
+      // Draw road base tile first (use the road type's own base colour so
+      // grass-side roads like bike lanes / dirt roads have no dark border)
+      const roadMeta = isRoadType(tile.building.type) ? ROAD_TYPE_META[tile.building.type] : null;
+      ctx.fillStyle = roadMeta?.baseColor ?? '#46484c';
       ctx.beginPath();
       ctx.moveTo(screenX + halfTileWidth, screenY);
       ctx.lineTo(screenX + tileWidth, screenY + halfTileHeight);
@@ -2013,6 +2122,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       ctx.lineTo(screenX, screenY + halfTileHeight);
       ctx.closePath();
       ctx.fill();
+    }
+    // Pass 2: 再绘制路面本体（各 drawRoad 内部会裁剪到自身地块范围）
+    // PERF: Use for loop instead of forEach
+    for (let i = 0; i < roadQueue.length; i++) {
+      const { tile, screenX, screenY } = roadQueue[i];
       
       // Draw road markings and sidewalks
       drawBuilding(ctx, screenX, screenY, tile);
@@ -2403,8 +2517,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     // Draw hovered tile highlight (with multi-tile preview for buildings)
     if (hoveredTile && hoveredTile.x >= 0 && hoveredTile.x < gridSize && hoveredTile.y >= 0 && hoveredTile.y < gridSize) {
       // Check if selectedTool is a building type (not a non-building tool)
-      const nonBuildingTools: Tool[] = ['select', 'bulldoze', 'road', 'rail', 'subway', 'tree', 'zone_residential', 'zone_commercial', 'zone_industrial', 'zone_dezone', 'zone_water', 'zone_land'];
-      const isBuildingTool = selectedTool && !nonBuildingTools.includes(selectedTool);
+      const nonBuildingTools: Tool[] = ['select', 'bulldoze', 'rail', 'subway', 'tree', 'zone_residential', 'zone_commercial', 'zone_industrial', 'zone_dezone', 'zone_water', 'zone_land'];
+      const isBuildingTool = selectedTool && !isRoadTool(selectedTool) && !nonBuildingTools.includes(selectedTool);
       
       if (isBuildingTool) {
         // Get building size and draw preview for all tiles in footprint
@@ -2449,9 +2563,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     // Draw road/rail/subway drag preview with bridge validity indication
-    if (isDragging && (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') && dragStartTile && dragEndTile) {
-      // Use the same L-shaped path that will be committed on mouse up
-      const pathTiles = buildBentPath(dragStartTile, dragEndTile, roadDrawDirection)
+    if (isDragging && isLinearTrackTool(selectedTool) && dragStartTile && dragEndTile) {
+      // Use the same straight-line path that is placed during the drag / committed on mouse up
+      const pathTiles = buildStraightPath(dragStartTile, dragEndTile, roadDrawDirection)
         .filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
 
       const isWaterAt = (p: { x: number; y: number }) => worldGrid[p.y]?.[p.x]?.building.type === 'water';
@@ -2538,8 +2652,15 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           // Invalid water crossing - show red
           drawHighlight(screenX, screenY, 'rgba(239, 68, 68, 0.5)', '#ef4444');
         } else {
-          // Land tiles are committed on mouse up - show planned path
-          drawHighlight(screenX, screenY, 'rgba(255, 255, 255, 0.35)', '#ffffff');
+          // 已有其他类型的道路：不覆盖原路面，新道路会在此处与其连通
+          const existingType = worldGrid[tile.y]?.[tile.x]?.building.type;
+          const isExistingOtherRoad = isRoadTool(selectedTool) && isRoadType(existingType) && existingType !== selectedTool;
+          if (isExistingOtherRoad) {
+            drawHighlight(screenX, screenY, 'rgba(34, 197, 94, 0.35)', '#22c55e');
+          } else {
+            // Land tiles are committed on mouse up - show planned path
+            drawHighlight(screenX, screenY, 'rgba(255, 255, 255, 0.35)', '#ffffff');
+          }
         }
       }
     }
@@ -2706,12 +2827,18 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     if (e.button === 2) {
-      // Right-button drag rotates the camera view (one 90° step per swipe)
+      // Right-button drag rotates the camera view (one 90° step per swipe);
+      // a right click without dragging cancels the current tool.
+      rightClickRef.current = { x: e.clientX, y: e.clientY, rotated: false };
       rotateDragRef.current = { lastX: e.clientX };
       e.preventDefault();
       return;
     }
-    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+    if (e.button === 1 || (e.button === 0 && (e.altKey || spaceHeldRef.current))) {
+      // 中键 / Alt+左键 / 空格+左键：拖动平移视角
+      if (spaceHeldRef.current) {
+        spacePanUsedRef.current = true;
+      }
       setIsPanning(true);
       setDragStart({ x: e.clientX - offset.x, y: e.clientY - offset.y });
       panCandidateRef.current = null;
@@ -2769,7 +2896,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           // Place immediately on first click
           placeAtTile(gridX, gridY);
           // Track initial tile for roads, rail, and subways
-          if (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') {
+          if (isLinearTrackTool(selectedTool)) {
             placedRoadTilesRef.current.add(`${gridX},${gridY}`);
           }
         }
@@ -2840,6 +2967,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         // Drag the ground to the right -> city spins clockwise (view steps +1)
         onRotateView?.(dx > 0 ? 1 : -1);
         rotateDragRef.current.lastX = e.clientX;
+        if (rightClickRef.current) {
+          rightClickRef.current.rotated = true;
+        }
       }
       return;
     }
@@ -2913,23 +3043,42 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         if (isDragging && showsDragGrid && dragStartTile) {
           setDragEndTile({ x: gridX, y: gridY });
         }
-        // For roads, rail, and subways, build an L-shaped path so the drag can bend around one corner
-        else if (isDragging && (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') && dragStartTile) {
+        // For roads, rail, and subways, use straight-line snapping (no bending / turning)
+        else if (isDragging && isLinearTrackTool(selectedTool) && dragStartTile) {
           const dx = Math.abs(gridX - dragStartTile.x);
           const dy = Math.abs(gridY - dragStartTile.y);
 
-          // Lock the first leg's axis after the first moved tile.
-          // The other axis becomes the bend, letting the path turn a corner while dragging.
-          let firstAxis = roadDrawDirection;
-          if (!firstAxis && (dx > 0 || dy > 0)) {
-            // Lock to the axis with more initial movement, or horizontal if equal
-            firstAxis = dx >= dy ? 'h' : 'v';
-            setRoadDrawDirection(firstAxis);
+          // Lock direction after moving at least 1 tile
+          let direction = roadDrawDirection;
+          if (!direction && (dx > 0 || dy > 0)) {
+            // Lock to the axis with more movement, or horizontal if equal
+            direction = dx >= dy ? 'h' : 'v';
+            setRoadDrawDirection(direction);
           }
 
-          // Track the actual cursor tile as the endpoint; the bend point is derived from it.
-          // Tiles are committed as one path on mouse up so the preview can change freely.
-          setDragEndTile(prev => (prev?.x === gridX && prev?.y === gridY) ? prev : { x: gridX, y: gridY });
+          // Calculate target position along the locked axis
+          let targetX = gridX;
+          let targetY = gridY;
+          if (direction === 'h') {
+            targetY = dragStartTile.y; // Lock to horizontal
+          } else if (direction === 'v') {
+            targetX = dragStartTile.x; // Lock to vertical
+          }
+
+          setDragEndTile(prev => (prev?.x === targetX && prev?.y === targetY) ? prev : { x: targetX, y: targetY });
+
+          // Place all tiles from start to target in a straight line.
+          // Skip water tiles - they'll be handled on mouse up for bridge creation.
+          const lineTiles = buildStraightPath(dragStartTile, { x: targetX, y: targetY }, direction);
+          for (const tile of lineTiles) {
+            const key = `${tile.x},${tile.y}`;
+            if (placedRoadTilesRef.current.has(key)) continue;
+            placedRoadTilesRef.current.add(key);
+
+            const gridTile = worldGrid[tile.y]?.[tile.x];
+            if (!gridTile || gridTile.building.type === 'water') continue;
+            placeAtTile(tile.x, tile.y);
+          }
         }
         // For other drag-to-place tools, place continuously
         else if (isDragging && supportsDragPlace && dragStartTile) {
@@ -2939,7 +3088,19 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
   }, [isPanning, dragStart, offset, zoom, gridSize, isDragging, showsDragGrid, dragStartTile, selectedTool, supportsDragPlace, placeAtTile, clampOffset, worldGrid, onRotateView, roadDrawDirection]);
   
-  const handleMouseUp = useCallback(() => {
+  const handleMouseUp = useCallback((e?: React.MouseEvent) => {
+    // 右键单击（未拖动旋转视角）=> 取消当前工具 / 关闭覆盖层 / 取消选中
+    if (rightClickRef.current) {
+      const info = rightClickRef.current;
+      rightClickRef.current = null;
+      if (!info.rotated && e) {
+        const dx = e.clientX - info.x;
+        const dy = e.clientY - info.y;
+        if (dx * dx + dy * dy <= 36) {
+          onCancel?.();
+        }
+      }
+    }
     rotateDragRef.current = null;
     if (panCandidateRef.current && !isPanning && selectedTool === 'select') {
       const { gridX, gridY } = panCandidateRef.current;
@@ -2967,10 +3128,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       }
     }
     
-    // Commit the drag path for roads, rail, and subways (supports bending around one corner)
-    if (isDragging && (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail' || selectedTool === 'subway') && dragStartTile && dragEndTile) {
-      // Use the same L-shaped path that was shown in the drag preview
-      const pathTiles = buildBentPath(dragStartTile, dragEndTile, roadDrawDirection)
+    // Commit the straight-line drag for roads, rail, and subways (tiles are normally
+    // already placed while dragging; this catches any remaining ones and builds bridges)
+    if (isDragging && isLinearTrackTool(selectedTool) && dragStartTile && dragEndTile) {
+      // Use the same straight-line path that was shown in the drag preview
+      const pathTiles = buildStraightPath(dragStartTile, dragEndTile, roadDrawDirection)
         .filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
 
       // Place every land tile along the path (water tiles are handled as bridges below)
@@ -2984,9 +3146,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         placeAtTile(tile.x, tile.y);
       }
 
-      if (selectedTool === 'road' || selectedTool === 'road_oneway' || selectedTool === 'pedestrian_path' || selectedTool === 'rail') {
+      if (isRoadTool(selectedTool) || selectedTool === 'rail') {
         // Create bridges for valid water crossings in the drag path
-        finishTrackDrag(pathTiles, selectedTool as 'road' | 'rail');
+        finishTrackDrag(pathTiles, selectedTool === 'rail' ? 'rail' : 'road');
 
         // Use setTimeout to allow state to update first, then check for discoverable cities
         setTimeout(() => {
@@ -3010,7 +3172,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     if (!containerRef.current) {
       setHoveredTile(null);
     }
-  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, worldGrid, gridSize]);
+  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, worldGrid, gridSize, onCancel]);
   
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
@@ -3201,12 +3363,24 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       ref={containerRef}
       className="overflow-hidden relative w-full h-full touch-none"
       style={{ 
-        cursor: isPanning ? 'grabbing' : isDragging ? 'crosshair' : 'default',
+        cursor: isPanning
+          ? 'grabbing'
+          : isSpaceHeld
+            ? 'grab'
+            : isDragging || selectedTool !== 'select'
+              ? 'crosshair'
+              : 'default',
       }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
+      onMouseLeave={() => {
+        rightClickRef.current = null;
+        rotateDragRef.current = null;
+        setHoveredTile(null);
+        setHoveredIncident(null);
+        handleMouseUp();
+      }}
       onContextMenu={(e) => e.preventDefault()}
       onWheel={handleWheel}
       onTouchStart={handleTouchStart}
@@ -3332,7 +3506,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         );
       })()}
       
-      {hoveredTile && selectedTool !== 'select' && TOOL_INFO[selectedTool] && (() => {
+      {!isMobile && selectedTool !== 'select' && TOOL_INFO[selectedTool] && (() => {
         // Check if this is a waterfront building tool and if placement is valid
         const buildingType = (selectedTool as string) as BuildingType;
         const isWaterfrontTool = requiresWaterAdjacency(buildingType);
@@ -3347,37 +3521,47 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         const toolName = m(TOOL_INFO[selectedTool].name);
 
         return (
-          <div className={`absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-md text-sm ${
+          <div className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 px-3 py-1.5 rounded-md text-xs shadow-sm ${
             isWaterfrontPlacementInvalid
               ? 'border bg-destructive/90 border-destructive-foreground/30 text-destructive-foreground'
-              : 'border bg-card/90 border-border'
+              : 'border bg-card/90 border-border text-foreground'
           }`}>
-            {isDragging && dragStartTile && dragEndTile && showsDragGrid ? (
-              <>
-                {(() => {
-                  const areaWidth = Math.abs(dragEndTile.x - dragStartTile.x) + 1;
-                  const areaHeight = Math.abs(dragEndTile.y - dragStartTile.y) + 1;
-                  const totalCost = TOOL_INFO[selectedTool].cost * areaWidth * areaHeight;
-                  return (
-                    <>
-                      {gt('{toolName} - {width}x{height} area', { toolName, width: areaWidth, height: areaHeight })}
-                      {TOOL_INFO[selectedTool].cost > 0 && ` - $${totalCost}`}
-                    </>
-                  );
-                })()}
-              </>
-            ) : isWaterfrontPlacementInvalid ? (
-              <>
-                {gt('{toolName} must be placed next to water', { toolName })}
-              </>
-            ) : (
-              <>
-                {gt('{toolName} at ({x}, {y})', { toolName, x: hoveredTile.x, y: hoveredTile.y })}
-                {TOOL_INFO[selectedTool].cost > 0 && ` - $${TOOL_INFO[selectedTool].cost}`}
-                {showsDragGrid && gt(' - Drag to zone area')}
-                {supportsDragPlace && !showsDragGrid && gt(' - Drag to place')}
-              </>
-            )}
+            <span>
+              {isDragging && dragStartTile && dragEndTile && showsDragGrid ? (
+                <>
+                  {(() => {
+                    const areaWidth = Math.abs(dragEndTile.x - dragStartTile.x) + 1;
+                    const areaHeight = Math.abs(dragEndTile.y - dragStartTile.y) + 1;
+                    const totalCost = TOOL_INFO[selectedTool].cost * areaWidth * areaHeight;
+                    return (
+                      <>
+                        {gt('{toolName} - {width}x{height} area', { toolName, width: areaWidth, height: areaHeight })}
+                        {TOOL_INFO[selectedTool].cost > 0 && ` - $${totalCost}`}
+                      </>
+                    );
+                  })()}
+                </>
+              ) : isWaterfrontPlacementInvalid ? (
+                <>
+                  {gt('{toolName} must be placed next to water', { toolName })}
+                </>
+              ) : hoveredTile ? (
+                <>
+                  {gt('{toolName} at ({x}, {y})', { toolName, x: hoveredTile.x, y: hoveredTile.y })}
+                  {TOOL_INFO[selectedTool].cost > 0 && ` - $${TOOL_INFO[selectedTool].cost}`}
+                  {showsDragGrid && gt(' - Drag to zone area')}
+                  {supportsDragPlace && !showsDragGrid && gt(' - Drag to place')}
+                </>
+              ) : (
+                <>
+                  {toolName}
+                  {TOOL_INFO[selectedTool].cost > 0 && ` - $${TOOL_INFO[selectedTool].cost}`}
+                  {showsDragGrid ? ' - 拖动框选区域' : ' - 点击或拖动放置'}
+                </>
+              )}
+            </span>
+            <span className="opacity-40">|</span>
+            <span className="opacity-70">右键 / Esc 取消</span>
           </div>
         );
       })()}

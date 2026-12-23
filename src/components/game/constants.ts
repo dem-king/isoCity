@@ -92,6 +92,7 @@ export const ROAD_PATCH_MIN_ZOOM = 1.0;     // Repair patches
 export const ROAD_MANHOLE_MIN_ZOOM = 1.0;   // Manhole covers
 export const ROAD_CRACK_MIN_ZOOM = 1.1;     // Hairline cracks
 export const ROAD_LAMP_MIN_ZOOM = 0.75;     // Street lamps on outer edges
+export const ROAD_GREENERY_MIN_ZOOM = 0.55; // Roadside trees / bushes / flowers on grass-based roads
 
 // Airplane system constants
 export const AIRPLANE_MIN_POPULATION = 2000; // Minimum population required for airplane activity
@@ -341,7 +342,7 @@ export const FIREWORK_MIN_ZOOM = 0.3;             // Minimum zoom to show firewo
 
 // PERF: Pre-computed building type sets for O(1) lookups during lighting calculations
 // These are module-level constants to avoid allocating on every render frame
-export const NON_LIT_BUILDING_TYPES = new Set(['grass', 'empty', 'water', 'road', 'road_oneway', 'pedestrian_path', 'tree', 'park', 'park_large', 'tennis']);
+export const NON_LIT_BUILDING_TYPES = new Set(['grass', 'empty', 'water', 'road', 'road_oneway', 'pedestrian_path', 'bike_lane', 'highway', 'avenue', 'cobblestone_road', 'dirt_road', 'road_ramp', 'tree', 'park', 'park_large', 'tennis']);
 export const RESIDENTIAL_BUILDING_TYPES = new Set(['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high']);
 export const COMMERCIAL_BUILDING_TYPES = new Set(['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall']);
 

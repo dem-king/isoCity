@@ -20,9 +20,11 @@ export interface SpriteSourceResult {
   /** Path to the sprite sheet to use */
   source: string;
   /** Type of variant being used */
-  variantType: 'normal' | 'construction' | 'abandoned' | 'parks' | 'parksConstruction' | 'dense' | 'modern' | 'farm' | 'shop' | 'station' | 'services' | 'infrastructure' | 'mansion';
+  variantType: 'normal' | 'construction' | 'abandoned' | 'parks' | 'parksConstruction' | 'dense' | 'modern' | 'farm' | 'shop' | 'station' | 'services' | 'infrastructure' | 'mansion' | 'extra';
   /** Variant coordinates if using a variant sheet (row, col) */
   variant: { row: number; col: number } | null;
+  /** 使用附加精灵表时的表 ID */
+  extraSheetId?: string;
 }
 
 /** Sprite coordinates within a sheet */
@@ -57,6 +59,29 @@ export interface SpriteRenderInfo {
 // ============================================================================
 // Sprite Source Selection
 // ============================================================================
+
+/**
+ * Whether a building type has any renderable sprite in the active pack
+ * (main sheet, parks, stations, services, infrastructure, farms, shops,
+ * modern/dense/mansion variants, or extra decor sheets).
+ */
+export function hasBuildingSprite(
+  buildingType: BuildingType,
+  activePack: SpritePack = getActiveSpritePack()
+): boolean {
+  if (activePack.buildingToSprite[buildingType]) return true;
+  if (activePack.parksSrc && activePack.parksBuildings?.[buildingType]) return true;
+  if (activePack.stationsSrc && activePack.stationsVariants?.[buildingType]) return true;
+  if (activePack.servicesSrc && activePack.servicesVariants?.[buildingType]) return true;
+  if (activePack.infrastructureSrc && activePack.infrastructureVariants?.[buildingType]) return true;
+  if (activePack.farmsSrc && activePack.farmsVariants?.[buildingType]) return true;
+  if (activePack.shopsSrc && activePack.shopsVariants?.[buildingType]) return true;
+  if (activePack.modernSrc && activePack.modernVariants?.[buildingType]) return true;
+  if (activePack.denseSrc && activePack.denseVariants?.[buildingType]) return true;
+  if (activePack.mansionsSrc && activePack.mansionsVariants?.[buildingType]) return true;
+  if (activePack.extraSheets?.some((sheet) => sheet.buildings[buildingType])) return true;
+  return false;
+}
 
 /**
  * Determine which sprite sheet to use for a building.
@@ -99,7 +124,10 @@ export function selectSpriteSource(
   }
   
   // Regular construction phase
-  if (isConstructionPhase && activePack.constructionSrc) {
+  // Only buildings drawn from the main sheet have a matching construction
+  // cell; variant-only buildings (infrastructure, services, etc.) would resolve
+  // to no cell at all, so they keep rendering their own sprite instead.
+  if (isConstructionPhase && activePack.constructionSrc && activePack.buildingToSprite[buildingType]) {
     return {
       source: activePack.constructionSrc,
       variantType: 'construction',
@@ -108,7 +136,7 @@ export function selectSpriteSource(
   }
   
   // Abandoned buildings
-  if (isAbandoned && activePack.abandonedSrc) {
+  if (isAbandoned && activePack.abandonedSrc && activePack.buildingToSprite[buildingType]) {
     return {
       source: activePack.abandonedSrc,
       variantType: 'abandoned',
@@ -123,6 +151,21 @@ export function selectSpriteSource(
       variantType: 'parks',
       variant: activePack.parksBuildings![buildingType],
     };
+  }
+
+  // 附加精灵表（装饰元素等通用映射）
+  if (activePack.extraSheets) {
+    for (const sheet of activePack.extraSheets) {
+      const cell = sheet.buildings[buildingType];
+      if (cell) {
+        return {
+          source: sheet.src,
+          variantType: 'extra',
+          variant: cell,
+          extraSheetId: sheet.id,
+        };
+      }
+    }
   }
   
   // Dense/Modern variants (combined pool for random selection)
@@ -466,6 +509,29 @@ export function calculateSpriteCoords(
     };
   }
   
+  // 附加精灵表（装饰元素）
+  if (variantType === 'extra' && variant) {
+    const sheet = activePack.extraSheets?.find((s) => s.id === source.extraSheetId);
+    const cols = sheet?.cols ?? 5;
+    const rows = sheet?.rows ?? 6;
+    const tileWidth = Math.floor(sheetWidth / cols);
+    const tileHeight = Math.floor(sheetHeight / rows);
+
+    // 裁掉单元格边线（部分精灵图自带浅色网格线）
+    const inset = Math.round(Math.min(tileWidth, tileHeight) * (sheet?.insetRatio ?? 0));
+    // 裁掉相邻行溢出的碎片
+    const crop = sheet?.crops?.[buildingType];
+    const cropTop = Math.round(tileHeight * (crop?.top ?? 0));
+    const cropBottom = Math.round(tileHeight * (crop?.bottom ?? 0));
+
+    return {
+      sx: variant.col * tileWidth + inset,
+      sy: variant.row * tileHeight + inset + cropTop,
+      sw: tileWidth - inset * 2,
+      sh: tileHeight - inset * 2 - cropTop - cropBottom,
+    };
+  }
+
   // Services variants
   if (variantType === 'services' && variant) {
     const servicesCols = activePack.servicesCols || 5;
@@ -604,6 +670,13 @@ export function calculateSpriteScale(
     scaleMultiplier *= activePack.mansionsScales[buildingType];
   }
 
+  if (variantType === 'extra') {
+    const sheet = activePack.extraSheets?.find((s) => s.id === source.extraSheetId);
+    if (sheet?.scales && buildingType in sheet.scales) {
+      scaleMultiplier *= sheet.scales[buildingType];
+    }
+  }
+
   if ((variantType === 'parks' || variantType === 'parksConstruction') &&
       activePack.parksScales && buildingType in activePack.parksScales) {
     scaleMultiplier *= activePack.parksScales[buildingType];
@@ -707,6 +780,11 @@ export function calculateSpriteOffsets(
   } else if (variantType === 'mansion' && activePack.mansionsVerticalOffsets &&
              buildingType in activePack.mansionsVerticalOffsets) {
     verticalOffset = activePack.mansionsVerticalOffsets[buildingType];
+  } else if (variantType === 'extra') {
+    const sheet = activePack.extraSheets?.find((s) => s.id === source.extraSheetId);
+    if (sheet?.verticalOffsets && buildingType in sheet.verticalOffsets) {
+      verticalOffset = sheet.verticalOffsets[buildingType];
+    }
   } else if (activePack.buildingVerticalOffsets && buildingType in activePack.buildingVerticalOffsets) {
     verticalOffset = activePack.buildingVerticalOffsets[buildingType];
   } else {
@@ -755,6 +833,13 @@ export function calculateSpriteOffsets(
   if (variantType === 'infrastructure' && activePack.infrastructureHorizontalOffsets && 
       buildingType in activePack.infrastructureHorizontalOffsets) {
     horizontalOffset = activePack.infrastructureHorizontalOffsets[buildingType];
+  }
+
+  if (variantType === 'extra') {
+    const sheet = activePack.extraSheets?.find((s) => s.id === source.extraSheetId);
+    if (sheet?.horizontalOffsets && buildingType in sheet.horizontalOffsets) {
+      horizontalOffset = sheet.horizontalOffsets[buildingType];
+    }
   }
   
   return { vertical: verticalOffset, horizontal: horizontalOffset };

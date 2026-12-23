@@ -5,6 +5,7 @@
 
 import { Tile } from '@/types/game';
 import { TILE_WIDTH, TILE_HEIGHT, CarDirection } from './types';
+import { isCarRoadType } from '@/lib/roadTypes';
 
 // ============================================================================
 // Types
@@ -159,6 +160,14 @@ export function getTrackSide(direction: CarDirection): TrackSide {
 // ============================================================================
 
 /**
+ * 是否为“道路 + 铁路叠加”的平交道口地块（任意机动车道类型：普通路、林荫大道、
+ * 高速公路、单行道、鹅卵石路、泥土路、匝道均可叠加铁路）。
+ */
+function isRoadWithRailOverlay(tile: Tile): boolean {
+  return tile.hasRailOverlay === true && isCarRoadType(tile.building.type);
+}
+
+/**
  * Check if a tile is a rail track (pure rail tile, road with rail overlay, OR rail bridge)
  */
 export function isRailTile(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
@@ -166,7 +175,7 @@ export function isRailTile(grid: Tile[][], gridSize: number, x: number, y: numbe
   const tile = grid[y][x];
   // Rail tile, road with rail overlay, or rail bridge
   return tile.building.type === 'rail' || 
-         (tile.building.type === 'road' && tile.hasRailOverlay === true) ||
+         isRoadWithRailOverlay(tile) ||
          (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
 }
 
@@ -201,7 +210,7 @@ function hasRailAtPosition(grid: Tile[][], gridSize: number, x: number, y: numbe
   const tile = grid[y][x];
   return tile.building.type === 'rail' || 
          isRailStationTile(grid, gridSize, x, y) || 
-         (tile.building.type === 'road' && tile.hasRailOverlay === true) ||
+         isRoadWithRailOverlay(tile) ||
          (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
 }
 
@@ -1083,7 +1092,7 @@ export function getAdjacentRailForOverlay(
     // Consider a tile as having rail if it's a rail tile, a rail station (any tile), road with rail overlay, or rail bridge
     return tile.building.type === 'rail' || 
            isRailStationTile(grid, gridSize, checkX, checkY) || 
-           (tile.building.type === 'road' && tile.hasRailOverlay === true) ||
+           isRoadWithRailOverlay(tile) ||
            (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
   };
 
@@ -1382,7 +1391,7 @@ export const CROSSING_FLASH_INTERVAL = 0.5; // seconds
  */
 function hasRoadAtPosition(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
-  return grid[y][x].building.type === 'road';
+  return isCarRoadType(grid[y][x].building.type);
 }
 
 /**
@@ -1413,8 +1422,8 @@ export function isRailroadCrossing(grid: Tile[][], gridSize: number, x: number, 
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const tile = grid[y][x];
   
-  // Must be a road with rail overlay
-  if (tile.building.type !== 'road' || !tile.hasRailOverlay) return false;
+  // Must be a motor road with rail overlay (any road type, incl. highway / avenue / ramp)
+  if (!isRoadWithRailOverlay(tile)) return false;
   
   // Get road and rail directions
   const roadDir = getRoadDirection(grid, gridSize, x, y);
@@ -1769,7 +1778,7 @@ export function countRailTiles(
     for (let x = 0; x < gridSize; x++) {
       const tile = grid[y][x];
       if (tile.building.type === 'rail' || 
-          (tile.building.type === 'road' && tile.hasRailOverlay === true) ||
+          isRoadWithRailOverlay(tile) ||
           (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail')) {
         count++;
       }

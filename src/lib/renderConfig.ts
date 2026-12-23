@@ -1,4 +1,6 @@
 // Rendering configuration
+import { DECOR_DEFINITION_LIST, DECOR_SHEETS, type DecorSheetId } from '@/games/isocity/types/decorations';
+
 // ============================================================================
 // SPRITE PACK TYPE DEFINITION
 // ============================================================================
@@ -174,9 +176,68 @@ export interface SpritePack {
   mansionsScales?: Record<string, number>;
   // Maps building types to sprite keys in spriteOrder
   buildingToSprite: Record<string, string>;
+  // 通用附加精灵表（如装饰元素），按建筑类型映射到单元格
+  extraSheets?: ExtraSpriteSheet[];
   // Optional global scale multiplier for all sprites in this pack
   globalScale?: number;
 }
+
+/** 通用附加精灵表配置：一个单元格对应一种可放置类型 */
+export interface ExtraSpriteSheet {
+  id: string;
+  src: string;
+  cols: number;
+  rows: number;
+  /** 单元格四周内缩比例（裁掉精灵图网格线） */
+  insetRatio?: number;
+  /** 建筑类型 -> 单元格（0 起始） */
+  buildings: Record<string, { row: number; col: number }>;
+  /** 建筑类型 -> 单元格上下裁剪比例（裁掉相邻行溢出的碎片） */
+  crops?: Record<string, { top?: number; bottom?: number }>;
+  verticalOffsets?: Record<string, number>;
+  horizontalOffsets?: Record<string, number>;
+  scales?: Record<string, number>;
+}
+
+// 根据装饰目录生成附加精灵表
+function buildDecorExtraSheets(): ExtraSpriteSheet[] {
+  return (Object.keys(DECOR_SHEETS) as DecorSheetId[]).map((sheetId) => {
+    const sheet = DECOR_SHEETS[sheetId];
+    const definitions = DECOR_DEFINITION_LIST.filter((definition) => definition.sheet === sheetId);
+    const buildings: Record<string, { row: number; col: number }> = {};
+    const crops: Record<string, { top?: number; bottom?: number }> = {};
+    const verticalOffsets: Record<string, number> = {};
+    const horizontalOffsets: Record<string, number> = {};
+    const scales: Record<string, number> = {};
+
+    for (const definition of definitions) {
+      buildings[definition.type] = { row: definition.row, col: definition.col };
+      verticalOffsets[definition.type] = definition.verticalOffset;
+      if (definition.horizontalOffset) {
+        horizontalOffsets[definition.type] = definition.horizontalOffset;
+      }
+      scales[definition.type] = definition.scale;
+      if (definition.cropTop !== undefined || definition.cropBottom !== undefined) {
+        crops[definition.type] = { top: definition.cropTop, bottom: definition.cropBottom };
+      }
+    }
+
+    return {
+      id: `decor-${sheetId}`,
+      src: sheet.src,
+      cols: sheet.cols,
+      rows: sheet.rows,
+      insetRatio: sheet.insetRatio,
+      buildings,
+      crops,
+      verticalOffsets,
+      horizontalOffsets,
+      scales,
+    };
+  });
+}
+
+const DECOR_EXTRA_SHEETS: ExtraSpriteSheet[] = buildDecorExtraSheets();
 
 // ============================================================================
 // SPRITE PACK: SPRITES4 (Default)
@@ -676,35 +737,75 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     aircraft_hangar: [{ row: 5, col: 3 }],
     high_tech_complex: [{ row: 5, col: 4 }],
   },
+  // services-2 表中的建筑并没有居中绘制在格子里：每一列都会向左偏一点，
+  // 每一行的底部留白也不同。以下数值按各格「建筑底面顶点在格子内的位置」
+  // 反推，保证底面顶点正好落在占地菱形的底角上。
   infrastructureVerticalOffsets: {
-    water_tower: -0.5, // Match existing water_tower offset
-    satellite_station: -0.3,
-    research_lab: -0.3,
-    data_center: -0.3,
-    nuclear_plant: -0.7,
-    future_city: -0.7,
-    recycling_center: -0.3,
-    logistics_center: -0.3,
-    industrial_complex: -0.7,
-    chemical_plant: -0.7,
-    eco_factory: -0.7,
-    sewage_treatment: -0.3,
-    water_treatment: -0.3,
-    water_recycling: -0.3,
-    green_energy_plant: -0.3,
-    desalination_plant: -0.3,
-    military_base: -0.7,
-    army_barracks: -0.7,
-    tank_factory: -0.7,
-    military_airport: -0.7,
-    shield_dome: -0.7,
-    prison: -0.3,
-    heavy_factory: -0.3,
-    construction_site: -0.3,
-    aircraft_hangar: -0.3,
-    high_tech_complex: -0.7,
+    water_tower: -0.18, // services-2 第 0 行水塔，按格内底面顶点对正
+    // Row 1: research / data / energy
+    satellite_station: -0.115,
+    research_lab: -0.19,
+    data_center: -0.19,
+    nuclear_plant: -0.485,
+    future_city: -0.485,
+    // Row 2: recycling / logistics / industry
+    recycling_center: -0.14,
+    logistics_center: -0.14,
+    industrial_complex: -0.375,
+    chemical_plant: -0.375,
+    eco_factory: -0.39,
+    // Row 3: water / environment
+    sewage_treatment: -0.05,
+    water_treatment: -0.05,
+    water_recycling: -0.05,
+    green_energy_plant: -0.05,
+    desalination_plant: -0.05,
+    // Row 4: military / sci-fi
+    military_base: -0.045,
+    army_barracks: -0.045,
+    tank_factory: -0.045,
+    military_airport: -0.045,
+    shield_dome: -0.06,
+    // Row 5: civic / industrial / tech
+    prison: 0.035,
+    heavy_factory: 0.035,
+    construction_site: 0.035,
+    aircraft_hangar: 0.035,
+    high_tech_complex: -0.03,
   },
-  infrastructureHorizontalOffsets: {},
+  infrastructureHorizontalOffsets: {
+    water_tower: -0.01,
+    // Row 1
+    satellite_station: -0.05,
+    research_lab: -0.02,
+    data_center: 0.01,
+    nuclear_plant: 0.075,
+    future_city: 0.13,
+    // Row 2
+    recycling_center: -0.05,
+    logistics_center: -0.02,
+    industrial_complex: 0.02,
+    chemical_plant: 0.075,
+    eco_factory: 0.13,
+    // Row 3
+    sewage_treatment: -0.05,
+    water_treatment: -0.025,
+    water_recycling: 0.01,
+    green_energy_plant: 0.04,
+    desalination_plant: 0.07,
+    // Row 4
+    military_base: -0.105,
+    army_barracks: -0.04,
+    tank_factory: 0.02,
+    military_airport: 0.075,
+    shield_dome: 0.14,
+    // Row 5
+    prison: -0.05,
+    heavy_factory: -0.02,
+    construction_site: 0.01,
+    aircraft_hangar: 0.04,
+    high_tech_complex: 0.14,
+  },
   infrastructureScales: {},
   // Mansions sprite sheet with 35 alternate mansion designs
   mansionsSrc: '/assets/mansion_alternates.png',
@@ -765,6 +866,8 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     city_hall: 'city_hall',
     amusement_park: 'amusement_park',
   },
+  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
+  extraSheets: DECOR_EXTRA_SHEETS,
 };
 
 // ============================================================================

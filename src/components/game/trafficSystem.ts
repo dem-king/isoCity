@@ -5,6 +5,7 @@
 
 import { Tile } from '@/types/game';
 import { getRoadColors } from '@/lib/roadTheme';
+import { isCarRoadType } from '@/lib/roadTypes';
 import { TILE_WIDTH, TILE_HEIGHT, CarDirection } from './types';
 import { 
   TRAFFIC_LIGHT_MIN_ZOOM, 
@@ -40,6 +41,21 @@ export interface MergedRoadInfo {
   side: 'left' | 'right' | 'center' | 'single';
   oneWay?: boolean;
   oneWayDirection?: CarDirection;
+  /**
+   * 四个方向上哪些邻居是同一平行车道的“并排伙伴”（同类型、同走向的相邻车道）。
+   * 伙伴边路面相连，但不是路口开口：不计入红绿灯 / 斑马线 / 车辆路口的连通数。
+   */
+  parallelPartners: { north: boolean; east: boolean; south: boolean; west: boolean };
+}
+
+/** 没有并排伙伴时的共享常量 */
+const NO_PARTNERS = { north: false, east: false, south: false, west: false } as const;
+
+/** 引擎盖下的车道走向与并排伙伴信息 */
+export interface RoadLaneInfo {
+  /** 该格所在车道的走向（按同类型连续路段的长度判断，长边即行进方向） */
+  axis: 'ns' | 'ew';
+  partners: { north: boolean; east: boolean; south: boolean; west: boolean };
 }
 
 /** Traffic light at an intersection */
@@ -109,11 +125,11 @@ function isRoad(grid: Tile[][], gridSize: number, x: number, y: number): boolean
   if (type === 'bridge') {
     return tile.building.bridgeTrackType !== 'rail';
   }
-  return type === 'road' || type === 'road_oneway';
+  return isCarRoadType(type);
 }
 
 /**
- * Get adjacent road info for a tile
+ * Get adjacent road info for a tile (all motor road types connect to each other).
  */
 export function getAdjacentRoads(
   grid: Tile[][],
@@ -130,8 +146,94 @@ export function getAdjacentRoads(
 }
 
 /**
+ * 分析一格机动车道的车道走向与并排伙伴。
+ *
+ * 走向由同类型道路的局部结构决定：
+ *  1. 先数四个方向紧邻的同类道路格数：南北多 → ns，东西多 → ew；
+ *  2. 两侧一样多（2 宽道路中段、十字/丁字路口等）时，看四个邻居谁的走向更明确，投票；
+ *  3. 仍然平票时比较同类道路的连续长度，较长的一边为行进方向（相等取 ns）。
+ * 并排伙伴 = 垂直于走向的相邻格，且同类型、走向相同。
+ * 这样两排并排的普通道路会互相成为伙伴，而垂直接入的横街不会被当成伙伴。
+ */
+export function analyzeRoadLanes(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number
+): RoadLaneInfo | null {
+  if (!isRoad(grid, gridSize, x, y)) return null;
+  const selfType = grid[y][x].building.type;
+
+  const isSame = (px: number, py: number): boolean => {
+    if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
+    return grid[py][px].building.type === selfType;
+  };
+
+  const axisOf = (px: number, py: number): 'ns' | 'ew' => {
+    const ns =
+      (isSame(px - 1, py) ? 1 : 0) +
+      (isSame(px + 1, py) ? 1 : 0);
+    const ew =
+      (isSame(px, py - 1) ? 1 : 0) +
+      (isSame(px, py + 1) ? 1 : 0);
+    if (ns > ew) return 'ns';
+    if (ew > ns) return 'ew';
+
+    // 平票：看四个邻居各自更偏哪条轴
+    let votesNS = 0;
+    let votesEW = 0;
+    const neighbors: Array<[number, number]> = [
+      [px - 1, py],
+      [px + 1, py],
+      [px, py - 1],
+      [px, py + 1],
+    ];
+    for (let i = 0; i < neighbors.length; i++) {
+      const nx = neighbors[i][0];
+      const ny = neighbors[i][1];
+      if (!isSame(nx, ny)) continue;
+      const nNs =
+        (isSame(nx - 1, ny) ? 1 : 0) +
+        (isSame(nx + 1, ny) ? 1 : 0);
+      const nEw =
+        (isSame(nx, ny - 1) ? 1 : 0) +
+        (isSame(nx, ny + 1) ? 1 : 0);
+      if (nNs > nEw) votesNS++;
+      else if (nEw > nNs) votesEW++;
+    }
+    if (votesNS > votesEW) return 'ns';
+    if (votesEW > votesNS) return 'ew';
+
+    // 仍然平票：比较连续路段长度
+    let runNS = 1;
+    for (let k = 1; isSame(px - k, py); k++) runNS++;
+    for (let k = 1; isSame(px + k, py); k++) runNS++;
+    let runEW = 1;
+    for (let k = 1; isSame(px, py - k); k++) runEW++;
+    for (let k = 1; isSame(px, py + k); k++) runEW++;
+    return runNS >= runEW ? 'ns' : 'ew';
+  };
+
+  const axis = axisOf(x, y);
+  const isPartner = (px: number, py: number): boolean =>
+    isSame(px, py) && axisOf(px, py) === axis;
+
+  const partners = axis === 'ns'
+    ? { north: false, south: false, east: isPartner(x, y - 1), west: isPartner(x, y + 1) }
+    : { north: isPartner(x - 1, y), south: isPartner(x + 1, y), east: false, west: false };
+
+  return { axis, partners };
+}
+
+/**
  * Check if a tile is part of a parallel road group (potential avenue/highway)
- * Returns info about the merged road configuration
+ * Returns info about the merged road configuration.
+ *
+ * 普通道路（road）并排铺设时自动合并成更宽的道路：
+ *  - 2~3 排 → avenue（林荫大道：双黄线 / 绿化隔离带）
+ *  - 4 排及以上 → highway（高速公路）
+ * 其余机动车道类型（单行道 / 林荫大道 / 高速公路 / 鹅卵石路 / 泥土路 / 匝道）
+ * 仍按单格宽度绘制，但同类型并排紧贴时同样视为伙伴车道，不会生成路口。
  */
 export function analyzeMergedRoad(
   grid: Tile[][],
@@ -149,13 +251,17 @@ export function analyzeMergedRoad(
       positionInMerge: 0,
       mergeWidth: 1,
       side: 'single',
+      parallelPartners: NO_PARTNERS,
     };
   }
 
+  const selfType = grid[y][x].building.type;
   const adj = getAdjacentRoads(grid, gridSize, x, y);
+  const lanes = analyzeRoadLanes(grid, gridSize, x, y);
+  const partners = lanes ? lanes.partners : NO_PARTNERS;
 
   // One-way roads are always treated as isolated single segments.
-  if (grid[y][x].building.type === 'road_oneway') {
+  if (selfType === 'road_oneway') {
     const orientation = (adj.north || adj.south) ? 'ns' : 'ew';
     const flipped = grid[y][x].building.flipped === true;
     return {
@@ -171,162 +277,111 @@ export function analyzeMergedRoad(
       oneWayDirection: flipped
         ? (orientation === 'ns' ? 'south' : 'west')
         : (orientation === 'ns' ? 'north' : 'east'),
+      parallelPartners: partners,
     };
   }
-  
-  // Count connections - intersection detection
-  const connectionCount = [adj.north, adj.east, adj.south, adj.west].filter(Boolean).length;
-  
-  // Check for parallel roads in each perpendicular direction
-  // For a road running NS (north-south), check for parallel roads to E and W
-  // For a road running EW (east-west), check for parallel roads to N and S
-  
-  const isNSRoad = adj.north || adj.south;
-  const isEWRoad = adj.east || adj.west;
-  
-  // If this is an intersection (3+ connections), don't merge
-  if (connectionCount >= 3) {
+
+  // 仅普通道路（road）参与平行道路自动合并；显式的新道路类型使用自身固定样式
+  if (selfType !== 'road') {
+    const hasNS = adj.north || adj.south;
+    const hasEW = (adj.east && !partners.east) || (adj.west && !partners.west);
+    const orientation = hasNS && hasEW ? 'intersection' : hasNS ? 'ns' : hasEW ? 'ew' : 'ns';
     return {
       type: 'single',
-      orientation: 'intersection',
-      laneCount: 2,
+      orientation,
+      laneCount: 1,
       hasMedian: false,
       medianType: 'none',
       positionInMerge: 0,
       mergeWidth: 1,
-      side: 'center',
+      side: 'single',
+      parallelPartners: partners,
     };
   }
-  
-  // Analyze parallel roads
-  let parallelCount = 0;
-  let positionInMerge = 0;
-  let side: 'left' | 'right' | 'center' | 'single' = 'single';
-  
-  if (isNSRoad && !isEWRoad) {
-    // Road runs north-south, check east-west for parallel roads
-    // Check west (gridY+1) and east (gridY-1) for parallel NS roads
-    const hasParallelWest = isRoad(grid, gridSize, x, y + 1) && 
-      (isRoad(grid, gridSize, x - 1, y + 1) || isRoad(grid, gridSize, x + 1, y + 1));
-    const hasParallelEast = isRoad(grid, gridSize, x, y - 1) && 
-      (isRoad(grid, gridSize, x - 1, y - 1) || isRoad(grid, gridSize, x + 1, y - 1));
-    
-    // Count how many parallel roads exist in a row
-    let westCount = 0;
-    let eastCount = 0;
-    
-    // Count westward parallel NS roads
-    for (let dy = 1; dy <= 3; dy++) {
-      if (isRoad(grid, gridSize, x, y + dy)) {
-        const parallelAdj = getAdjacentRoads(grid, gridSize, x, y + dy);
-        if (parallelAdj.north || parallelAdj.south) {
-          westCount++;
-        } else break;
-      } else break;
-    }
-    
-    // Count eastward parallel NS roads
-    for (let dy = 1; dy <= 3; dy++) {
-      if (isRoad(grid, gridSize, x, y - dy)) {
-        const parallelAdj = getAdjacentRoads(grid, gridSize, x, y - dy);
-        if (parallelAdj.north || parallelAdj.south) {
-          eastCount++;
-        } else break;
-      } else break;
-    }
-    
-    parallelCount = westCount + eastCount + 1;
-    positionInMerge = eastCount; // Position from the east side
-    
-    // Determine side based on position
-    if (parallelCount > 1) {
-      if (positionInMerge === 0) side = 'right';
-      else if (positionInMerge === parallelCount - 1) side = 'left';
-      else side = 'center';
-    }
-    
-    // Determine road type
-    const roadType = parallelCount >= 4 ? 'highway' : parallelCount >= 2 ? 'avenue' : 'single';
-    
-    return {
-      type: roadType,
-      orientation: 'ns',
-      laneCount: Math.min(parallelCount * 2, 6),
-      hasMedian: parallelCount >= 2,
-      medianType: parallelCount >= 3 ? 'plants' : parallelCount >= 2 ? 'line' : 'none',
-      positionInMerge,
-      mergeWidth: parallelCount,
-      side,
-    };
-  }
-  
-  if (isEWRoad && !isNSRoad) {
-    // Road runs east-west, check north-south for parallel roads
-    const hasParallelNorth = isRoad(grid, gridSize, x - 1, y) && 
-      (isRoad(grid, gridSize, x - 1, y - 1) || isRoad(grid, gridSize, x - 1, y + 1));
-    const hasParallelSouth = isRoad(grid, gridSize, x + 1, y) && 
-      (isRoad(grid, gridSize, x + 1, y - 1) || isRoad(grid, gridSize, x + 1, y + 1));
-    
-    // Count how many parallel roads exist
-    let northCount = 0;
-    let southCount = 0;
-    
-    // Count northward parallel EW roads
-    for (let dx = 1; dx <= 3; dx++) {
-      if (isRoad(grid, gridSize, x - dx, y)) {
-        const parallelAdj = getAdjacentRoads(grid, gridSize, x - dx, y);
-        if (parallelAdj.east || parallelAdj.west) {
-          northCount++;
-        } else break;
-      } else break;
-    }
-    
-    // Count southward parallel EW roads
-    for (let dx = 1; dx <= 3; dx++) {
-      if (isRoad(grid, gridSize, x + dx, y)) {
-        const parallelAdj = getAdjacentRoads(grid, gridSize, x + dx, y);
-        if (parallelAdj.east || parallelAdj.west) {
-          southCount++;
-        } else break;
-      } else break;
-    }
-    
-    parallelCount = northCount + southCount + 1;
-    positionInMerge = northCount; // Position from the north side
-    
-    // Determine side based on position
-    if (parallelCount > 1) {
-      if (positionInMerge === 0) side = 'left';
-      else if (positionInMerge === parallelCount - 1) side = 'right';
-      else side = 'center';
-    }
-    
-    // Determine road type
-    const roadType = parallelCount >= 4 ? 'highway' : parallelCount >= 2 ? 'avenue' : 'single';
-    
-    return {
-      type: roadType,
-      orientation: 'ew',
-      laneCount: Math.min(parallelCount * 2, 6),
-      hasMedian: parallelCount >= 2,
-      medianType: parallelCount >= 3 ? 'plants' : parallelCount >= 2 ? 'line' : 'none',
-      positionInMerge,
-      mergeWidth: parallelCount,
-      side,
-    };
-  }
-  
-  // Default single road
-  return {
-    type: 'single',
-    orientation: connectionCount >= 2 ? 'intersection' : 'ns',
-    laneCount: 1,
-    hasMedian: false,
-    medianType: 'none',
-    positionInMerge: 0,
-    mergeWidth: 1,
-    side: 'single',
+
+  // ---- 普通道路：沿车道走向统计两侧连续并排的伙伴车道 ----
+  const axis = lanes ? lanes.axis : 'ns';
+  const isBandMate = (px: number, py: number): boolean => {
+    if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
+    if (grid[py][px].building.type !== 'road') return false;
+    const info = analyzeRoadLanes(grid, gridSize, px, py);
+    return !!info && info.axis === axis;
   };
+
+  let eastCount = 0;
+  let westCount = 0;
+  let northCount = 0;
+  let southCount = 0;
+  if (axis === 'ns') {
+    for (let k = 1; k <= 3; k++) { if (!isBandMate(x, y - k)) break; eastCount++; }
+    for (let k = 1; k <= 3; k++) { if (!isBandMate(x, y + k)) break; westCount++; }
+  } else {
+    for (let k = 1; k <= 3; k++) { if (!isBandMate(x - k, y)) break; northCount++; }
+    for (let k = 1; k <= 3; k++) { if (!isBandMate(x + k, y)) break; southCount++; }
+  }
+
+  const parallelCount = eastCount + westCount + northCount + southCount + 1;
+
+  if (parallelCount < 2) {
+    // 单格宽普通道路（含 1 格宽的十字 / T 字 / 拐角）：保持单路渲染
+    const hasNS = adj.north || adj.south;
+    const hasEW = adj.east || adj.west;
+    const orientation: RoadOrientation = hasNS && hasEW ? 'intersection' : axis;
+    return {
+      type: 'single',
+      orientation,
+      laneCount: 1,
+      hasMedian: false,
+      medianType: 'none',
+      positionInMerge: 0,
+      mergeWidth: 1,
+      side: 'single',
+      parallelPartners: NO_PARTNERS,
+    };
+  }
+
+  // positionInMerge 从东（NS）/ 北（EW）侧起算为 0
+  const positionInMerge = axis === 'ns' ? eastCount : northCount;
+  let side: 'left' | 'right' | 'center' | 'single' = 'center';
+  if (positionInMerge === 0) {
+    side = axis === 'ns' ? 'right' : 'left';
+  } else if (positionInMerge === parallelCount - 1) {
+    side = axis === 'ns' ? 'left' : 'right';
+  }
+
+  const roadType: RoadType = parallelCount >= 4 ? 'highway' : 'avenue';
+  return {
+    type: roadType,
+    orientation: axis,
+    laneCount: Math.min(parallelCount * 2, 6),
+    hasMedian: true,
+    medianType: parallelCount >= 3 ? 'plants' : 'line',
+    positionInMerge,
+    mergeWidth: parallelCount,
+    side,
+    parallelPartners: partners,
+  };
+}
+
+/**
+ * 统计一格作为“信号灯路口”的机动车连接数：
+ * 只数真正接上的机动车道邻居，并排除并排的伙伴车道（同一条宽路的两半）。
+ */
+export function countSignalRoadConnections(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number
+): number {
+  if (!isRoad(grid, gridSize, x, y)) return 0;
+  const lanes = analyzeRoadLanes(grid, gridSize, x, y);
+  const partners = lanes ? lanes.partners : NO_PARTNERS;
+  let count = 0;
+  if (!partners.north && isRoad(grid, gridSize, x - 1, y)) count++;
+  if (!partners.east && isRoad(grid, gridSize, x, y - 1)) count++;
+  if (!partners.south && isRoad(grid, gridSize, x + 1, y)) count++;
+  if (!partners.west && isRoad(grid, gridSize, x, y + 1)) count++;
+  return count;
 }
 
 /**
@@ -339,13 +394,8 @@ export function shouldHaveTrafficLight(
   x: number,
   y: number
 ): boolean {
-  if (!isRoad(grid, gridSize, x, y)) return false;
-  
-  const adj = getAdjacentRoads(grid, gridSize, x, y);
-  const connectionCount = [adj.north, adj.east, adj.south, adj.west].filter(Boolean).length;
-  
-  // Traffic lights at 3+ way intersections
-  return connectionCount >= 3;
+  // 3+ 条真正相交的机动车道（不含并排的伙伴车道）
+  return countSignalRoadConnections(grid, gridSize, x, y) >= 3;
 }
 
 /**
@@ -643,13 +693,16 @@ export function drawRoadArrow(
   
   ctx.save();
   ctx.translate(x, y);
-  
-  // Rotate based on direction
+
+  // 箭头初始指向屏幕正上方（-π/2），等距道路轴与屏幕水平线的夹角为
+  // atan2(TILE_HEIGHT, TILE_WIDTH)，按此旋转才能沿车道方向：
+  //   north → 左上，east → 右上，south → 右下，west → 左下。
+  const isoAngle = Math.atan2(TILE_HEIGHT, TILE_WIDTH);
   const rotations = {
-    north: -Math.PI * 0.75,  // Top-left
-    east: -Math.PI * 0.25,   // Top-right
-    south: Math.PI * 0.25,   // Bottom-right
-    west: Math.PI * 0.75,    // Bottom-left
+    north: -(Math.PI / 2 - isoAngle), // Top-left
+    east: Math.PI / 2 - isoAngle,     // Top-right
+    south: Math.PI / 2 + isoAngle,    // Bottom-right
+    west: -(Math.PI / 2 + isoAngle),  // Bottom-left
   };
   ctx.rotate(rotations[direction]);
   
@@ -916,7 +969,12 @@ export interface CrosswalkParams {
   zoom: number;
   roadW: number;  // Road width (varies by road type)
   adj: { north: boolean; east: boolean; south: boolean; west: boolean };
-  hasRoad: (gx: number, gy: number) => boolean;
+  /**
+   * 判断某个地块是否为“信号灯路口”。
+   * 只统计机动车道之间的 3+ 连接：自行车道 / 步行街接入或并排经过
+   * 都不算路口，否则沿路修一条自行车道会让每一格都长出斑马线。
+   */
+  isSignalizedIntersectionAt: (gridX: number, gridY: number) => boolean;
 }
 
 /**
@@ -924,25 +982,14 @@ export interface CrosswalkParams {
  * Stripes run PARALLEL to traffic, spaced ACROSS the road width
  */
 export function drawCrosswalks(params: CrosswalkParams): void {
-  const { ctx, x, y, gridX, gridY, zoom, roadW, adj, hasRoad } = params;
+  const { ctx, x, y, gridX, gridY, zoom, roadW, adj, isSignalizedIntersectionAt } = params;
   
   if (zoom < 0.75) return;
   
-  // Helper to check if adjacent tile is an intersection
-  const isAdjacentIntersection = (adjX: number, adjY: number): boolean => {
-    if (!hasRoad(adjX, adjY)) return false;
-    const adjCount =
-      Number(hasRoad(adjX - 1, adjY)) +
-      Number(hasRoad(adjX, adjY - 1)) +
-      Number(hasRoad(adjX + 1, adjY)) +
-      Number(hasRoad(adjX, adjY + 1));
-    return adjCount >= 3;
-  };
-  
-  const northAdj = adj.north && isAdjacentIntersection(gridX - 1, gridY);
-  const eastAdj = adj.east && isAdjacentIntersection(gridX, gridY - 1);
-  const southAdj = adj.south && isAdjacentIntersection(gridX + 1, gridY);
-  const westAdj = adj.west && isAdjacentIntersection(gridX, gridY + 1);
+  const northAdj = adj.north && isSignalizedIntersectionAt(gridX - 1, gridY);
+  const eastAdj = adj.east && isSignalizedIntersectionAt(gridX, gridY - 1);
+  const southAdj = adj.south && isSignalizedIntersectionAt(gridX + 1, gridY);
+  const westAdj = adj.west && isSignalizedIntersectionAt(gridX, gridY + 1);
   
   if (!northAdj && !eastAdj && !southAdj && !westAdj) return;
   

@@ -7,6 +7,7 @@ import { useGame } from '@/context/GameContext';
 import { Card } from '@/components/ui/card';
 import { TILE_WIDTH, TILE_HEIGHT } from '@/components/game/types';
 import { ViewRotation, viewToWorld } from '@/components/game/viewRotation';
+import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
 
 // Service buildings for minimap color mapping
 const SERVICE_BUILDINGS = new Set([
@@ -86,7 +87,7 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
           
           // Prioritized color checks using Set for common cases
           if (buildingType === 'water') color = '#0ea5e9';
-          else if (buildingType === 'road') color = '#6b7280';
+          else if (isRoadType(buildingType)) color = ROAD_TYPE_META[buildingType].minimapColor;
           else if (buildingType === 'tree') color = '#166534';
           else if (tile.building.onFire) color = '#ef4444';
           else if (tile.zone === 'residential' && buildingType !== 'grass') color = '#22c55e';
@@ -204,7 +205,7 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
   }, [isDragging]);
   
   return (
-    <Card className="fixed bottom-6 right-8 p-3 shadow-lg bg-card/90 border-border/70 z-50">
+    <Card className="p-2.5 shadow-lg bg-card/90 border-border/70 backdrop-blur-sm">
       <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground font-semibold mb-2">
         {m(MINIMAP_LABEL)}
       </div>

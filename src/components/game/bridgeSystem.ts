@@ -5,6 +5,7 @@
 
 import { Tile, Building, BridgeType, BridgeOrientation } from '@/types/game';
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
+import { isCarRoadType } from '@/lib/roadTypes';
 
 // ============================================================================
 // Constants
@@ -67,7 +68,7 @@ export function isWater(grid: Tile[][], gridSize: number, x: number, y: number):
 export function isRoadOrBridge(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const type = grid[y][x].building.type;
-  return type === 'road' || type === 'road_oneway' || type === 'bridge';
+  return isCarRoadType(type) || type === 'bridge';
 }
 
 /**
@@ -120,7 +121,7 @@ function scanForBridgeInDirection(
       if (waterTiles.length > MAX_BRIDGE_SPAN) {
         return null; // Too wide to bridge
       }
-    } else if (tile.building.type === 'road' || tile.building.type === 'bridge') {
+    } else if (isCarRoadType(tile.building.type) || tile.building.type === 'bridge') {
       // Found a road/bridge on the other side - valid bridge opportunity!
       if (waterTiles.length > 0) {
         const span = waterTiles.length;
@@ -163,7 +164,7 @@ export function detectBridgeOpportunity(
   if (!tile) return null;
   
   // Only check from road tiles
-  if (tile.building.type !== 'road' && tile.building.type !== 'bridge') {
+  if (!isCarRoadType(tile.building.type) && tile.building.type !== 'bridge') {
     return null;
   }
   

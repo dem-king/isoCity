@@ -2,6 +2,7 @@ import { Tile } from '@/types/game';
 import { CarDirection, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { OPPOSITE_DIRECTION } from './constants';
 import { getViewRotation, getRotationGridSize, viewToWorld } from './viewRotation';
+import { isCarRoadType, isRoadType } from '@/lib/roadTypes';
 
 // PERF: Pre-allocated typed arrays for BFS pathfinding to reduce GC pressure
 // Max path length of 2048 nodes should be sufficient for most city sizes
@@ -28,7 +29,9 @@ export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number,
     return tile.building.bridgeTrackType !== 'rail';
   }
   if (type === 'pedestrian_path') return includePedestrian;
-  return type === 'road' || type === 'road_oneway';
+  if (isCarRoadType(type)) return true;
+  // 自行车道只供行人 / 骑行者使用，机动车不可通行
+  return includePedestrian && isRoadType(type);
 }
 
 // One-way roads derive their axis from neighbouring roads; `flipped` reverses the flow.
@@ -69,11 +72,10 @@ function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x:
   }
   
   // Regular roads can be entered from any direction; one-way roads only from their flow direction
-  if (tile.building.type === 'road') return true;
   if (tile.building.type === 'road_oneway') {
     return direction === getOneWayDirection(gridData, gridSizeValue, x, y);
   }
-  return false;
+  return isCarRoadType(tile.building.type);
 }
 
 // Get available direction options from a tile

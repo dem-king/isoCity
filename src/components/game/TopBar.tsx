@@ -88,7 +88,7 @@ export function StatBadge({ value, label, variant = 'default' }: StatBadgeProps)
                      variant === 'destructive' ? 'text-red-500' : 'text-foreground';
   
   return (
-    <div className="flex flex-col items-start min-w-[70px]">
+    <div className="flex flex-col items-start min-w-[56px] xl:min-w-[70px]">
       <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium mb-0.5">{label}</div>
       <div className={`text-sm font-mono tabular-nums font-semibold ${colorClass}`}>{value}</div>
     </div>
@@ -139,7 +139,7 @@ interface MiniStatProps {
 export function MiniStat({ icon, label, value }: MiniStatProps) {
   const color = value >= 70 ? 'text-green-500' : value >= 40 ? 'text-amber-500' : 'text-red-500';
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5">
       <span className="text-muted-foreground">{icon}</span>
       <span className="text-muted-foreground">{label}</span>
       <span className={`font-mono ${color}`}>{Math.round(value)}%</span>
@@ -157,7 +157,7 @@ export const StatsPanel = React.memo(function StatsPanel() {
   const m = useMessages();
   
   return (
-    <div className="h-8 bg-secondary/50 border-b border-border flex items-center justify-center gap-8 text-xs">
+    <div className="h-7 bg-secondary/50 border-b border-border flex items-center justify-center gap-4 lg:gap-8 text-[11px]">
       <MiniStat icon={<HappyIcon size={12} />} label={String(m(UI_LABELS.happiness))} value={stats.happiness} />
       <MiniStat icon={<HealthIcon size={12} />} label={String(m(UI_LABELS.health))} value={stats.health} />
       <MiniStat icon={<EducationIcon size={12} />} label={String(m(UI_LABELS.education))} value={stats.education} />
@@ -180,8 +180,8 @@ export const TopBar = React.memo(function TopBar() {
   const formattedDate = `${year}年${month}月${day}日`;
   
   return (
-    <div className="h-14 bg-card border-b border-border flex items-center justify-between px-4">
-      <div className="flex items-center gap-6">
+    <div className="h-14 bg-card border-b border-border flex items-center justify-between gap-2 px-3 xl:px-4">
+      <div className="flex items-center gap-3 xl:gap-6 min-w-0">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-foreground font-semibold text-sm">{cityName}</h1>
@@ -207,7 +207,7 @@ export const TopBar = React.memo(function TopBar() {
               variant={speed === s ? 'default' : 'ghost'}
               size="icon-sm"
               className="h-7 w-7 p-0 m-0"
-              title={s === 0 ? '暂停' : s === 1 ? '正常速度' : s === 2 ? '快速' : '极速'}
+              title={s === 0 ? '暂停 (空格 / P)' : s === 1 ? '正常速度' : s === 2 ? '快速' : '极速'}
             >
               {s === 0 ? <PauseIcon size={12} /> : 
                s === 1 ? <PlayIcon size={12} /> : 
@@ -227,7 +227,7 @@ export const TopBar = React.memo(function TopBar() {
         </div>
       </div>
       
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 xl:gap-6">
         <StatBadge value={stats.population.toLocaleString()} label={String(m(UI_LABELS.population))} />
         <StatBadge value={stats.jobs.toLocaleString()} label={String(m(UI_LABELS.jobs))} />
         <StatBadge 
@@ -237,7 +237,7 @@ export const TopBar = React.memo(function TopBar() {
         />
       </div>
       
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 xl:gap-3">
         <StatBadge 
           value={`$${(stats.income - stats.expenses).toLocaleString()}`} 
           label={String(m(UI_LABELS.monthly))}
@@ -262,7 +262,7 @@ export const TopBar = React.memo(function TopBar() {
             min={0}
             max={100}
             step={1}
-            className="w-14"
+            className="w-12 xl:w-14"
           />
           <span className="text-foreground text-xs font-mono tabular-nums w-7">{taxRate}%</span>
         </div>

@@ -63,11 +63,17 @@ export const OverlayModeToggle = React.memo(function OverlayModeToggle({
   setOverlayMode,
 }: OverlayModeToggleProps) {
   const m = useMessages();
+  const activeLabel = overlayMode !== 'none' ? OVERLAY_CONFIG[overlayMode].label : null;
   
   return (
-    <Card className="fixed bottom-4 left-[240px] p-2 shadow-lg bg-card/90 border-border/70 z-50">
-      <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground font-semibold mb-2">
-        {m(VIEW_OVERLAY_LABEL)}
+    <Card className="p-2.5 shadow-lg bg-card/90 border-border/70 backdrop-blur-sm">
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground font-semibold">
+          {m(VIEW_OVERLAY_LABEL)}
+        </div>
+        {activeLabel && (
+          <span className="text-[10px] font-medium text-primary">{activeLabel}</span>
+        )}
       </div>
       <div className="flex gap-1">
         {(Object.keys(OVERLAY_CONFIG) as OverlayMode[]).map((mode) => {
@@ -82,6 +88,7 @@ export const OverlayModeToggle = React.memo(function OverlayModeToggle({
               onClick={() => setOverlayMode(mode)}
               className={`h-8 px-3 ${getOverlayButtonClass(mode, isActive)}`}
               title={config.title}
+              aria-label={config.title}
             >
               {OVERLAY_ICONS[mode]}
             </Button>

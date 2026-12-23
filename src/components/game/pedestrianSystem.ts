@@ -10,6 +10,7 @@
  */
 
 import { Tile, BuildingType } from '@/types/game';
+import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 import {
   Pedestrian,
   PedestrianState,
@@ -67,6 +68,12 @@ const findNearestRoadToBuilding = (
   y: number
 ) => findNearestRoadBase(grid, size, x, y, true);
 
+// 可作为休闲目的地的装饰元素（水景与景观树木）
+const DECOR_RECREATION_BUILDINGS: BuildingType[] = [
+  ...getDecorToolsByCategory('water'),
+  ...getDecorToolsByCategory('nature'),
+];
+
 // Building types that are recreational (pedestrians do activities here)
 const RECREATION_BUILDINGS: BuildingType[] = [
   'park', 'park_large', 'tennis', 'basketball_courts', 'playground_small',
@@ -75,6 +82,7 @@ const RECREATION_BUILDINGS: BuildingType[] = [
   'mini_golf_course', 'bleachers_field', 'community_garden', 'pond_park',
   'amphitheater', 'community_center', 'campground', 'marina_docks_small',
   'pier_large', 'amusement_park', 'stadium', 'museum',
+  ...DECOR_RECREATION_BUILDINGS,
 ];
 
 // Buildings pedestrians can enter and spend time inside
@@ -145,6 +153,11 @@ const BUILDING_ACTIVITIES: Partial<Record<BuildingType, PedestrianActivity[]>> =
   'museum': ['watching_game', 'sitting_bench'],
   'community_center': ['sitting_bench', 'watching_game'],
 };
+
+// 装饰类休闲目的地（喷泉/池塘/花境/特色树等）：散步、小坐、野餐
+for (const decorType of DECOR_RECREATION_BUILDINGS) {
+  BUILDING_ACTIVITIES[decorType] = ['sitting_bench', 'picnicking', 'walking_dog'];
+}
 
 // Activities that require the pedestrian to have a ball
 const BALL_ACTIVITIES: PedestrianActivity[] = [

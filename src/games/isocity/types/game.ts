@@ -4,12 +4,13 @@
 
 import { msg } from 'gt-next';
 import { Building } from './buildings';
+import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
 import { ZoneType } from './zones';
 import { Stats, Budget, CityEconomy, HistoryPoint } from './economy';
 import { ServiceCoverage } from './services';
 
 export type Tool =
-  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'rail' | 'subway'
+  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'rail' | 'subway'
   | 'expand_city' | 'shrink_city' | 'tree'
   | 'zone_residential' | 'zone_commercial' | 'zone_industrial' | 'zone_dezone'
   | 'zone_water' | 'zone_land'
@@ -31,7 +32,9 @@ export type Tool =
   | 'recycling_center' | 'logistics_center' | 'industrial_complex' | 'chemical_plant' | 'eco_factory'
   | 'sewage_treatment' | 'water_treatment' | 'water_recycling' | 'green_energy_plant' | 'desalination_plant'
   | 'military_base' | 'army_barracks' | 'tank_factory' | 'military_airport' | 'shield_dome'
-  | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex';
+  | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex'
+  // 可放置装饰元素
+  | DecorBuildingType;
 
 export interface ToolInfo {
   name: string;
@@ -40,12 +43,31 @@ export interface ToolInfo {
   size?: number;
 }
 
+// 装饰元素工具信息由装饰目录统一生成
+const DECOR_TOOL_INFO = Object.fromEntries(
+  DECOR_DEFINITION_LIST.map((definition) => [
+    definition.type,
+    {
+      name: definition.name,
+      cost: definition.cost,
+      description: definition.description,
+      size: definition.size,
+    },
+  ])
+) as Record<DecorBuildingType, ToolInfo>;
+
 export const TOOL_INFO: Record<Tool, ToolInfo> = {
   select: { name: msg('Select'), cost: 0, description: msg('Click to view tile info') },
   bulldoze: { name: msg('Bulldoze'), cost: 10, description: msg('Remove buildings and zones') },
   road: { name: msg('Road'), cost: 25, description: msg('Connect your city') },
   road_oneway: { name: msg('单行道'), cost: 35, description: msg('单向通行的道路，再次点击可反向') },
   pedestrian_path: { name: msg('步行街'), cost: 20, description: msg('只供行人通行的铺装步道') },
+  highway: { name: msg('高速公路'), cost: 120, description: msg('双向四车道快速路，带中央隔离带') },
+  avenue: { name: msg('林荫大道'), cost: 80, description: msg('中央带绿化隔离带的宽阔大道') },
+  bike_lane: { name: msg('自行车道'), cost: 30, description: msg('绿色专用自行车道，机动车不可通行') },
+  cobblestone_road: { name: msg('鹅卵石路'), cost: 50, description: msg('复古石板铺装路面，适合老城区') },
+  dirt_road: { name: msg('泥土路'), cost: 10, description: msg('低成本土路，带车辙印记，可通行') },
+  road_ramp: { name: msg('匝道'), cost: 40, description: msg('高速与普通道路之间的合流过渡路段') },
   rail: { name: msg('Rail'), cost: 40, description: msg('Build railway tracks') },
   subway: { name: msg('Subway'), cost: 50, description: msg('Underground transit') },
   expand_city: { name: msg('Expand City'), cost: 0, description: msg('Add 15 tiles to each edge') },
@@ -143,6 +165,8 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   construction_site: { name: msg('建筑工地'), cost: 1200, description: msg('1x1 施工中的工地'), size: 1 },
   aircraft_hangar: { name: msg('飞机库'), cost: 4500, description: msg('1x1 大型机库'), size: 1 },
   high_tech_complex: { name: msg('高科技园区'), cost: 12000, description: msg('2x2 未来科技园区'), size: 2 },
+  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
+  ...DECOR_TOOL_INFO,
 };
 
 export interface Tile {

@@ -28,6 +28,16 @@ import {
 import { generateCityName, generateWaterName } from './names';
 import { INFINITE_MONEY, canAffordMoney, receiveMoney, spendMoney } from './money';
 import { isMobile } from 'react-device-detect';
+import { isCarRoadType, isRoadType, ROAD_BUILDING_TYPES } from './roadTypes';
+import {
+  DECOR_BY_TYPE,
+  DECOR_BUILDING_TYPES,
+  DECOR_DEFINITION_LIST,
+  DECOR_GREEN_TYPES,
+  DECOR_JOB_TYPES,
+  DECOR_LAND_VALUE_TYPES,
+  isDecorBuildingType,
+} from '@/games/isocity/types/decorations';
 
 // Default grid size for new games
 export const DEFAULT_GRID_SIZE = isMobile ? 50 : 70;
@@ -77,6 +87,8 @@ const GREEN_POLLUTION_REDUCERS = new Set<BuildingType>([
   'park_gate',
   'campground',
   'mountain_trailhead',
+  // 绿化/水景类装饰元素
+  ...DECOR_BUILDING_TYPES.filter((type) => DECOR_GREEN_TYPES.has(type)),
 ]);
 
 function getPollutionCleanupProfile(buildingType: BuildingType): { radius: number; strength: number } | null {
@@ -768,7 +780,16 @@ function createTile(x: number, y: number, buildingType: BuildingType = 'grass'):
 }
 
 // Building types that don't require construction (already complete when placed)
-const NO_CONSTRUCTION_TYPES: BuildingType[] = ['grass', 'empty', 'water', 'road', 'road_oneway', 'pedestrian_path', 'bridge', 'tree'];
+const NO_CONSTRUCTION_TYPES: BuildingType[] = [
+  'grass',
+  'empty',
+  'water',
+  'bridge',
+  'tree',
+  ...ROAD_BUILDING_TYPES,
+  // 装饰元素放置后立即完成
+  ...DECOR_BUILDING_TYPES,
+];
 
 function createBuilding(type: BuildingType): Building {
   // Buildings that don't require construction start at 100% complete
@@ -776,7 +797,7 @@ function createBuilding(type: BuildingType): Building {
   
   return {
     type,
-    level: type === 'grass' || type === 'empty' || type === 'water' ? 0 : 1,
+    level: type === 'grass' || type === 'empty' || type === 'water' || isRoadType(type) ? 0 : 1,
     population: 0,
     jobs: 0,
     powered: false,
@@ -862,19 +883,22 @@ function isWaterTile(grid: Tile[][], gridSize: number, x: number, y: number): bo
   return grid[y][x].building.type === 'water';
 }
 
-/** Check if a tile at position is a road or bridge */
-export function isCarRoadType(type: BuildingType): boolean {
-  return type === 'road' || type === 'road_oneway';
-}
+export { isCarRoadType } from './roadTypes';
 
+/** 是否为可铺设 / 可覆盖的道路类地块（含自行车道、步行街） */
 export function isPathTile(type: BuildingType): boolean {
-  return isCarRoadType(type) || type === 'pedestrian_path';
+  return isRoadType(type);
 }
 
 function isRoadOrBridgeTile(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const type = grid[y][x].building.type;
   return isCarRoadType(type) || type === 'bridge';
+}
+
+/** 判断地块类型是否属于指定轨道类型（道路包含所有机动车道） */
+function matchesTrackType(type: BuildingType, trackType: 'road' | 'rail'): boolean {
+  return trackType === 'rail' ? type === 'rail' : isCarRoadType(type);
 }
 
 /** Bridge opportunity data */
@@ -916,7 +940,7 @@ function scanForBridgeInDirection(
       if (waterTiles.length > MAX_BRIDGE_SPAN) {
         return null; // Too wide to bridge
       }
-    } else if (tile.building.type === trackType) {
+    } else if (matchesTrackType(tile.building.type, trackType)) {
       // Found the same track type on the other side - valid bridge opportunity!
       // Note: We only connect to the same track type, NOT to bridges
       // This prevents creating spurious bridges when placing tracks near existing bridges
@@ -965,7 +989,7 @@ function detectBridgeOpportunity(
   
   // Only check from the specified track type tiles, not bridges
   // Bridges should only be created when dragging across water to another tile of the same type
-  if (tile.building.type !== trackType) {
+  if (!matchesTrackType(tile.building.type, trackType)) {
     return null;
   }
   
@@ -1092,7 +1116,8 @@ export function createBridgesOnPath(
   // Check each tile of the specified track type in the path for bridge opportunities
   for (const tile of pathTiles) {
     // Only check from actual track type tiles (not water or other types)
-    if (newGrid[tile.y]?.[tile.x]?.building.type === trackType) {
+    const placedType = newGrid[tile.y]?.[tile.x]?.building.type;
+    if (placedType && matchesTrackType(placedType, trackType)) {
       checkAndCreateBridges(newGrid, state.gridSize, tile.x, tile.y, trackType);
     }
   }
@@ -1825,6 +1850,7 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
       if (building.type === 'water') waterCount++;
       if (building.type === 'park' || building.type === 'park_large') parkCount++;
       if (building.type === 'tennis') parkCount++; // Tennis courts count as parks
+      if (DECOR_GREEN_TYPES.has(building.type)) parkCount++; // 绿化/水景装饰计入环境评分
       if (tile.hasSubway) subwayTiles++;
       if (building.type === 'subway_station') subwayStations++;
       if (building.type === 'rail' || tile.hasRailOverlay) railTiles++;
@@ -1995,6 +2021,9 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
       // Count subway tiles
       if (tile.hasSubway) subwayTileCount++;
       
+      // Count all road-like tiles (including new road types) for transport upkeep
+      if (isRoadType(tile.building.type)) roadCount++;
+
       // Count building types using switch for jump table optimization
       switch (tile.building.type) {
         case 'police_station': policeCount++; break;
@@ -2007,7 +2036,6 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
         case 'tennis': parkCount++; break;
         case 'power_plant': powerCount++; break;
         case 'water_tower': waterCount++; break;
-        case 'road': roadCount++; break;
         case 'subway_station': subwayStationCount++; break;
       }
     }
@@ -2206,7 +2234,7 @@ export function simulateTick(state: GameState): GameState {
                                     originalBuilding.watered !== newWatered;
       
       // PERF: Roads and bridges are static unless bulldozed - skip if no utility update needed
-      if ((originalBuilding.type === 'road' || originalBuilding.type === 'bridge') && !needsPowerWaterUpdate) {
+      if ((isRoadType(originalBuilding.type) || originalBuilding.type === 'bridge') && !needsPowerWaterUpdate) {
         continue;
       }
       
@@ -2336,7 +2364,7 @@ export function simulateTick(state: GameState): GameState {
       // Check if any neighboring tile is on fire and spread with a chance reduced by fire coverage
       if (state.disastersEnabled && !tile.building.onFire &&
           tile.building.type !== 'grass' && tile.building.type !== 'water' &&
-          tile.building.type !== 'road' && tile.building.type !== 'tree' &&
+          !isRoadType(tile.building.type) && tile.building.type !== 'tree' &&
           tile.building.type !== 'empty' && tile.building.type !== 'bridge' &&
           tile.building.type !== 'rail') {
         // Check 4 adjacent tiles for fires
@@ -2372,7 +2400,7 @@ export function simulateTick(state: GameState): GameState {
       // Random fire start
       if (state.disastersEnabled && !tile.building.onFire && 
           tile.building.type !== 'grass' && tile.building.type !== 'water' && 
-          tile.building.type !== 'road' && tile.building.type !== 'tree' &&
+          !isRoadType(tile.building.type) && tile.building.type !== 'tree' &&
           tile.building.type !== 'empty' &&
           Math.random() < 0.00003) {
         tile.building.onFire = true;
@@ -2413,6 +2441,50 @@ export function simulateTick(state: GameState): GameState {
 
           const targetTile = getModifiableTile(targetX, targetY);
           targetTile.pollution = Math.max(0, targetTile.pollution - cleanupAmount);
+        }
+      }
+    }
+  }
+
+  // 装饰元素对周边地价产生温和加成（逐步提升，有上限）
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const buildingType = newGrid[y][x].building.type;
+      if (!DECOR_LAND_VALUE_TYPES.has(buildingType) || !isDecorBuildingType(buildingType)) continue;
+
+      const definition = DECOR_BY_TYPE[buildingType];
+      const landValueBonus = BUILDING_STATS[buildingType]?.landValue ?? 0;
+      if (landValueBonus <= 0) continue;
+
+      const footprint = getBuildingSize(buildingType);
+      const radius = definition.category === 'street' ? 1 : 2;
+      const targetLandValue = Math.min(90, 50 + landValueBonus);
+      const minX = Math.max(0, x - radius);
+      const maxX = Math.min(size - 1, x + footprint.width - 1 + radius);
+      const minY = Math.max(0, y - radius);
+      const maxY = Math.min(size - 1, y + footprint.height - 1 + radius);
+
+      for (let targetY = minY; targetY <= maxY; targetY++) {
+        for (let targetX = minX; targetX <= maxX; targetX++) {
+          const dx =
+            targetX < x ? x - targetX :
+            targetX > x + footprint.width - 1 ? targetX - (x + footprint.width - 1) :
+            0;
+          const dy =
+            targetY < y ? y - targetY :
+            targetY > y + footprint.height - 1 ? targetY - (y + footprint.height - 1) :
+            0;
+          const distance = dx + dy;
+          if (distance > radius) continue;
+
+          const currentTile = newGrid[targetY][targetX];
+          if (currentTile.building.type === 'water') continue;
+          if (currentTile.landValue >= targetLandValue) continue;
+
+          const boost = 0.25 * (1 - distance / (radius + 1));
+          if (boost <= 0) continue;
+          const targetTile = getModifiableTile(targetX, targetY);
+          targetTile.landValue = Math.min(targetLandValue, targetTile.landValue + boost);
         }
       }
     }
@@ -2571,6 +2643,12 @@ const BUILDING_SIZES: Partial<Record<BuildingType, { width: number; height: numb
   military_airport: { width: 2, height: 2 },
   shield_dome: { width: 2, height: 2 },
   high_tech_complex: { width: 2, height: 2 },
+  // 装饰元素中的多格类型（如 2x2 音乐喷泉）
+  ...Object.fromEntries(
+    DECOR_DEFINITION_LIST
+      .filter((definition) => definition.size > 1)
+      .map((definition) => [definition.type, { width: definition.size, height: definition.size }])
+  ) as Partial<Record<BuildingType, { width: number; height: number }>>,
 };
 
 // Get the size of a building (how many tiles it spans)
@@ -2649,7 +2727,7 @@ function isMergeableZoneTile(
   // The tile being upgraded is always considered mergeable (it's the source of the evolution)
   if (excludeTile && tile.x === excludeTile.x && tile.y === excludeTile.y) {
     return tile.zone === zone && !tile.building.onFire && 
-           tile.building.type !== 'water' && tile.building.type !== 'road';
+           tile.building.type !== 'water' && !isPathTile(tile.building.type);
   }
   
   if (tile.zone !== zone) return false;
@@ -2806,19 +2884,33 @@ export function placeBuilding(
   // Can't build on water
   if (tile.building.type === 'water') return state;
 
-  // Can't place roads on existing buildings (only allow on grass, tree, existing roads, or rail - rail+road creates combined tile)
+  // 不同道路相遇时不覆盖已有路面：保留原道路类型，新道路在相邻地块自动与其连通。
+  // 如需更换道路类型，请先拆除再铺设。
+  if (
+    buildingType &&
+    isRoadType(buildingType) &&
+    isRoadType(tile.building.type) &&
+    tile.building.type !== buildingType
+  ) {
+    return state;
+  }
+
+  // Can't place roads on existing buildings (only allow on grass, tree, rail, or existing roads - rail+road creates combined tile)
+  // Note: different road types are already handled above; same-type roads are ignored by the caller
   // Note: 'empty' tiles are part of multi-tile building footprints, so roads can't be placed there either
   if (buildingType && isPathTile(buildingType)) {
-    const allowedTypes: BuildingType[] = ['grass', 'tree', 'road', 'road_oneway', 'pedestrian_path', 'rail'];
-    if (!allowedTypes.includes(tile.building.type)) {
+    const allowed = tile.building.type === 'grass' || tile.building.type === 'tree' ||
+      tile.building.type === 'rail' || isPathTile(tile.building.type);
+    if (!allowed) {
       return state; // Can't place a path on an existing building
     }
   }
 
   // Can't place rail on existing buildings (only allow on grass, tree, existing rail, or road - rail+road creates combined tile)
   if (buildingType === 'rail') {
-    const allowedTypes: BuildingType[] = ['grass', 'tree', 'rail', 'road'];
-    if (!allowedTypes.includes(tile.building.type)) {
+    const allowed = tile.building.type === 'grass' || tile.building.type === 'tree' ||
+      tile.building.type === 'rail' || isCarRoadType(tile.building.type);
+    if (!allowed) {
       return state; // Can't place rail on existing building
     }
   }
@@ -2828,6 +2920,11 @@ export function placeBuilding(
     return state;
   }
   if (buildingType && !isPathTile(buildingType) && buildingType !== 'rail' && tile.building.type === 'rail') {
+    return state;
+  }
+
+  // Placing rail on a road that already carries a rail overlay changes nothing
+  if (buildingType === 'rail' && tile.hasRailOverlay) {
     return state;
   }
 
@@ -2865,8 +2962,8 @@ export function placeBuilding(
     } else {
       // Can't zone over existing buildings (only allow zoning on grass, tree, or road)
       // NOTE: 'empty' tiles are part of multi-tile buildings, so we can't zone them either
-      const allowedTypesForZoning: BuildingType[] = ['grass', 'tree', 'road'];
-      if (!allowedTypesForZoning.includes(tile.building.type)) {
+      const allowedForZoning = tile.building.type === 'grass' || tile.building.type === 'tree' || isPathTile(tile.building.type);
+      if (!allowedForZoning) {
         return state; // Can't zone over existing building or part of multi-tile building
       }
       // Setting zone
@@ -2898,33 +2995,36 @@ export function placeBuilding(
     } else {
       // Single tile building - check if tile is available
       // Can't place on water, existing buildings, or 'empty' tiles (part of multi-tile buildings)
-      // Note: 'road' and 'rail' are included here so they can extend over existing roads/rails,
-      // but non-road/rail buildings are already blocked from roads/rails by the checks above
-      const allowedTypes: BuildingType[] = ['grass', 'tree', 'road', 'road_oneway', 'pedestrian_path', 'rail'];
-      if (!allowedTypes.includes(tile.building.type)) {
+      // Note: grass/tree/rail/path tiles are accepted here; different road types were already
+      // rejected above (keeping the existing road), and non-road buildings are blocked earlier
+      const allowed = tile.building.type === 'grass' || tile.building.type === 'tree' ||
+        tile.building.type === 'rail' || isPathTile(tile.building.type);
+      if (!allowed) {
         return state; // Can't place on existing building or part of multi-tile building
       }
       
-      // Handle combined rail+road tiles
-      if (buildingType === 'rail' && tile.building.type === 'road') {
-        // Placing rail on road: keep as road with rail overlay
+      // Handle combined rail+road tiles (applies to every motor road type, so
+      // highways / avenues / ramps can cross rail at grade with an overlay,
+      // instead of one overwriting the other and breaking the crossing)
+      if (buildingType === 'rail' && isCarRoadType(tile.building.type)) {
+        // Placing rail on a road: keep the road surface, overlay rail tracks
         newGrid[y][x].hasRailOverlay = true;
-        // Don't change the building type - it stays as road
-      } else if (buildingType === 'road' && tile.building.type === 'rail') {
-        // Placing road on rail: convert to road with rail overlay
-        newGrid[y][x].building = createBuilding('road');
+        // Don't change the building type - it stays as the original road type
+      } else if (isCarRoadType(buildingType) && tile.building.type === 'rail') {
+        // Placing a motor road on rail: convert to that road type with rail overlay
+        newGrid[y][x].building = createBuilding(buildingType);
         newGrid[y][x].hasRailOverlay = true;
         newGrid[y][x].zone = 'none';
       } else if (buildingType === 'rail' && tile.hasRailOverlay) {
         // Already has rail overlay, do nothing
-      } else if (buildingType === 'road' && tile.hasRailOverlay) {
+      } else if (isCarRoadType(buildingType) && tile.hasRailOverlay) {
         // Already has road with rail overlay, do nothing
       } else {
         // Normal placement
         newGrid[y][x].building = createBuilding(buildingType);
         newGrid[y][x].zone = 'none';
         // Clear rail overlay if placing non-combined building
-        if (buildingType !== 'road') {
+        if (!isCarRoadType(buildingType)) {
           newGrid[y][x].hasRailOverlay = false;
         }
       }
@@ -2934,6 +3034,14 @@ export function placeBuilding(
       }
     }
     
+    // 装饰摊位提供少量就业岗位（非分区建筑不会走 evolveBuilding 的岗位计算）
+    if (isDecorBuildingType(buildingType) && DECOR_JOB_TYPES.has(buildingType)) {
+      const decorJobs = BUILDING_STATS[buildingType]?.maxJobs ?? 0;
+      if (decorJobs > 0) {
+        newGrid[y][x].building.jobs = decorJobs;
+      }
+    }
+
     // NOTE: Bridge creation is handled separately during drag operations across water
     // We do NOT auto-create bridges here because placing individual road tiles on opposite
     // sides of water should not automatically create a bridge - only explicit dragging should
@@ -2955,7 +3063,7 @@ function findBuildingOrigin(
   
   // If this tile has an actual building (not empty), check if it's multi-tile
   if (tile.building.type !== 'empty' && tile.building.type !== 'grass' && 
-      tile.building.type !== 'water' && tile.building.type !== 'road' && 
+      tile.building.type !== 'water' && !isRoadType(tile.building.type) && 
       tile.building.type !== 'bridge' && tile.building.type !== 'rail' && tile.building.type !== 'tree') {
     const size = getBuildingSize(tile.building.type);
     if (size.width > 1 || size.height > 1) {
@@ -2978,7 +3086,7 @@ function findBuildingOrigin(
           if (checkTile.building.type !== 'empty' && 
               checkTile.building.type !== 'grass' &&
               checkTile.building.type !== 'water' &&
-              checkTile.building.type !== 'road' &&
+              !isRoadType(checkTile.building.type) &&
               checkTile.building.type !== 'bridge' &&
               checkTile.building.type !== 'rail' &&
               checkTile.building.type !== 'tree') {
@@ -3105,7 +3213,7 @@ export function bulldozeTile(state: GameState, x: number, y: number): GameState 
   }
   
   // Special handling for roads - check if adjacent to a bridge start/end
-  if (tile.building.type === 'road') {
+  if (isCarRoadType(tile.building.type)) {
     const adjacentBridgeTiles = findAdjacentBridgeTiles(newGrid, state.gridSize, x, y);
     if (adjacentBridgeTiles.length > 0) {
       // Delete the road first
@@ -3284,7 +3392,7 @@ export function generateRandomAdvancedCity(size: number = DEFAULT_GRID_SIZE, cit
   // Helper to place a zone with developed building
   const placeZonedBuilding = (x: number, y: number, zone: ZoneType, buildingType: BuildingType): void => {
     const tile = grid[y]?.[x];
-    if (tile && tile.building.type !== 'water' && tile.building.type !== 'road') {
+    if (tile && tile.building.type !== 'water' && !isPathTile(tile.building.type)) {
       tile.zone = zone;
       tile.building = createAdvancedBuilding(buildingType);
       tile.building.level = Math.floor(Math.random() * 3) + 3;

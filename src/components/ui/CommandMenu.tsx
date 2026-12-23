@@ -9,6 +9,8 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
+import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { getDecorToolsByCategory, type DecorCategory } from '@/games/isocity/types/decorations';
 import * as VisuallyHidden from '@radix-ui/react-visually-hidden';
 
 // Global callback to open the command menu
@@ -46,6 +48,10 @@ const MENU_CATEGORIES = [
   { key: 'sports', label: msg('Sports') },
   { key: 'waterfront', label: msg('Waterfront') },
   { key: 'community', label: msg('Community') },
+  { key: 'decor_water', label: msg('水景喷泉') },
+  { key: 'decor_street', label: msg('街道家具') },
+  { key: 'decor_nature', label: msg('景观树木') },
+  { key: 'decor_vendor', label: msg('小吃与摊位') },
   { key: 'utilities', label: msg('Utilities') },
   { key: 'special', label: msg('Special') },
   { key: 'panels', label: msg('Panels') },
@@ -56,7 +62,7 @@ function buildMenuItems(): MenuItem[] {
   const items: MenuItem[] = [];
 
   // Tools category
-  const toolsCategory: Tool[] = ['select', 'bulldoze', 'road', 'road_oneway', 'pedestrian_path', 'rail', 'subway'];
+  const toolsCategory: Tool[] = ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'subway'];
   toolsCategory.forEach(tool => {
     const info = TOOL_INFO[tool];
     items.push({
@@ -234,6 +240,29 @@ function buildMenuItems(): MenuItem[] {
       cost: info.cost,
       category: 'community',
       keywords: [info.name.toLowerCase(), tool, 'community', 'building'],
+    });
+  });
+
+  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
+  const decorCategories: { key: string; category: DecorCategory; keywords: string[] }[] = [
+    { key: 'decor_water', category: 'water', keywords: ['fountain', 'pond', 'water', 'decor', '喷泉', '水景', '池塘', '装饰'] },
+    { key: 'decor_street', category: 'street', keywords: ['bench', 'lamp', 'planter', 'decor', '长椅', '路灯', '花坛', '装饰'] },
+    { key: 'decor_nature', category: 'nature', keywords: ['tree', 'flower', 'hedge', 'decor', '树', '花', '绿化', '装饰'] },
+    { key: 'decor_vendor', category: 'vendor', keywords: ['food', 'kiosk', 'stall', 'decor', '小吃', '摊位', '售货亭', '餐车', '装饰'] },
+  ];
+  decorCategories.forEach(({ key, category, keywords }) => {
+    getDecorToolsByCategory(category).forEach(tool => {
+      const info = TOOL_INFO[tool];
+      items.push({
+        id: tool,
+        type: 'tool',
+        tool,
+        name: info.name,
+        description: info.description,
+        cost: info.cost,
+        category: key,
+        keywords: [info.name.toLowerCase(), tool, ...keywords],
+      });
     });
   });
 
@@ -548,7 +577,7 @@ export function CommandMenu() {
             </span>
           </div>
           <span className="flex items-center gap-1">
-            <kbd className="inline-flex h-4 items-center rounded border border-sidebar-border bg-muted px-1 font-mono text-[10px]">⌘</kbd>
+            <kbd className="inline-flex h-4 items-center rounded border border-sidebar-border bg-muted px-1 font-mono text-[10px]">Ctrl</kbd>
             <kbd className="inline-flex h-4 items-center rounded border border-sidebar-border bg-muted px-1 font-mono text-[10px]">K</kbd>
             <span>切换</span>
           </span>

@@ -7,6 +7,8 @@ import { Tool, TOOL_INFO } from '@/types/game';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { BuildingThumb } from '@/components/game/BuildingThumb';
+import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 import {
   CloseIcon,
   RoadIcon,
@@ -98,6 +100,27 @@ const CategoryIcons: Record<string, React.ReactNode> = {
   'SPECIAL': (
     <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+    </svg>
+  ),
+  'DECOR_WATER': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M12 2s6 7 6 11a6 6 0 01-12 0c0-4 6-11 6-11z" />
+      <path d="M9 15a3 3 0 003 3" />
+    </svg>
+  ),
+  'DECOR_STREET': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M4 19h16" />
+      <path d="M6 19v-6h12v6" />
+      <path d="M6 13V9a2 2 0 012-2h8a2 2 0 012 2v4" />
+    </svg>
+  ),
+  'DECOR_NATURE': <TreeIcon size={20} />,
+  'DECOR_VENDOR': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M3 10h18l-2-5H5l-2 5z" />
+      <path d="M5 10v9h14v-9" />
+      <path d="M9 19v-5h6v5" />
     </svg>
   ),
 };
@@ -233,6 +256,10 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'WATERFRONT': msg('Waterfront'),
   'COMMUNITY': msg('Community'),
   'SPECIAL': msg('Special'),
+  'DECOR_WATER': msg('水景喷泉'),
+  'DECOR_STREET': msg('街道家具'),
+  'DECOR_NATURE': msg('景观树木'),
+  'DECOR_VENDOR': msg('小吃与摊位'),
 };
 
 // UI labels for translation
@@ -253,7 +280,7 @@ const UI_LABELS = {
 };
 
 const toolCategories = {
-  'TOOLS': ['select', 'bulldoze', 'road', 'road_oneway', 'pedestrian_path', 'rail', 'subway'] as Tool[],
+  'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'subway'] as Tool[],
   'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   'ZONING': ['zone_dezone', 'zone_water', 'zone_land'] as Tool[],
   'UTILITIES': ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
@@ -267,6 +294,10 @@ const toolCategories = {
   'SPORTS': ['tennis', 'basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field'] as Tool[],
   'WATERFRONT': ['marina_docks_small', 'pier_large'] as Tool[],
   'COMMUNITY': ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[],
+  'DECOR_WATER': getDecorToolsByCategory('water') as Tool[],
+  'DECOR_STREET': getDecorToolsByCategory('street') as Tool[],
+  'DECOR_NATURE': getDecorToolsByCategory('nature') as Tool[],
+  'DECOR_VENDOR': getDecorToolsByCategory('vendor') as Tool[],
   'SPECIAL': ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
 };
 

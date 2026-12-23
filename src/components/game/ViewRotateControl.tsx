@@ -38,7 +38,7 @@ export const ViewRotateControl = React.memo(function ViewRotateControl({
 
   return (
     <Card
-      className="fixed bottom-6 right-[212px] p-2 shadow-lg bg-card/90 border-border/70 z-50"
+      className="p-2.5 shadow-lg bg-card/90 border-border/70 backdrop-blur-sm"
       title="Q / E 旋转视角，或在地图上按住右键左右拖动"
     >
       <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground font-semibold mb-2">

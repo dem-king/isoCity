@@ -37,9 +37,13 @@ import { TopBar, StatsPanel } from '@/components/game/TopBar';
 import { CanvasIsometricGrid } from '@/components/game/CanvasIsometricGrid';
 import { ViewRotateControl } from '@/components/game/ViewRotateControl';
 import { ViewRotation, normalizeViewRotation } from '@/components/game/viewRotation';
+import { ShortcutsHelp, openShortcutsHelp } from '@/components/game/ShortcutsHelp';
+import { KEY_TO_TOOL } from '@/components/game/keyboardShortcuts';
 
 // Persisted camera view rotation (0-3, each step = 90°)
 const VIEW_ROTATION_STORAGE_KEY = 'isocity-view-rotation';
+// Persisted sidebar collapsed state
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'isocity-sidebar-collapsed';
 
 // Cargo type names for notifications
 const CARGO_TYPE_NAMES = [msg('containers'), msg('bulk materials'), msg('oil')];
@@ -61,6 +65,33 @@ export default function Game({ onExit }: { onExit?: () => void }) {
   const isMobile = isMobileDevice || isSmallScreen;
   const [showShareModal, setShowShareModal] = useState(false);
   const multiplayer = useMultiplayerOptional();
+
+  // 侧边栏折叠状态（本地持久化）
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const sidebarRestoredRef = useRef(false);
+  const toggleSidebar = useCallback(() => setSidebarCollapsed(prev => !prev), []);
+  useEffect(() => {
+    // 延迟到下一帧恢复，避免在 effect 内同步 setState 触发级联渲染
+    const rafId = requestAnimationFrame(() => {
+      try {
+        if (window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1') {
+          setSidebarCollapsed(true);
+        }
+      } catch {
+        // localStorage unavailable - keep expanded
+      }
+      sidebarRestoredRef.current = true;
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+  useEffect(() => {
+    if (!sidebarRestoredRef.current) return;
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore persistence failures
+    }
+  }, [sidebarCollapsed]);
   
   // Cheat code system
   const {
@@ -203,19 +234,30 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         return;
       }
 
+      // 有弹窗（面板、搜索、确认框等）打开时，键盘交互交给弹窗自己处理
+      if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][data-state="open"]')) {
+        return;
+      }
+
       if (e.key === 'Escape') {
         if (overlayMode !== 'none') {
           setOverlayMode('none');
-        } else if (state.activePanel !== 'none') {
-          setActivePanel('none');
         } else if (selectedTile) {
           setSelectedTile(null);
         } else if (state.selectedTool !== 'select') {
           setTool('select');
         }
-      } else if (e.key === 'b' || e.key === 'B') {
+        return;
+      }
+
+      // 单键快捷键不响应 Ctrl / Alt / Meta 组合键，避免与浏览器快捷键冲突
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      if (e.key === '?' || (e.code === 'Slash' && e.shiftKey) || e.key === 'F1') {
         e.preventDefault();
-        setTool('bulldoze');
+        openShortcutsHelp();
       } else if (e.key === 'q' || e.key === 'Q') {
         // Rotate camera view counter-clockwise
         e.preventDefault();
@@ -229,12 +271,30 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         // Toggle pause/unpause: if paused (speed 0), resume to normal (speed 1)
         // If running, pause (speed 0)
         setSpeed(state.speed === 0 ? 1 : 0);
+      } else {
+        // 工具快捷键：1/2/3 道路类，R/C/I 分区，B 推土机
+        const hotkeyTool = KEY_TO_TOOL[e.key.toLowerCase()];
+        if (hotkeyTool) {
+          e.preventDefault();
+          setTool(hotkeyTool);
+        }
       }
     };
     
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [state.activePanel, state.selectedTool, state.speed, selectedTile, setActivePanel, setTool, setSpeed, overlayMode, rotateView]);
+  }, [state.selectedTool, state.speed, selectedTile, setTool, setSpeed, overlayMode, rotateView]);
+
+  // 画布右键取消：优先退出当前工具，其次关闭覆盖层 / 取消选中地块
+  const handleCanvasCancel = useCallback(() => {
+    if (state.selectedTool !== 'select') {
+      setTool('select');
+    } else if (overlayMode !== 'none') {
+      setOverlayMode('none');
+    } else if (selectedTile) {
+      setSelectedTile(null);
+    }
+  }, [state.selectedTool, overlayMode, selectedTile, setTool]);
 
   // Handle cheat code triggers
   useEffect(() => {
@@ -408,13 +468,13 @@ export default function Game({ onExit }: { onExit?: () => void }) {
   // Desktop layout
   return (
     <TooltipProvider>
-      <div className="w-full h-full min-h-[720px] overflow-hidden bg-background flex">
-        <Sidebar onExit={onExit} />
+      <div className="w-full h-full overflow-hidden bg-background flex">
+        <Sidebar onExit={onExit} collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
         
-        <div className="flex-1 flex flex-col ml-56">
+        <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${sidebarCollapsed ? 'ml-12' : 'ml-56'}`}>
           <TopBar />
           <StatsPanel />
-          <div className="flex-1 relative overflow-visible">
+          <div className="flex-1 min-h-0 relative overflow-visible">
             <CanvasIsometricGrid 
               overlayMode={overlayMode} 
               selectedTile={selectedTile} 
@@ -425,14 +485,23 @@ export default function Game({ onExit }: { onExit?: () => void }) {
               onBargeDelivery={handleBargeDelivery}
               viewRotation={viewRotation}
               onRotateView={rotateView}
+              onCancel={handleCanvasCancel}
             />
-            <OverlayModeToggle overlayMode={overlayMode} setOverlayMode={setOverlayMode} />
-            <ViewRotateControl viewRotation={viewRotation} onRotate={rotateView} />
-            <MiniMap onNavigate={(x, y) => setNavigationTarget({ x, y })} viewport={viewport} viewRotation={viewRotation} />
+
+            {/* 底部 Dock：覆盖层（左） / 视角 + 小地图（右） */}
+            <div className="absolute bottom-4 left-0 right-0 z-50 flex items-end justify-between gap-4 px-4 pointer-events-none">
+              <div className="pointer-events-auto">
+                <OverlayModeToggle overlayMode={overlayMode} setOverlayMode={setOverlayMode} />
+              </div>
+              <div className="pointer-events-auto flex items-end gap-3">
+                <ViewRotateControl viewRotation={viewRotation} onRotate={rotateView} />
+                <MiniMap onNavigate={(x, y) => setNavigationTarget({ x, y })} viewport={viewport} viewRotation={viewRotation} />
+              </div>
+            </div>
             
-            {/* Multiplayer Players Indicator */}
+            {/* Multiplayer Players Indicator（左上，避开右上角地块信息面板） */}
             {isMultiplayer && (
-              <div className="absolute top-4 right-4 z-20">
+              <div className="absolute top-4 left-4 z-20">
                 <div className="bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 shadow-lg min-w-[120px]">
                   <div className="flex items-center gap-2 text-sm text-white">
                     {roomCode && (
@@ -475,6 +544,7 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         
         <VinnieDialog open={showVinnieDialog} onOpenChange={setShowVinnieDialog} />
         <CommandMenu />
+        <ShortcutsHelp />
         
         {/* Tip Toast for helping new players */}
         <TipToast

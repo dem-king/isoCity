@@ -8,6 +8,7 @@ import {
 } from './constants';
 import { gridToScreen } from './utils';
 import { getViewRotation } from './viewRotation';
+import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
 
 // ============================================================================
 // LIGHTING UTILITY FUNCTIONS
@@ -164,7 +165,8 @@ export function collectLightSources(
       const tile = grid[y][x];
       const buildingType = tile.building.type;
       
-      if (buildingType === 'road' || buildingType === 'bridge') {
+      const roadMeta = isRoadType(buildingType) ? ROAD_TYPE_META[buildingType] : null;
+      if ((roadMeta?.streetLamps ?? false) || buildingType === 'bridge') {
         roadCounter++;
         // PERF: On mobile, only include every Nth road light
         if (roadCounter % roadSampleRate === 0) {

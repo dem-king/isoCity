@@ -8,6 +8,14 @@ import { BuildingType, Tile } from '@/types/game';
 import { TourWaypoint, TILE_WIDTH, TILE_HEIGHT, PedestrianDestType } from './types';
 import { gridToScreen } from './utils';
 import { getViewRotation, viewToWorld } from './viewRotation';
+import { isRoadType } from '@/lib/roadTypes';
+import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
+
+// 可作为休闲目的地的装饰元素（水景与景观树木）
+const DECOR_RECREATION_TYPES: BuildingType[] = [
+  ...getDecorToolsByCategory('water'),
+  ...getDecorToolsByCategory('nature'),
+];
 
 // PERF: Building type Sets for O(1) lookup instead of O(n) array.includes()
 const RESIDENTIAL_BUILDING_TYPES = new Set<BuildingType>([
@@ -37,7 +45,8 @@ const PARK_TYPES = new Set<BuildingType>([
   'skate_park', 'mini_golf_course', 'bleachers_field', 'go_kart_track',
   'amphitheater', 'greenhouse_garden', 'animal_pens_farm', 'cabin_house',
   'campground', 'marina_docks_small', 'pier_large', 'roller_coaster_small',
-  'community_garden', 'pond_park', 'park_gate', 'mountain_lodge', 'mountain_trailhead'
+  'community_garden', 'pond_park', 'park_gate', 'mountain_lodge', 'mountain_trailhead',
+  ...DECOR_RECREATION_TYPES
 ]);
 
 // Sports facilities where pedestrians play sports
@@ -49,7 +58,8 @@ export const SPORTS_TYPES: BuildingType[] = [
 // Recreation areas where pedestrians relax
 export const RELAXATION_TYPES: BuildingType[] = [
   'park', 'park_large', 'community_garden', 'pond_park', 'greenhouse_garden',
-  'amphitheater', 'campground', 'marina_docks_small', 'pier_large'
+  'amphitheater', 'campground', 'marina_docks_small', 'pier_large',
+  ...DECOR_RECREATION_TYPES
 ];
 
 // Active recreation (not sitting)
@@ -956,7 +966,7 @@ export function countRoadTiles(
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
       const type = grid[y][x].building.type;
-      if (type === 'road' || type === 'road_oneway' || type === 'bridge') {
+      if (isRoadType(type) || type === 'bridge') {
         count++;
       }
     }

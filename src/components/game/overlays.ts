@@ -5,6 +5,7 @@
 
 import { Tile } from '@/types/game';
 import { OverlayMode } from './types';
+import { isRoadType } from '@/lib/roadTypes';
 
 // ============================================================================
 // Types
@@ -117,7 +118,7 @@ const NON_BUILDING_TYPES = new Set([
 
 /** Check if a tile has a building that needs service coverage */
 function tileNeedsCoverage(tile: Tile): boolean {
-  return !NON_BUILDING_TYPES.has(tile.building.type);
+  return !NON_BUILDING_TYPES.has(tile.building.type) && !isRoadType(tile.building.type);
 }
 
 /** Warning color for uncovered buildings */

@@ -1,6 +1,8 @@
 import { useCallback, useMemo } from 'react';
 import { Tile, BuildingType } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
+import { isCarRoadType, isRoadType } from '@/lib/roadTypes';
+import { countSignalRoadConnections } from './trafficSystem';
 
 /** Pre-computed tile metadata for O(1) lookups during rendering */
 export interface TileMetadata {
@@ -119,7 +121,7 @@ export function useBuildingHelpers(
     const isRoad = (checkX: number, checkY: number): boolean => {
       if (checkX < 0 || checkY < 0 || checkX >= gridSize || checkY >= gridSize) return false;
       const type = grid[checkY][checkX].building.type;
-      return type === 'road' || type === 'road_oneway' || type === 'bridge';
+      return isCarRoadType(type) || type === 'bridge';
     };
     
     // Second pass: compute all derived metadata
@@ -157,9 +159,7 @@ export function useBuildingHelpers(
           buildingType !== 'grass' &&
           buildingType !== 'empty' &&
           buildingType !== 'water' &&
-          buildingType !== 'road' &&
-          buildingType !== 'road_oneway' &&
-          buildingType !== 'pedestrian_path' &&
+          !isRoadType(buildingType) &&
           buildingType !== 'bridge' &&
           buildingType !== 'rail' &&
           buildingType !== 'tree';
@@ -233,14 +233,10 @@ export function useBuildingHelpers(
         let isIntersection = false;
         let roadConnectionCount = 0;
         
-        if (buildingType === 'road' || buildingType === 'bridge') {
-          // Count road connections in all 4 directions
-          if (isRoad(x - 1, y)) roadConnectionCount++;
-          if (isRoad(x + 1, y)) roadConnectionCount++;
-          if (isRoad(x, y - 1)) roadConnectionCount++;
-          if (isRoad(x, y + 1)) roadConnectionCount++;
-          
-          // Intersection = 3 or more connections
+        if (isCarRoadType(buildingType) || buildingType === 'bridge') {
+          // Count real intersections: 3+ crossing motor connections,
+          // excluding parallel partner lanes of a merged wide road.
+          roadConnectionCount = countSignalRoadConnections(grid, gridSize, x, y);
           isIntersection = roadConnectionCount >= 3;
         }
         
@@ -287,9 +283,7 @@ export function useBuildingHelpers(
     if (tile.building.type !== 'empty' && 
         tile.building.type !== 'grass' && 
         tile.building.type !== 'water' && 
-        tile.building.type !== 'road' &&
-        tile.building.type !== 'road_oneway' &&
-        tile.building.type !== 'pedestrian_path' &&
+        !isRoadType(tile.building.type) &&
         tile.building.type !== 'rail' && 
         tile.building.type !== 'tree') {
       const size = sizeOf(tile.building.type);
@@ -311,9 +305,7 @@ export function useBuildingHelpers(
             if (originTile.building.type !== 'empty' && 
                 originTile.building.type !== 'grass' &&
                 originTile.building.type !== 'water' &&
-                originTile.building.type !== 'road' &&
-                originTile.building.type !== 'road_oneway' &&
-                originTile.building.type !== 'pedestrian_path' &&
+                !isRoadType(originTile.building.type) &&
                 originTile.building.type !== 'tree') {
               const size = sizeOf(originTile.building.type);
               

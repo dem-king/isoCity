@@ -1,6 +1,7 @@
 // 中文显示辅助：建筑、分区与金额/人口缩写。
 
 import { isInfiniteMoney } from './money';
+import { DECOR_DEFINITION_LIST } from '@/games/isocity/types/decorations';
 
 export const BUILDING_NAMES: Record<string, string> = {
   empty: '空地',
@@ -9,6 +10,12 @@ export const BUILDING_NAMES: Record<string, string> = {
   road: '道路',
   road_oneway: '单行道',
   pedestrian_path: '步行街',
+  bike_lane: '自行车道',
+  highway: '高速公路',
+  avenue: '林荫大道',
+  cobblestone_road: '鹅卵石路',
+  dirt_road: '泥土路',
+  road_ramp: '匝道',
   bridge: '桥梁',
   rail: '铁路',
   tree: '树木',
@@ -96,6 +103,8 @@ export const BUILDING_NAMES: Record<string, string> = {
   construction_site: '建筑工地',
   aircraft_hangar: '飞机库',
   high_tech_complex: '高科技园区',
+  // 装饰元素
+  ...Object.fromEntries(DECOR_DEFINITION_LIST.map((definition) => [definition.type, definition.name])),
 };
 
 export const ZONE_NAMES: Record<string, string> = {

@@ -16,6 +16,7 @@ import { TILE_WIDTH, TILE_HEIGHT } from './types';
 import { getBuildingSize } from '@/lib/simulation';
 import { screenToGrid } from './utils';
 import { getViewRotation, viewToWorld, worldToView } from './viewRotation';
+import { isRoadType } from '@/lib/roadTypes';
 
 const LEVEL_PX = 3;
 const MAX_LEVEL = 3;
@@ -564,7 +565,7 @@ export function drawTerrainShadows(
     for (let x = 0; x < gridSize; x++) {
       const tile = grid[y][x];
       const type = tile.building.type;
-      if (type === 'grass' || type === 'empty' || type === 'water' || type === 'road') continue;
+      if (type === 'grass' || type === 'empty' || type === 'water' || isRoadType(type)) continue;
 
       const sx = (x - y) * (TILE_WIDTH / 2);
       const sy = (x + y) * (TILE_HEIGHT / 2);

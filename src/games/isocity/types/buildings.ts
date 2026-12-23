@@ -2,8 +2,10 @@
  * IsoCity Building Types
  */
 
+import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
+
 export type BuildingType =
-  | 'empty' | 'grass' | 'water' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bridge' | 'rail' | 'tree'
+  | 'empty' | 'grass' | 'water' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'bridge' | 'rail' | 'tree'
   // Residential
   | 'house_small' | 'house_medium' | 'mansion' | 'apartment_low' | 'apartment_high'
   // Commercial
@@ -32,7 +34,9 @@ export type BuildingType =
   | 'recycling_center' | 'logistics_center' | 'industrial_complex' | 'chemical_plant' | 'eco_factory'
   | 'sewage_treatment' | 'water_treatment' | 'water_recycling' | 'green_energy_plant' | 'desalination_plant'
   | 'military_base' | 'army_barracks' | 'tank_factory' | 'military_airport' | 'shield_dome'
-  | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex';
+  | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex'
+  // 可放置装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
+  | DecorBuildingType;
 
 export type BridgeType = 'small' | 'medium' | 'large' | 'suspension';
 export type BridgeOrientation = 'ns' | 'ew';
@@ -65,6 +69,19 @@ export const RESIDENTIAL_BUILDINGS: BuildingType[] = ['house_small', 'house_medi
 export const COMMERCIAL_BUILDINGS: BuildingType[] = ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'];
 export const INDUSTRIAL_BUILDINGS: BuildingType[] = ['factory_small', 'factory_medium', 'warehouse', 'factory_large', 'factory_large'];
 
+// 装饰元素属性由装饰目录统一生成
+const DECOR_BUILDING_STATS = Object.fromEntries(
+  DECOR_DEFINITION_LIST.map((definition) => [
+    definition.type,
+    {
+      maxPop: 0,
+      maxJobs: definition.maxJobs ?? 0,
+      pollution: definition.pollution ?? 0,
+      landValue: definition.landValue ?? 0,
+    },
+  ])
+) as Record<DecorBuildingType, { maxPop: number; maxJobs: number; pollution: number; landValue: number }>;
+
 export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: number; pollution: number; landValue: number }> = {
   empty: { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 0 },
   grass: { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 0 },
@@ -72,6 +89,12 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   road: { maxPop: 0, maxJobs: 0, pollution: 2, landValue: 0 },
   road_oneway: { maxPop: 0, maxJobs: 0, pollution: 2, landValue: 0 },
   pedestrian_path: { maxPop: 0, maxJobs: 0, pollution: -3, landValue: 6 },
+  bike_lane: { maxPop: 0, maxJobs: 0, pollution: -2, landValue: 4 },
+  highway: { maxPop: 0, maxJobs: 0, pollution: 8, landValue: -4 },
+  avenue: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 5 },
+  cobblestone_road: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 6 },
+  dirt_road: { maxPop: 0, maxJobs: 0, pollution: 3, landValue: -2 },
+  road_ramp: { maxPop: 0, maxJobs: 0, pollution: 4, landValue: -1 },
   bridge: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 5 },
   rail: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: -2 },
   tree: { maxPop: 0, maxJobs: 0, pollution: -5, landValue: 2 },
@@ -159,4 +182,5 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   construction_site: { maxPop: 0, maxJobs: 40, pollution: 12, landValue: -5 },
   aircraft_hangar: { maxPop: 0, maxJobs: 90, pollution: 10, landValue: 15 },
   high_tech_complex: { maxPop: 0, maxJobs: 200, pollution: 0, landValue: 85 },
+  ...DECOR_BUILDING_STATS,
 };

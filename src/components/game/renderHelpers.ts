@@ -20,7 +20,7 @@ export interface ViewportBounds {
 /**
  * Building types that don't occlude vehicles/pedestrians
  */
-const NON_OCCLUDING_TYPES: BuildingType[] = ['road', 'grass', 'empty', 'water', 'tree'];
+const NON_OCCLUDING_TYPES: BuildingType[] = ['road', 'road_oneway', 'pedestrian_path', 'bike_lane', 'highway', 'avenue', 'cobblestone_road', 'dirt_road', 'road_ramp', 'grass', 'empty', 'water', 'tree'];
 
 /**
  * Calculate viewport bounds for rendering culling

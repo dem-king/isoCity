@@ -6,6 +6,8 @@ import { useGame } from '@/context/GameContext';
 import { Tool, TOOL_INFO } from '@/types/game';
 import { SpritePack } from '@/lib/renderConfig';
 import { BuildingThumb } from '@/components/game/BuildingThumb';
+import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 
 // Translatable category labels
 const CATEGORY_LABELS: Record<string, unknown> = {
@@ -29,6 +31,10 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   community: msg('Community'),
   utilities: msg('Utilities'),
   special: msg('Special'),
+  decorWater: msg('水景喷泉'),
+  decorStreet: msg('街道家具'),
+  decorNature: msg('景观树木'),
+  decorVendor: msg('小吃与摊位'),
 };
 
 // UI labels for translation
@@ -47,7 +53,9 @@ import {
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { openCommandMenu } from '@/components/ui/CommandMenu';
-import { Users } from 'lucide-react';
+import { TOOL_HOTKEYS } from '@/components/game/keyboardShortcuts';
+import { openShortcutsHelp } from '@/components/game/ShortcutsHelp';
+import { Users, Keyboard, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { ShareModal } from '@/components/multiplayer/ShareModal';
 import { useMultiplayerOptional } from '@/context/MultiplayerContext';
 import {
@@ -477,7 +485,15 @@ function ExitDialog({
 }
 
 // Memoized Sidebar Component
-export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => void }) {
+export const Sidebar = React.memo(function Sidebar({
+  onExit,
+  collapsed = false,
+  onToggleCollapse,
+}: {
+  onExit?: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+}) {
   const { state, setTool, setActivePanel, saveCity, expandCity, shrinkCity, currentSpritePack } = useGame();
   const { selectedTool, stats, activePanel } = state;
   const [showExitDialog, setShowExitDialog] = useState(false);
@@ -513,7 +529,7 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
   
   // Direct tool categories (shown inline)
   const directCategories = useMemo(() => ({
-    'TOOLS': ['select', 'bulldoze', 'road', 'road_oneway', 'pedestrian_path', 'rail', 'subway'] as Tool[],
+    'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'subway'] as Tool[],
     'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   }), []);
   
@@ -592,6 +608,27 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
       label: CATEGORY_LABELS.community, 
       tools: ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[]
     },
+    // 可放置装饰元素（复用 coaster 精灵素材）
+    {
+      key: 'decor_water',
+      label: CATEGORY_LABELS.decorWater,
+      tools: getDecorToolsByCategory('water') as Tool[],
+    },
+    {
+      key: 'decor_street',
+      label: CATEGORY_LABELS.decorStreet,
+      tools: getDecorToolsByCategory('street') as Tool[],
+    },
+    {
+      key: 'decor_nature',
+      label: CATEGORY_LABELS.decorNature,
+      tools: getDecorToolsByCategory('nature') as Tool[],
+    },
+    {
+      key: 'decor_vendor',
+      label: CATEGORY_LABELS.decorVendor,
+      tools: getDecorToolsByCategory('vendor') as Tool[],
+    },
     { 
       key: 'utilities', 
       label: CATEGORY_LABELS.utilities, 
@@ -625,28 +662,89 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
       })
       .filter(category => category.tools.length > 0);
   }, [submenuCategories, toolSearch, m]);
+
+  const panelButtons = [
+    { panel: 'budget' as const, icon: <BudgetIcon size={16} />, labelKey: 'budget' as const },
+    { panel: 'statistics' as const, icon: <ChartIcon size={16} />, labelKey: 'statistics' as const },
+    { panel: 'advisors' as const, icon: <AdvisorIcon size={16} />, labelKey: 'advisors' as const },
+    { panel: 'settings' as const, icon: <SettingsIcon size={16} />, labelKey: 'settings' as const },
+  ];
+
+  // 折叠态：窄竖条，仅保留展开按钮与面板快捷入口
+  if (collapsed) {
+    return (
+      <div className="w-12 bg-sidebar border-r border-sidebar-border flex flex-col h-screen fixed left-0 top-0 z-40">
+        <div className="flex items-center justify-center py-3 border-b border-sidebar-border">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onToggleCollapse}
+            title="展开侧边栏"
+            className="h-8 w-8 text-muted-foreground hover:text-sidebar-foreground"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </Button>
+        </div>
+        <div className="mt-auto border-t border-sidebar-border py-2 flex flex-col items-center gap-1">
+          {panelButtons.map(({ panel, icon, labelKey }) => (
+            <Button
+              key={panel}
+              onClick={() => setActivePanel(activePanel === panel ? 'none' : panel)}
+              variant={activePanel === panel ? 'default' : 'ghost'}
+              size="icon-sm"
+              className="h-8 w-8"
+              title={String(m(UI_LABELS[labelKey]))}
+            >
+              {icon}
+            </Button>
+          ))}
+        </div>
+        <ExitDialog
+          open={showExitDialog}
+          onOpenChange={setShowExitDialog}
+          onSaveAndExit={handleSaveAndExit}
+          onExitWithoutSaving={handleExitWithoutSaving}
+        />
+        {multiplayer && (
+          <ShareModal
+            open={showShareModal}
+            onOpenChange={setShowShareModal}
+          />
+        )}
+      </div>
+    );
+  }
   
   return (
     <div className="w-56 bg-sidebar border-r border-sidebar-border flex flex-col h-screen fixed left-0 top-0 z-40">
-      <div className="px-4 py-4 border-b border-sidebar-border">
-        <div className="flex items-center justify-between">
-          <span className="text-sidebar-foreground font-bold tracking-tight">大帅哥城市</span>
-          <div className="flex items-center gap-1">
+      <div className="px-2.5 py-4 border-b border-sidebar-border">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[13px] text-sidebar-foreground font-bold tracking-tight whitespace-nowrap">大帅哥城市</span>
+          <div className="flex shrink-0 items-center gap-0.5">
             <Button
               variant="ghost"
               size="icon-sm"
               onClick={openCommandMenu}
-              title="搜索 (⌘K)"
-              className="h-7 w-7 text-muted-foreground hover:text-sidebar-foreground"
+              title="搜索 (Ctrl+K)"
+              className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
             >
               <svg 
-                className="w-4 h-4" 
+                className="w-3.5 h-3.5" 
                 fill="none" 
                 viewBox="0 0 24 24" 
                 stroke="currentColor"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
               </svg>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={openShortcutsHelp}
+              title="快捷键 (?)"
+              className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
             </Button>
             {/* Invite button - only show if in multiplayer context */}
             {multiplayer && (
@@ -655,9 +753,9 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
                 size="icon-sm"
                 onClick={() => setShowShareModal(true)}
                 title="邀请玩家"
-                className="h-7 w-7 text-muted-foreground hover:text-sidebar-foreground"
+                className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
               >
-                <Users className="w-4 h-4" />
+                <Users className="w-3.5 h-3.5" />
               </Button>
             )}
             {onExit && (
@@ -666,10 +764,10 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
                 size="icon-sm"
                 onClick={() => setShowExitDialog(true)}
                 title="退出到主菜单"
-                className="h-7 w-7 text-muted-foreground hover:text-sidebar-foreground"
+                className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
               >
                 <svg 
-                  className="w-4 h-4 -scale-x-100" 
+                  className="w-3.5 h-3.5 -scale-x-100" 
                   fill="none" 
                   viewBox="0 0 24 24" 
                   stroke="currentColor"
@@ -678,6 +776,15 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
                 </svg>
               </Button>
             )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onToggleCollapse}
+              title="收起侧边栏"
+              className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
+            >
+              <PanelLeftClose className="w-3.5 h-3.5" />
+            </Button>
           </div>
         </div>
       </div>
@@ -699,6 +806,7 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
                 if (!info) return null;
                 const isSelected = selectedTool === tool;
                 const canAfford = stats.money >= info.cost;
+                const hotkey = TOOL_HOTKEYS[tool];
                 
                 return (
                   <Button
@@ -706,12 +814,21 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
                     onClick={() => setTool(tool)}
                     disabled={!canAfford && info.cost > 0}
                     variant={isSelected ? 'default' : 'ghost'}
-                    className={`w-full justify-start gap-3 px-3 py-2 h-auto text-sm ${
+                    className={`w-full justify-start gap-2 px-3 py-2 h-auto text-sm ${
                       isSelected ? 'bg-primary text-primary-foreground' : ''
                     }`}
-                    title={`${m(info.description)}${info.cost > 0 ? ` - 费用：$${info.cost}` : ''}`}
+                    title={`${m(info.description)}${info.cost > 0 ? ` - 费用：$${info.cost}` : ''}${hotkey ? ` - 快捷键：${hotkey}` : ''}`}
                   >
                     <span className="flex-1 text-left truncate">{m(info.name)}</span>
+                    {hotkey && (
+                      <kbd className={`inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded border px-1 font-mono text-[10px] ${
+                        isSelected
+                          ? 'border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground/80'
+                          : 'border-sidebar-border bg-muted/60 text-muted-foreground'
+                      }`}>
+                        {hotkey}
+                      </kbd>
+                    )}
                     {info.cost > 0 && (
                       <span className="text-xs opacity-60">${info.cost}</span>
                     )}
@@ -781,21 +898,17 @@ export const Sidebar = React.memo(function Sidebar({ onExit }: { onExit?: () => 
       
       <div className="border-t border-sidebar-border p-2">
         <div className="grid grid-cols-4 gap-1">
-          {[
-            { panel: 'budget' as const, icon: <BudgetIcon size={16} />, labelKey: 'budget' as const },
-            { panel: 'statistics' as const, icon: <ChartIcon size={16} />, labelKey: 'statistics' as const },
-            { panel: 'advisors' as const, icon: <AdvisorIcon size={16} />, labelKey: 'advisors' as const },
-            { panel: 'settings' as const, icon: <SettingsIcon size={16} />, labelKey: 'settings' as const },
-          ].map(({ panel, icon, labelKey }) => (
+          {panelButtons.map(({ panel, icon, labelKey }) => (
             <Button
               key={panel}
               onClick={() => setActivePanel(activePanel === panel ? 'none' : panel)}
               variant={activePanel === panel ? 'default' : 'ghost'}
-              size="icon-sm"
-              className="w-full"
+              size="sm"
+              className="flex-col gap-1 h-auto py-1.5 px-1 text-[10px] leading-none"
               title={String(m(UI_LABELS[labelKey]))}
             >
               {icon}
+              <span>{m(UI_LABELS[labelKey])}</span>
             </Button>
           ))}
         </div>
