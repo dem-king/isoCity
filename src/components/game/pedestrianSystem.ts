@@ -43,34 +43,35 @@ import {
   PEDESTRIAN_MAT_COLORS,
 } from './constants';
 import {
-  isRoadTile as isRoadTileBase,
-  getDirectionOptions,
-  findPathOnRoads as findPathOnRoadsBase,
+  isTraversableTileForMode,
+  findPathForMode,
   getDirectionToTile,
-  findNearestRoadToBuilding as findNearestRoadBase,
+  findNearestTileForMode,
 } from './utils';
 
-// Pedestrians may walk on dedicated pedestrian paths; cars may not.
-const isRoadTile = (grid: Parameters<typeof isRoadTileBase>[0], size: number, x: number, y: number) =>
-  isRoadTileBase(grid, size, x, y, true);
+// Pedestrians walk on pedestrian paths, bike lanes, cobblestone streets and regular sidewalks,
+// preferring slow roads via weighted pathfinding, and avoiding highways / ramps.
+const isRoadTile = (grid: Tile[][], size: number, x: number, y: number) =>
+  isTraversableTileForMode(grid, size, x, y, 'pedestrian');
 const findPathOnRoads = (
-  grid: Parameters<typeof findPathOnRoadsBase>[0],
+  grid: Tile[][],
   size: number,
   startX: number,
   startY: number,
   targetX: number,
   targetY: number
-) => findPathOnRoadsBase(grid, size, startX, startY, targetX, targetY, true);
+) => findPathForMode(grid, size, startX, startY, targetX, targetY, 'pedestrian');
 const findNearestRoadToBuilding = (
-  grid: Parameters<typeof findNearestRoadBase>[0],
+  grid: Tile[][],
   size: number,
   x: number,
   y: number
-) => findNearestRoadBase(grid, size, x, y, true);
+) => findNearestTileForMode(grid, size, x, y, 'pedestrian');
 
-// 可作为休闲目的地的装饰元素（水景与景观树木）
+// 可作为休闲目的地的装饰元素（水景、滨水设施与景观树木）
 const DECOR_RECREATION_BUILDINGS: BuildingType[] = [
   ...getDecorToolsByCategory('water'),
+  ...getDecorToolsByCategory('waterfront'),
   ...getDecorToolsByCategory('nature'),
 ];
 

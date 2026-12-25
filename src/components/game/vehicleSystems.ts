@@ -1,7 +1,7 @@
 import React, { useCallback, useRef } from 'react';
 import { Bus, Car, CarDirection, EmergencyVehicle, EmergencyVehicleType, Pedestrian, PedestrianDestType, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { BUS_COLORS, BUS_MIN_POPULATION, BUS_MIN_ZOOM, BUS_SPEED_MAX, BUS_SPEED_MIN, BUS_SPAWN_INTERVAL_MAX, BUS_SPAWN_INTERVAL_MIN, BUS_STOP_DURATION_MAX, BUS_STOP_DURATION_MIN, CAR_COLORS, CAR_MIN_ZOOM, CAR_MIN_ZOOM_MOBILE, DIRECTION_META, MAX_BUSES, MAX_BUSES_MOBILE, PEDESTRIAN_MAX_COUNT, PEDESTRIAN_MAX_COUNT_MOBILE, PEDESTRIAN_MIN_ZOOM, PEDESTRIAN_MIN_ZOOM_MOBILE, PEDESTRIAN_ROAD_TILE_DENSITY, PEDESTRIAN_ROAD_TILE_DENSITY_MOBILE, PEDESTRIAN_SPAWN_BATCH_SIZE, PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE, PEDESTRIAN_SPAWN_INTERVAL, PEDESTRIAN_SPAWN_INTERVAL_MOBILE, VEHICLE_FAR_ZOOM_THRESHOLD } from './constants';
-import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, getDirectionToTile, gridToScreen } from './utils';
+import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, findPathForMode, getDirectionToTile, gridToScreen } from './utils';
 import { findBusStops, findResidentialBuildings, findPedestrianDestinations, findStations, findFires, findRecreationAreas, findEnterableBuildings, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
 import { drawPedestrians as drawPedestriansUtil } from './drawPedestrians';
 import { BuildingType, Tile } from '@/types/game';
@@ -99,6 +99,9 @@ export function useVehicleSystems(
   } = refs;
 
   const { worldStateRef, gridVersionRef, cachedRoadTileCountRef, cachedIntersectionMapRef, state, isMobile } = systemState;
+
+  // 机动车道路数量独立缓存（仅机动车道与公路桥）：步行街/自行车道/鹅卵石路不再虚增汽车与公交配额
+  const motorRoadCountCacheRef = useRef<{ count: number; gridVersion: number }>({ count: 0, gridVersion: -1 });
 
   const spawnRandomCar = useCallback(() => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
@@ -342,7 +345,8 @@ export function useVehicleSystems(
         }
       }
       
-      const path = findPathOnRoads(currentGrid, currentGridSize, home.x, home.y, dest.x, dest.y);
+      // 主力通勤行人使用行人模式寻路：能走步行街/自行车道/鹅卵石路，并优先选择慢行道
+      const path = findPathForMode(currentGrid, currentGridSize, home.x, home.y, dest.x, dest.y, 'pedestrian');
       if (!path || path.length === 0) {
         return false;
       }
@@ -834,6 +838,11 @@ export function useVehicleSystems(
       }
       
       while (vehicle.progress >= 1 && vehicle.pathIndex < vehicle.path.length - 1) {
+        const upcoming = vehicle.path[vehicle.pathIndex + 1];
+        if (!isRoadTile(currentGrid, currentGridSize, upcoming.x, upcoming.y)) {
+          shouldRemove = true;
+          break;
+        }
         vehicle.pathIndex++;
         vehicle.progress -= 1;
         
@@ -928,23 +937,21 @@ export function useVehicleSystems(
     
     const speedMultiplier = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
     
-    // Scale car count with road tiles (similar to pedestrians) for proper density on large maps
-    // Use cached road tile count for performance
+    // Scale car count with motor road tiles only (slow roads like pedestrian/bike paths do not spawn cars)
     const currentGridVersion = gridVersionRef.current;
     let roadTileCount: number;
-    if (cachedRoadTileCountRef.current.gridVersion === currentGridVersion) {
-      roadTileCount = cachedRoadTileCountRef.current.count;
+    if (motorRoadCountCacheRef.current.gridVersion === currentGridVersion) {
+      roadTileCount = motorRoadCountCacheRef.current.count;
     } else {
       roadTileCount = 0;
       for (let y = 0; y < currentGridSize; y++) {
         for (let x = 0; x < currentGridSize; x++) {
-          const type = currentGrid[y][x].building.type;
-          if (isRoadType(type) || type === 'bridge') {
+          if (isRoadTile(currentGrid, currentGridSize, x, y)) {
             roadTileCount++;
           }
         }
       }
-      cachedRoadTileCountRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
+      motorRoadCountCacheRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
     }
     
     // Target ~0.5 cars per road tile on desktop, ~0.15 on mobile (for performance)
@@ -997,12 +1004,11 @@ export function useVehicleSystems(
         continue; // Car has exceeded its lifespan
       }
       
-      // Skip update if car is somehow off the road, but keep it alive
+      // 若脚下已变成慢行道（如原路被改铺为鹅卵石/步行街）或非道路，迁移到附近机动车道
       const onRoad = isRoadTile(currentGrid, currentGridSize, car.tileX, car.tileY);
       if (!onRoad) {
-        // Car is off-road - try to find ANY nearby road and teleport there
         let relocated = false;
-        for (let r = 1; r <= 5 && !relocated; r++) {
+        for (let r = 1; r <= 8 && !relocated; r++) {
           for (let dy = -r; dy <= r && !relocated; dy++) {
             for (let dx = -r; dx <= r && !relocated; dx++) {
               if (Math.abs(dx) === r || Math.abs(dy) === r) {
@@ -1016,15 +1022,17 @@ export function useVehicleSystems(
                   if (opts.length > 0) {
                     car.direction = opts[Math.floor(Math.random() * opts.length)];
                   }
+                  const baseLaneOffset = 4 + Math.random() * 2;
+                  const laneSign = (car.direction === 'north' || car.direction === 'east') ? 1 : -1;
+                  car.laneOffset = laneSign * baseLaneOffset;
                   relocated = true;
                 }
               }
             }
           }
         }
-        // Even if we couldn't relocate, still keep the car
-        updatedCars.push(car);
-        continue;
+        // 附近没有机动车道时直接回收车辆，绝不让汽车停留在慢行道或草地上
+        if (!relocated) continue;
       }
       
       // Check if approaching an intersection with red light
@@ -1169,7 +1177,7 @@ export function useVehicleSystems(
     }
     
     carsRef.current = updatedCars;
-  }, [worldStateRef, carsRef, carSpawnTimerRef, spawnRandomCar, trafficLightTimerRef, isIntersection, isMobile, trainsRef, gridVersionRef, cachedRoadTileCountRef]);
+  }, [worldStateRef, carsRef, carSpawnTimerRef, spawnRandomCar, trafficLightTimerRef, isIntersection, isMobile, trainsRef, gridVersionRef, motorRoadCountCacheRef]);
 
   const updateBuses = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
@@ -1193,19 +1201,18 @@ export function useVehicleSystems(
 
     const currentGridVersion = gridVersionRef.current;
     let roadTileCount: number;
-    if (cachedRoadTileCountRef.current.gridVersion === currentGridVersion) {
-      roadTileCount = cachedRoadTileCountRef.current.count;
+    if (motorRoadCountCacheRef.current.gridVersion === currentGridVersion) {
+      roadTileCount = motorRoadCountCacheRef.current.count;
     } else {
       roadTileCount = 0;
       for (let y = 0; y < currentGridSize; y++) {
         for (let x = 0; x < currentGridSize; x++) {
-          const type = currentGrid[y][x].building.type;
-          if (isRoadType(type) || type === 'bridge') {
+          if (isRoadTile(currentGrid, currentGridSize, x, y)) {
             roadTileCount++;
           }
         }
       }
-      cachedRoadTileCountRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
+      motorRoadCountCacheRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
     }
 
     const maxBuses = isMobile ? MAX_BUSES_MOBILE : MAX_BUSES;
@@ -1231,6 +1238,35 @@ export function useVehicleSystems(
       bus.age += delta * speedMultiplier;
       if (bus.age > bus.maxAge) {
         continue;
+      }
+
+      // 保护：道路被改铺为慢行道/拆除导致原线路失效时，立即在附近机动车道重排线路，绝不驶入慢行道
+      const upcomingStopTile = bus.pathIndex + 1 < bus.path.length ? bus.path[bus.pathIndex + 1] : null;
+      const pathBroken = upcomingStopTile
+        ? !isRoadTile(currentGrid, currentGridSize, upcomingStopTile.x, upcomingStopTile.y)
+        : false;
+      if (!isRoadTile(currentGrid, currentGridSize, bus.tileX, bus.tileY) || pathBroken) {
+        const nextRoute = buildBusRouteFrom({ x: bus.tileX, y: bus.tileY });
+        if (nextRoute && nextRoute.path.length > 1) {
+          const nextStart = nextRoute.path[0];
+          bus.tileX = nextStart.x;
+          bus.tileY = nextStart.y;
+          bus.path = nextRoute.path;
+          bus.pathIndex = 0;
+          bus.stops = nextRoute.stops;
+          bus.progress = 0;
+          bus.stopTimer = 0;
+          const nextTile = nextRoute.path[1];
+          const dir = getDirectionToTile(nextStart.x, nextStart.y, nextTile.x, nextTile.y);
+          if (dir) {
+            bus.direction = dir;
+            const baseLaneOffset = 6 + Math.random() * 2.5;
+            const laneSign = (dir === 'north' || dir === 'east') ? 1 : -1;
+            bus.laneOffset = laneSign * baseLaneOffset;
+          }
+        } else {
+          continue; // 附近已无机动车道可走，回收该公交
+        }
       }
 
       if (bus.stopTimer > 0) {
@@ -1323,7 +1359,7 @@ export function useVehicleSystems(
     }
 
     busesRef.current = updatedBuses;
-  }, [worldStateRef, state.stats.population, isMobile, busesRef, busSpawnTimerRef, spawnBus, buildBusRouteFrom, trafficLightTimerRef, trainsRef, gridVersionRef, cachedRoadTileCountRef, isIntersection]);
+  }, [worldStateRef, state.stats.population, isMobile, busesRef, busSpawnTimerRef, spawnBus, buildBusRouteFrom, trafficLightTimerRef, trainsRef, gridVersionRef, motorRoadCountCacheRef, isIntersection]);
 
   const updatePedestrians = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
@@ -1582,7 +1618,9 @@ export function useVehicleSystems(
     
     // Pass zoom level for LOD (Level of Detail) rendering
     // Only draw non-recreation pedestrians here (recreation pedestrians are drawn on air canvas)
-    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, currentZoom, 'non-recreation');
+    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, currentZoom, 'non-recreation', (x, y) =>
+      x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null
+    );
     
     ctx.restore();
   }, [worldStateRef, pedestriansRef, isMobile]);
@@ -1617,7 +1655,9 @@ export function useVehicleSystems(
     };
     
     // Draw only recreation pedestrians (at parks, sports facilities, etc.)
-    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, currentZoom, 'recreation');
+    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, currentZoom, 'recreation', (x, y) =>
+      x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null
+    );
     
     ctx.restore();
   }, [worldStateRef, pedestriansRef, isMobile]);

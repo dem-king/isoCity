@@ -12,29 +12,35 @@ import { msg, useMessages, useGT } from 'gt-next';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useCheatCodes } from '@/hooks/useCheatCodes';
 import { VinnieDialog } from '@/components/VinnieDialog';
-import { CommandMenu } from '@/components/ui/CommandMenu';
+import { CommandMenu, openCommandMenu } from '@/components/ui/CommandMenu';
 import { TipToast } from '@/components/ui/TipToast';
 import { useTipSystem } from '@/hooks/useTipSystem';
 import { useMultiplayerSync } from '@/hooks/useMultiplayerSync';
 import { useCopyRoomLink } from '@/hooks/useCopyRoomLink';
 import { useMultiplayerOptional } from '@/context/MultiplayerContext';
 import { ShareModal } from '@/components/multiplayer/ShareModal';
-import { Copy, Check, RotateCcw, RotateCw } from 'lucide-react';
+import { Copy, Check, RotateCcw, RotateCw, Map as MapIcon } from 'lucide-react';
+import { TOOL_INFO } from '@/types/game';
+import { ToolThumb } from '@/components/game/ToolThumb';
+import { getRecentTools, useRecentTools } from '@/lib/recentTools';
 
 // Import game components
 import { OverlayMode } from '@/components/game/types';
 import { getOverlayForTool } from '@/components/game/overlays';
 import { OverlayModeToggle } from '@/components/game/OverlayModeToggle';
-import { Sidebar } from '@/components/game/Sidebar';
+import { Sidebar, FOCUS_BUILD_SEARCH_EVENT } from '@/components/game/Sidebar';
 import {
   BudgetPanel,
   StatisticsPanel,
   SettingsPanel,
   AdvisorsPanel,
+  YearbookPanel,
+  BlueprintPanel,
 } from '@/components/game/panels';
 import { MiniMap } from '@/components/game/MiniMap';
-import { TopBar, StatsPanel } from '@/components/game/TopBar';
-import { CanvasIsometricGrid } from '@/components/game/CanvasIsometricGrid';
+import { TopBar } from '@/components/game/TopBar';
+import { CanvasIsometricGrid, RESET_VIEW_EVENT } from '@/components/game/CanvasIsometricGrid';
+import { WeatherOverlay } from '@/components/game/WeatherOverlay';
 import { ViewRotateControl } from '@/components/game/ViewRotateControl';
 import { ViewRotation, normalizeViewRotation } from '@/components/game/viewRotation';
 import { ShortcutsHelp, openShortcutsHelp } from '@/components/game/ShortcutsHelp';
@@ -51,8 +57,11 @@ const CARGO_TYPE_NAMES = [msg('containers'), msg('bulk materials'), msg('oil')];
 export default function Game({ onExit }: { onExit?: () => void }) {
   const gt = useGT();
   const m = useMessages();
-  const { state, setTool, setActivePanel, addMoney, addNotification, setSpeed } = useGame();
+  const { state, setTool, setActivePanel, addMoney, addNotification, setSpeed, undo, canUndo, undoLabel, redo, canRedo, redoLabel, blueprintStamp, setBlueprintStamp, currentStyle } = useGame();
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('none');
+  const [overlayMenuOpen, setOverlayMenuOpen] = useState(false);
+  const [miniMapCollapsed, setMiniMapCollapsed] = useState(false);
+  const recentTools = useRecentTools();
   const [selectedTile, setSelectedTile] = useState<{ x: number; y: number } | null>(null);
   const [viewRotation, setViewRotation] = useState<ViewRotation>(0);
   const rotateView = useCallback((direction: 1 | -1) => {
@@ -239,8 +248,25 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        undo();
+        return;
+      }
+
+      // 重做：Ctrl+Shift+Z / Ctrl+Y
+      if ((e.ctrlKey || e.metaKey) && ((e.shiftKey && e.key.toLowerCase() === 'z') || (!e.shiftKey && e.key.toLowerCase() === 'y'))) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+
       if (e.key === 'Escape') {
-        if (overlayMode !== 'none') {
+        if (overlayMenuOpen) {
+          setOverlayMenuOpen(false);
+        } else if (blueprintStamp) {
+          setBlueprintStamp(null);
+        } else if (overlayMode !== 'none') {
           setOverlayMode('none');
         } else if (selectedTile) {
           setSelectedTile(null);
@@ -258,6 +284,10 @@ export default function Game({ onExit }: { onExit?: () => void }) {
       if (e.key === '?' || (e.code === 'Slash' && e.shiftKey) || e.key === 'F1') {
         e.preventDefault();
         openShortcutsHelp();
+      } else if (e.code === 'Space' || e.key === ' ') {
+        // 空格：只负责暂停 / 继续（按下立即生效，不再兼任平移）
+        e.preventDefault();
+        if (!e.repeat) setSpeed(state.speed === 0 ? 1 : 0);
       } else if (e.key === 'q' || e.key === 'Q') {
         // Rotate camera view counter-clockwise
         e.preventDefault();
@@ -271,6 +301,36 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         // Toggle pause/unpause: if paused (speed 0), resume to normal (speed 1)
         // If running, pause (speed 0)
         setSpeed(state.speed === 0 ? 1 : 0);
+      } else if (e.key === 'g' || e.key === 'G') {
+        // 聚焦侧栏建筑搜索
+        e.preventDefault();
+        window.dispatchEvent(new Event(FOCUS_BUILD_SEARCH_EVENT));
+      } else if (e.key === 'm' || e.key === 'M') {
+        // 折叠 / 展开小地图
+        e.preventDefault();
+        setMiniMapCollapsed(prev => !prev);
+      } else if (e.key === 'o' || e.key === 'O') {
+        // 打开 / 关闭数据视图面板
+        e.preventDefault();
+        setOverlayMenuOpen(prev => !prev);
+      } else if (e.key === '/') {
+        // 全局搜索
+        e.preventDefault();
+        openCommandMenu();
+      } else if (e.key === 'Home') {
+        // 复位视角：旋转归零、缩放 1x、地图居中
+        e.preventDefault();
+        setViewRotation(0);
+        window.setTimeout(() => window.dispatchEvent(new Event(RESET_VIEW_EVENT)), 0);
+      } else if (e.key === '`') {
+        // 轮换最近使用的工具
+        e.preventDefault();
+        const recents = getRecentTools();
+        if (recents.length > 0) {
+          const currentIndex = recents.indexOf(state.selectedTool);
+          const next = recents[(currentIndex + 1) % recents.length];
+          if (next) setTool(next);
+        }
       } else {
         // 工具快捷键：1/2/3 道路类，R/C/I 分区，B 推土机
         const hotkeyTool = KEY_TO_TOOL[e.key.toLowerCase()];
@@ -283,18 +343,20 @@ export default function Game({ onExit }: { onExit?: () => void }) {
     
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [state.selectedTool, state.speed, selectedTile, setTool, setSpeed, overlayMode, rotateView]);
+  }, [state.selectedTool, state.speed, selectedTile, setTool, setSpeed, overlayMode, overlayMenuOpen, rotateView, undo, redo, blueprintStamp, setBlueprintStamp]);
 
   // 画布右键取消：优先退出当前工具，其次关闭覆盖层 / 取消选中地块
   const handleCanvasCancel = useCallback(() => {
-    if (state.selectedTool !== 'select') {
+    if (blueprintStamp) {
+      setBlueprintStamp(null);
+    } else if (state.selectedTool !== 'select') {
       setTool('select');
     } else if (overlayMode !== 'none') {
       setOverlayMode('none');
     } else if (selectedTile) {
       setSelectedTile(null);
     }
-  }, [state.selectedTool, overlayMode, selectedTile, setTool]);
+  }, [state.selectedTool, overlayMode, selectedTile, setTool, blueprintStamp, setBlueprintStamp]);
 
   // Handle cheat code triggers
   useEffect(() => {
@@ -380,6 +442,22 @@ export default function Game({ onExit }: { onExit?: () => void }) {
               viewRotation={viewRotation}
               onRotateView={rotateView}
             />
+            <WeatherOverlay />
+            {blueprintStamp && (
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[92vw] rounded-full border border-primary/40 bg-card/95 backdrop-blur-md px-4 py-1.5 text-xs shadow-lg flex items-center gap-3">
+                <span className="truncate">
+                  蓝图印章：<span className="font-medium">{blueprintStamp.name}</span>
+                  <span className="text-muted-foreground">（{blueprintStamp.width}×{blueprintStamp.height}，点击地块作为左上角 · 右键 / Esc 取消）</span>
+                </span>
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  onClick={() => setBlueprintStamp(null)}
+                >
+                  取消
+                </button>
+              </div>
+            )}
 
             {/* Mobile view rotation buttons */}
             <div className="absolute right-3 bottom-3 z-20 flex flex-col gap-2">
@@ -449,6 +527,8 @@ export default function Game({ onExit }: { onExit?: () => void }) {
           {state.activePanel === 'budget' && <BudgetPanel />}
           {state.activePanel === 'statistics' && <StatisticsPanel />}
           {state.activePanel === 'advisors' && <AdvisorsPanel />}
+          {state.activePanel === 'yearbook' && <YearbookPanel />}
+          {state.activePanel === 'blueprint' && <BlueprintPanel selectedTile={selectedTile} />}
           {state.activePanel === 'settings' && <SettingsPanel />}
           
           <VinnieDialog open={showVinnieDialog} onOpenChange={setShowVinnieDialog} />
@@ -473,7 +553,6 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         
         <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${sidebarCollapsed ? 'ml-12' : 'ml-56'}`}>
           <TopBar />
-          <StatsPanel />
           <div className="flex-1 min-h-0 relative overflow-visible">
             <CanvasIsometricGrid 
               overlayMode={overlayMode} 
@@ -487,15 +566,74 @@ export default function Game({ onExit }: { onExit?: () => void }) {
               onRotateView={rotateView}
               onCancel={handleCanvasCancel}
             />
+            <WeatherOverlay />
+            {blueprintStamp && (
+              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[92vw] rounded-full border border-primary/40 bg-card/95 backdrop-blur-md px-4 py-1.5 text-xs shadow-lg flex items-center gap-3">
+                <span className="truncate">
+                  蓝图印章：<span className="font-medium">{blueprintStamp.name}</span>
+                  <span className="text-muted-foreground">（{blueprintStamp.width}×{blueprintStamp.height}，点击地块作为左上角 · 右键 / Esc 取消）</span>
+                </span>
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  onClick={() => setBlueprintStamp(null)}
+                >
+                  取消
+                </button>
+              </div>
+            )}
 
-            {/* 底部 Dock：覆盖层（左） / 视角 + 小地图（右） */}
+            {/* 底部 Dock：数据视图（左） / 最近使用（中） / 视角 + 小地图（右） */}
             <div className="absolute bottom-4 left-0 right-0 z-50 flex items-end justify-between gap-4 px-4 pointer-events-none">
               <div className="pointer-events-auto">
-                <OverlayModeToggle overlayMode={overlayMode} setOverlayMode={setOverlayMode} />
+                <OverlayModeToggle
+                  overlayMode={overlayMode}
+                  setOverlayMode={setOverlayMode}
+                  open={overlayMenuOpen}
+                  onOpenChange={setOverlayMenuOpen}
+                />
               </div>
+
+              {recentTools.length > 0 && (
+                <div className="pointer-events-auto hidden xl:flex items-center gap-1 rounded-xl border border-border/70 bg-card/90 backdrop-blur-md px-2 py-1.5 shadow-lg">
+                  <span className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">最近</span>
+                  {recentTools.slice(0, 8).map((tool) => {
+                    const info = TOOL_INFO[tool];
+                    if (!info) return null;
+                    const isSelected = state.selectedTool === tool;
+                    const disabled = info.cost > 0 && state.stats.money < info.cost;
+                    return (
+                      <button
+                        key={tool}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setTool(tool)}
+                        title={`${m(info.name)} · $${info.cost}`}
+                        className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
+                          isSelected ? 'border-primary bg-primary/15' : 'border-transparent hover:bg-muted/70'
+                        } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
+                      >
+                        <ToolThumb tool={tool} pack={currentStyle} size={26} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="pointer-events-auto flex items-end gap-3">
                 <ViewRotateControl viewRotation={viewRotation} onRotate={rotateView} />
-                <MiniMap onNavigate={(x, y) => setNavigationTarget({ x, y })} viewport={viewport} viewRotation={viewRotation} />
+                {!miniMapCollapsed && (
+                  <MiniMap onNavigate={(x, y) => setNavigationTarget({ x, y })} viewport={viewport} viewRotation={viewRotation} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMiniMapCollapsed(prev => !prev)}
+                  title={miniMapCollapsed ? '展开小地图 (M)' : '折叠小地图 (M)'}
+                  className="flex h-10 items-center gap-1.5 rounded-lg border border-border/70 bg-card/90 px-3 text-xs font-medium shadow-lg backdrop-blur-md hover:bg-card transition-colors"
+                >
+                  <MapIcon className="w-4 h-4 text-primary" />
+                  <span className="hidden lg:inline">{miniMapCollapsed ? '地图' : '收起'}</span>
+                </button>
               </div>
             </div>
             
@@ -540,6 +678,8 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         {state.activePanel === 'budget' && <BudgetPanel />}
         {state.activePanel === 'statistics' && <StatisticsPanel />}
         {state.activePanel === 'advisors' && <AdvisorsPanel />}
+        {state.activePanel === 'yearbook' && <YearbookPanel />}
+        {state.activePanel === 'blueprint' && <BlueprintPanel selectedTile={selectedTile} />}
         {state.activePanel === 'settings' && <SettingsPanel />}
         
         <VinnieDialog open={showVinnieDialog} onOpenChange={setShowVinnieDialog} />

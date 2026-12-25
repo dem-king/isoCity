@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { GameState } from '@/types/game';
 import { msg } from 'gt-next';
 import { isCarRoadType } from '@/lib/roadTypes';
+import { POWER_SOURCE_TYPES, WATER_SOURCE_TYPES } from '@/lib/simulation';
 
 // Tip definitions with their conditions and messages
 export type TipId = 
@@ -57,8 +58,8 @@ const TIP_DEFINITIONS: TipDefinition[] = [
     check: (state: GameState) => {
       // Check if there are zoned tiles (even just grass) but no utilities infrastructure
       let hasZonedTiles = false;
-      let hasPowerPlant = false;
-      let hasWaterTower = false;
+      let hasPowerSource = false;
+      let hasWaterSource = false;
       let hasRoad = false;
       
       for (let y = 0; y < state.gridSize; y++) {
@@ -68,14 +69,14 @@ const TIP_DEFINITIONS: TipDefinition[] = [
             hasZonedTiles = true;
           }
           const type = tile.building.type;
-          if (type === 'power_plant') hasPowerPlant = true;
-          if (type === 'water_tower') hasWaterTower = true;
+          if (POWER_SOURCE_TYPES.has(type)) hasPowerSource = true;
+          if (WATER_SOURCE_TYPES.has(type)) hasWaterSource = true;
           if (isCarRoadType(type) || type === 'bridge') hasRoad = true;
         }
       }
       
       // Trigger if: have zones but missing any utility infrastructure
-      return hasZonedTiles && (!hasPowerPlant || !hasWaterTower || !hasRoad);
+      return hasZonedTiles && (!hasPowerSource || !hasWaterSource || !hasRoad);
     },
   },
   {

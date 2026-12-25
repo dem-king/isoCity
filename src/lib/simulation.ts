@@ -1,8 +1,5 @@
 // Simulation engine for IsoCity
 
-/** 游戏起始年份 */
-export const START_YEAR = 2026;
-
 import {
   GameState,
   Tile,
@@ -28,7 +25,33 @@ import {
 import { generateCityName, generateWaterName } from './names';
 import { INFINITE_MONEY, canAffordMoney, receiveMoney, spendMoney } from './money';
 import { isMobile } from 'react-device-detect';
-import { isCarRoadType, isRoadType, ROAD_BUILDING_TYPES } from './roadTypes';
+import { isCarRoadType, isRoadType, isSlowRoadType, ROAD_BUILDING_TYPES } from './roadTypes';
+import {
+  START_YEAR,
+  TICK_MINUTES,
+  TICKS_PER_DAY,
+  GAME_VERSION,
+  resolveRealismConfig,
+  type RealismConfig,
+} from '@/games/isocity/config/realism';
+import { computeClock, isWeekendOrHoliday } from '@/games/isocity/realism/clock';
+import { runTrafficLayer } from '@/games/isocity/realism/traffic';
+import {
+  applyUtilityRationing,
+  computeFireExtinguishChance,
+  computeServiceNodes,
+  rebuildServiceCoverage,
+  runEnvironmentLayer,
+} from '@/games/isocity/realism/services';
+import { computeSatisfaction, computeUrbanLayer } from '@/games/isocity/realism/urban';
+import {
+  createDefaultMetrics,
+  createDefaultTelemetry,
+  createInitialRealismFields,
+} from '@/games/isocity/realism/state';
+import type { DevApplication, YearbookEntry } from '@/games/isocity/types/realism';
+
+export { START_YEAR };
 import {
   DECOR_BY_TYPE,
   DECOR_BUILDING_TYPES,
@@ -91,7 +114,35 @@ const GREEN_POLLUTION_REDUCERS = new Set<BuildingType>([
   ...DECOR_BUILDING_TYPES.filter((type) => DECOR_GREEN_TYPES.has(type)),
 ]);
 
+// Municipal eco / sanitation buildings that actively clean pollution in a radius around them
+export const MUNICIPAL_CLEANUP_CONFIG: Partial<Record<BuildingType, { radius: number; strength: number }>> = {
+  sewage_treatment: { radius: 9, strength: 16 },
+  recycling_center: { radius: 8, strength: 10 },
+  water_recycling: { radius: 6, strength: 5 },
+  green_energy_plant: { radius: 5, strength: 4 },
+};
+
+// Civic / utility buildings that push nearby land value up or down over time
+const LAND_VALUE_AURA: Partial<Record<BuildingType, { radius: number; bonus: number }>> = {
+  park: { radius: 3, bonus: 8 },
+  park_large: { radius: 5, bonus: 14 },
+  recycling_center: { radius: 7, bonus: 8 },
+  sewage_treatment: { radius: 7, bonus: 7 },
+  water_recycling: { radius: 6, bonus: 6 },
+  green_energy_plant: { radius: 7, bonus: 10 },
+  power_plant: { radius: 6, bonus: -10 },
+  nuclear_plant: { radius: 7, bonus: -5 },
+};
+
+function isBuildingOperational(building: Building): boolean {
+  return !building.abandoned &&
+    (building.constructionProgress === undefined || building.constructionProgress >= 100);
+}
+
 function getPollutionCleanupProfile(buildingType: BuildingType): { radius: number; strength: number } | null {
+  const municipal = MUNICIPAL_CLEANUP_CONFIG[buildingType];
+  if (municipal) return municipal;
+
   if (!GREEN_POLLUTION_REDUCERS.has(buildingType)) return null;
 
   const pollution = BUILDING_STATS[buildingType]?.pollution ?? 0;
@@ -615,7 +666,12 @@ function isNearWater(grid: Tile[][], x: number, y: number, size: number): boolea
 }
 
 // Building types that require water adjacency
-const WATERFRONT_BUILDINGS: BuildingType[] = ['marina_docks_small', 'pier_large'];
+// 含滨水设施装饰：栈桥/浮码头/泊位/灯塔/亲水石阶/救生塔/天鹅船
+const WATERFRONT_BUILDINGS: BuildingType[] = [
+  'marina_docks_small', 'pier_large', 'desalination_plant',
+  'pier_wood', 'dock_floating', 'sailboat_mooring', 'speedboat_jetty',
+  'lighthouse', 'water_steps', 'lifeguard_tower', 'swan_pedal_boat',
+];
 
 // Check if a building type requires water adjacency
 export function requiresWaterAdjacency(buildingType: BuildingType): boolean {
@@ -1132,7 +1188,7 @@ function createInitialBudget(): Budget {
     health: { name: '医疗', funding: 100, cost: 0 },
     education: { name: '教育', funding: 100, cost: 0 },
     transportation: { name: '交通', funding: 100, cost: 0 },
-    parks: { name: '公园', funding: 100, cost: 0 },
+    parks: { name: '公园环卫', funding: 100, cost: 0 },
     power: { name: '电力', funding: 100, cost: 0 },
     water: { name: '供水', funding: 100, cost: 0 },
   };
@@ -1235,8 +1291,8 @@ export function createInitialGameState(size: number = DEFAULT_GRID_SIZE, cityNam
     year: START_YEAR,
     month: 1,
     day: 1,
-    hour: 12, // Start at noon
-    tick: 0,
+    hour: 12, // Start at noon (tick 48 = 12:00)
+    tick: 48,
     speed: 1,
     selectedTool: 'select',
     taxRate: 9,
@@ -1251,8 +1307,9 @@ export function createInitialGameState(size: number = DEFAULT_GRID_SIZE, cityNam
     disastersEnabled: true,
     adjacentCities,
     waterBodies,
-    gameVersion: 0,
+    gameVersion: GAME_VERSION,
     cities: [defaultCity],
+    ...createInitialRealismFields(),
   };
 }
 
@@ -1267,21 +1324,139 @@ const withRange = <R extends number, T extends Record<string, unknown>>(
   ...extra,
 });
 
-export const SERVICE_CONFIG = {
+type CoverageServiceType = 'police' | 'fire' | 'health' | 'education' | 'power' | 'water';
+
+export const SERVICE_CONFIG: Record<string, { range: number; rangeSquared: number; type: CoverageServiceType }> = {
   police_station: withRange(13, { type: 'police' as const }),
   fire_station: withRange(18, { type: 'fire' as const }),
   hospital: withRange(24, { type: 'health' as const }),
   school: withRange(11, { type: 'education' as const }),
   university: withRange(19, { type: 'education' as const }),
-  power_plant: withRange(15, {}),
-  water_tower: withRange(12, {}),
-} as const;
+  // Power sources
+  power_plant: withRange(15, { type: 'power' as const }),
+  nuclear_plant: withRange(32, { type: 'power' as const }),
+  green_energy_plant: withRange(11, { type: 'power' as const }),
+  // Water sources
+  water_tower: withRange(12, { type: 'water' as const }),
+  water_treatment: withRange(16, { type: 'water' as const }),
+  water_recycling: withRange(10, { type: 'water' as const }),
+  desalination_plant: withRange(22, { type: 'water' as const }),
+  // Sanitation also protects public health
+  sewage_treatment: withRange(10, { type: 'health' as const }),
+};
+
+// Power / water producing buildings
+export const POWER_SOURCE_TYPES: ReadonlySet<BuildingType> = new Set<BuildingType>([
+  'power_plant', 'nuclear_plant', 'green_energy_plant',
+]);
+
+export const WATER_SOURCE_TYPES: ReadonlySet<BuildingType> = new Set<BuildingType>([
+  'water_tower', 'water_treatment', 'water_recycling', 'desalination_plant',
+]);
+
+// Infrastructure that can finish construction even before grid power/water reaches it
+// (otherwise the very first power plant or water tower could never be built)
+export const SELF_CONSTRUCTING_UTILITY_TYPES: ReadonlySet<BuildingType> = new Set<BuildingType>([
+  ...POWER_SOURCE_TYPES,
+  ...WATER_SOURCE_TYPES,
+  'sewage_treatment',
+  'recycling_center',
+]);
 
 // Building types that provide services
-export const SERVICE_BUILDING_TYPES = new Set([
-  'police_station', 'fire_station', 'hospital', 'school', 'university',
-  'power_plant', 'water_tower'
-]);
+export const SERVICE_BUILDING_TYPES: ReadonlySet<BuildingType> = new Set<BuildingType>(
+  Object.keys(SERVICE_CONFIG) as BuildingType[]
+);
+
+// Compute jobs and residents for non-zoned (directly placed) buildings.
+// Zoned buildings get theirs in evolveBuilding; decor jobs are assigned on placement.
+function computeNonZonedWorkforce(
+  type: BuildingType,
+  level: number,
+  powered: boolean,
+  watered: boolean
+): { population: number; jobs: number } {
+  if (type === 'empty' || type === 'grass' || type === 'water' || type === 'tree' ||
+      type === 'bridge' || isPathTile(type) || isRoadType(type) || isDecorBuildingType(type)) {
+    return { population: 0, jobs: 0 };
+  }
+
+  const stats = BUILDING_STATS[type];
+  if (!stats || (stats.maxPop <= 0 && stats.maxJobs <= 0)) {
+    return { population: 0, jobs: 0 };
+  }
+
+  // Power/water sources run their own utilities; other civic buildings staff up with grid access
+  const isUtilitySource = POWER_SOURCE_TYPES.has(type) || WATER_SOURCE_TYPES.has(type);
+  const efficiency = isUtilitySource ? 1 : ((powered ? 0.5 : 0) + (watered ? 0.5 : 0));
+  const effectiveLevel = Math.max(1, level);
+
+  return {
+    population: stats.maxPop > 0 ? Math.floor(stats.maxPop * effectiveLevel * efficiency * 0.8) : 0,
+    jobs: stats.maxJobs > 0 ? Math.floor(stats.maxJobs * effectiveLevel * efficiency * 0.8) : 0,
+  };
+}
+
+// Short, human-readable effect summary for a building type (used in TileInfoPanel)
+export function getBuildingEffectSummary(type: BuildingType, level: number = 1): string[] {
+  const lines: string[] = [];
+  const serviceConfig = SERVICE_CONFIG[type];
+  if (serviceConfig) {
+    const range = Math.floor(serviceConfig.range * (1 + (Math.max(1, level) - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL));
+    const labelMap: Record<CoverageServiceType, string> = {
+      power: '供电覆盖半径',
+      water: '供水覆盖半径',
+      health: '医疗/环卫覆盖半径',
+      police: '治安覆盖半径',
+      fire: '消防覆盖半径',
+      education: '教育覆盖半径',
+    };
+    lines.push(`${labelMap[serviceConfig.type]} ${range} 格`);
+  }
+
+  const cleanup = MUNICIPAL_CLEANUP_CONFIG[type];
+  if (cleanup) {
+    lines.push(`净化周边污染半径 ${cleanup.radius} 格`);
+  }
+
+  switch (type) {
+    case 'nuclear_plant':
+      lines.push('工业需求 +10（全城最多 +20）');
+      break;
+    case 'logistics_center':
+      lines.push('商业需求 +12（最多 +36）、工业需求 +16（最多 +48）');
+      lines.push('提供物流岗位与税收');
+      break;
+    case 'recycling_center':
+      lines.push('工业需求 +5（全城最多 +15）、提升环境评分');
+      break;
+    case 'water_recycling':
+      lines.push('中水回用，兼具供水与生态净化');
+      break;
+    case 'green_energy_plant':
+      lines.push('清洁电力，改善周边环境评分与地价');
+      break;
+    case 'desalination_plant':
+      lines.push('必须紧邻水域建造，超大范围供水');
+      break;
+    case 'sewage_treatment':
+      lines.push('改善卫生与健康水平、抑制污染地价损失');
+      break;
+    default:
+      break;
+  }
+
+  const stats = BUILDING_STATS[type];
+  if (stats && type !== 'empty' && type !== 'grass' && type !== 'water' && type !== 'tree' &&
+      !isRoadType(type) && !isPathTile(type) && !isDecorBuildingType(type) &&
+      (stats.maxJobs > 0 || stats.maxPop > 0)) {
+    if (!lines.some(l => l.includes('岗位'))) {
+      lines.push(`提供就业岗位（当前约 ${computeNonZonedWorkforce(type, level, true, true).jobs} 个）`);
+    }
+  }
+
+  return lines;
+}
 
 // Service building upgrade constants
 export const SERVICE_MAX_LEVEL = 5;
@@ -1337,7 +1512,7 @@ function calculateServiceCoverage(grid: Tile[][], size: number): ServiceCoverage
     const maxX = Math.min(size - 1, x + range);
     
     // Handle power and water (boolean coverage)
-    if (type === 'power_plant') {
+    if (config.type === 'power') {
       for (let ny = minY; ny <= maxY; ny++) {
         for (let nx = minX; nx <= maxX; nx++) {
           const dx = nx - x;
@@ -1348,7 +1523,7 @@ function calculateServiceCoverage(grid: Tile[][], size: number): ServiceCoverage
           }
         }
       }
-    } else if (type === 'water_tower') {
+    } else if (config.type === 'water') {
       for (let ny = minY; ny <= maxY; ny++) {
         for (let nx = minX; nx <= maxX; nx++) {
           const dx = nx - x;
@@ -1360,7 +1535,7 @@ function calculateServiceCoverage(grid: Tile[][], size: number): ServiceCoverage
       }
     } else {
       // Handle percentage-based coverage (police, fire, health, education)
-      const serviceType = (config as { type: 'police' | 'fire' | 'health' | 'education' }).type;
+      const serviceType = config.type;
       const currentCoverage = services[serviceType] as number[][];
       
       for (let ny = minY; ny <= maxY; ny++) {
@@ -1418,7 +1593,13 @@ export function upgradeServiceBuilding(state: GameState, x: number, y: number): 
   
   // Create updated state with upgraded building
   const newGrid = state.grid.map(row => row.map(t => ({ ...t, building: { ...t.building } })));
-  newGrid[y][x].building.level = building.level + 1;
+  const upgradedBuilding = newGrid[y][x].building;
+  upgradedBuilding.level = building.level + 1;
+  if (newGrid[y][x].zone === 'none' && isBuildingOperational(upgradedBuilding)) {
+    const workforce = computeNonZonedWorkforce(buildingType, upgradedBuilding.level, upgradedBuilding.powered, upgradedBuilding.watered);
+    upgradedBuilding.jobs = workforce.jobs;
+    upgradedBuilding.population = workforce.population;
+  }
   
   // Deduct money (无限金币模式下不变)
   const newStats = {
@@ -1483,7 +1664,8 @@ function hasRoadAccess(
   x: number,
   y: number,
   size: number,
-  maxDistance: number = 8
+  maxDistance: number = 8,
+  allowSlowRoads: boolean = false
 ): boolean {
   const startZone = grid[y][x].zone;
   if (startZone === 'none') {
@@ -1535,6 +1717,9 @@ function hasRoadAccess(
       const neighbor = grid[ny][nx];
 
       if (isCarRoadType(neighbor.building.type) || neighbor.building.type === 'bridge') {
+        return true;
+      }
+      if (allowSlowRoads && isSlowRoadType(neighbor.building.type)) {
         return true;
       }
 
@@ -1759,7 +1944,7 @@ function evolveBuilding(grid: Tile[][], x: number, y: number, services: ServiceC
     const footprint = findFootprintIncludingTile(grid, x, y, size.width, size.height, zone, grid.length, allowBuildingConsolidation);
 
     if (footprint) {
-      const anchor = applyBuildingFootprint(grid, footprint.originX, footprint.originY, targetType, zone, targetLevel, services);
+      const anchor = applyBuildingFootprint(grid, footprint.originX, footprint.originY, targetType, zone, targetLevel, services, building.style);
       anchor.level = targetLevel;
       anchorX = footprint.originX;
       anchorY = footprint.originY;
@@ -1817,6 +2002,10 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
   let stadiumCount = 0;
   let museumCount = 0;
   let hasAmusementPark = false;
+  let logisticsCount = 0;
+  let recyclingCount = 0;
+  let nuclearCount = 0;
+  let ecoBuildingCount = 0;
 
   // Count everything
   for (let y = 0; y < size; y++) {
@@ -1864,6 +2053,15 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
         if (building.type === 'stadium') stadiumCount++;
         if (building.type === 'museum') museumCount++;
         if (building.type === 'amusement_park') hasAmusementPark = true;
+        if (!building.abandoned) {
+          if (building.type === 'logistics_center') logisticsCount++;
+          if (building.type === 'recycling_center') recyclingCount++;
+          if (building.type === 'nuclear_plant') nuclearCount++;
+          if (building.type === 'recycling_center' || building.type === 'water_recycling' ||
+              building.type === 'green_energy_plant' || building.type === 'sewage_treatment') {
+            ecoBuildingCount++;
+          }
+        }
       }
     }
   }
@@ -1920,10 +2118,19 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
   const baseCommercialDemand = (population * 0.3 - jobs * 0.3) / 4 + subwayBonus;
   const baseIndustrialDemand = (population * 0.35 - jobs * 0.3) / 2.0;
   
+  // Municipal utility & economic bonuses
+  // Logistics centers: distribution hubs boost commercial trade and industrial freight demand
+  const logisticsCommercialBonus = Math.min(36, logisticsCount * 12);
+  const logisticsIndustrialBonus = Math.min(48, logisticsCount * 16);
+  // Recycling centers supply cheaper raw materials to industry
+  const recyclingIndustrialBonus = Math.min(15, recyclingCount * 5);
+  // Nuclear plants provide abundant baseload energy attractive to heavy industry
+  const nuclearIndustrialBonus = Math.min(20, nuclearCount * 10);
+
   // Add special building bonuses to base demands
   const residentialWithBonuses = baseResidentialDemand + cityHallResidentialBonus + spaceProgramResidentialBonus + museumResidentialBonus;
-  const commercialWithBonuses = baseCommercialDemand + airportCommercialBonus + cityHallCommercialBonus + stadiumCommercialBonus + museumCommercialBonus + amusementParkCommercialBonus + railCommercialBonus;
-  const industrialWithBonuses = baseIndustrialDemand + airportIndustrialBonus + cityHallIndustrialBonus + spaceProgramIndustrialBonus + railIndustrialBonus;
+  const commercialWithBonuses = baseCommercialDemand + airportCommercialBonus + cityHallCommercialBonus + stadiumCommercialBonus + museumCommercialBonus + amusementParkCommercialBonus + railCommercialBonus + logisticsCommercialBonus;
+  const industrialWithBonuses = baseIndustrialDemand + airportIndustrialBonus + cityHallIndustrialBonus + spaceProgramIndustrialBonus + railIndustrialBonus + logisticsIndustrialBonus + recyclingIndustrialBonus + nuclearIndustrialBonus;
   
   // Apply tax effect: multiply by tax factor, then add small modifier
   // The multiplier ensures high taxes crush demand; the additive fine-tunes at normal rates
@@ -1950,13 +2157,14 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
   const avgHealthCoverage = calculateAverageCoverage(services.health);
   const avgEducationCoverage = calculateAverageCoverage(services.education);
 
+  const meanPollution = totalPollution / (size * size);
   const safety = Math.min(100, avgPoliceCoverage * 0.7 + avgFireCoverage * 0.3);
-  const health = Math.min(100, avgHealthCoverage * 0.8 + (100 - totalPollution / (size * size)) * 0.2);
+  const health = Math.min(100, Math.max(0, avgHealthCoverage * 0.8 + Math.max(0, 100 - meanPollution * 2.5) * 0.2));
   const education = Math.min(100, avgEducationCoverage);
-  
+
   const greenRatio = (treeCount + waterCount + parkCount) / (size * size);
-  const pollutionRatio = totalPollution / (size * size * 100);
-  const environment = Math.min(100, Math.max(0, greenRatio * 200 - pollutionRatio * 100 + 50));
+  const ecoBonus = Math.min(12, ecoBuildingCount * 2);
+  const environment = Math.min(100, Math.max(0, greenRatio * 200 - meanPollution * 2 + ecoBonus + 50));
 
   const jobSatisfaction = jobs >= population ? 100 : (jobs / (population || 1)) * 100;
   const happiness = Math.min(100, (
@@ -2009,8 +2217,9 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
   let schoolCount = 0;
   let universityCount = 0;
   let parkCount = 0;
-  let powerCount = 0;
-  let waterCount = 0;
+  let powerCostSum = 0;
+  let waterCostSum = 0;
+  let recyclingCount = 0;
   let roadCount = 0;
   let subwayTileCount = 0;
   let subwayStationCount = 0;
@@ -2034,8 +2243,15 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
         case 'park': parkCount++; break;
         case 'park_large': parkCount++; break;
         case 'tennis': parkCount++; break;
-        case 'power_plant': powerCount++; break;
-        case 'water_tower': waterCount++; break;
+        case 'power_plant': powerCostSum += 150; break;
+        case 'nuclear_plant': powerCostSum += 320; break;
+        case 'green_energy_plant': powerCostSum += 80; break;
+        case 'water_tower': waterCostSum += 75; break;
+        case 'water_treatment': waterCostSum += 95; break;
+        case 'water_recycling': waterCostSum += 45; break;
+        case 'desalination_plant': waterCostSum += 140; break;
+        case 'sewage_treatment': waterCostSum += 60; break;
+        case 'recycling_center': recyclingCount++; break;
         case 'subway_station': subwayStationCount++; break;
       }
     }
@@ -2046,9 +2262,9 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
   newBudget.health.cost = hospitalCount * 100;
   newBudget.education.cost = schoolCount * 30 + universityCount * 100;
   newBudget.transportation.cost = roadCount * 2 + subwayTileCount * 3 + subwayStationCount * 25;
-  newBudget.parks.cost = parkCount * 10;
-  newBudget.power.cost = powerCount * 150;
-  newBudget.water.cost = waterCount * 75;
+  newBudget.parks.cost = parkCount * 10 + recyclingCount * 50;
+  newBudget.power.cost = powerCostSum;
+  newBudget.water.cost = waterCostSum;
 
   return newBudget;
 }
@@ -2088,7 +2304,7 @@ function generateAdvisorMessages(stats: Stats, services: ServiceCoverage, grid: 
     messages.push({
       name: '电力顾问',
       icon: 'power',
-      messages: [`${unpoweredBuildings} 栋建筑缺电，多建几座发电厂！`],
+      messages: [`${unpoweredBuildings} 栋建筑缺电，多建发电厂、核电站或清洁能源厂！`],
       priority: unpoweredBuildings > 10 ? 'high' : 'medium',
     });
   }
@@ -2098,7 +2314,7 @@ function generateAdvisorMessages(stats: Stats, services: ServiceCoverage, grid: 
     messages.push({
       name: '供水顾问',
       icon: 'water',
-      messages: [`${unwateredBuildings} 栋建筑缺水，多建几座水塔！`],
+      messages: [`${unwateredBuildings} 栋建筑缺水，多建水塔、净水厂、中水厂，或临水建海水淡化厂！`],
       priority: unwateredBuildings > 10 ? 'high' : 'medium',
     });
   }
@@ -2149,7 +2365,7 @@ function generateAdvisorMessages(stats: Stats, services: ServiceCoverage, grid: 
     messages.push({
       name: '环境顾问',
       icon: 'environment',
-      messages: ['污染偏高，多植树、建公园改善空气质量。'],
+      messages: ['污染偏高，建污水处理厂、回收中心，并多植树、建公园改善环境。'],
       priority: stats.environment < 20 ? 'high' : 'medium',
     });
   }
@@ -2188,14 +2404,69 @@ function generateAdvisorMessages(stats: Stats, services: ServiceCoverage, grid: 
 }
 
 
+// Reusable scratch buffers for pollution diffusion and land value auras (avoids per-tick GC)
+let pollutionDiffusionScratch = new Float64Array(0);
+let landValueAuraScratch = new Float64Array(0);
+
 // Main simulation tick
 export function simulateTick(state: GameState): GameState {
   // Optimized: shallow clone rows, deep clone tiles only when modified
   const size = state.gridSize;
-  
+  const realismConfig = resolveRealismConfig(state.realism);
+
+  // ---------- 统一时钟（§1.1）：1 tick = 15 分钟；old 每日节奏下沉到 L3（tick % 96 === 0） ----------
+  const nextTick = (state.tick ?? 0) + 1;
+  const isDayTick = nextTick % TICKS_PER_DAY === 0;
+  let newYear = state.year;
+  let newMonth = state.month;
+  let newDay = state.day;
+  if (isDayTick) {
+    newDay++;
+    if (newDay > 30) {
+      newDay = 1;
+      newMonth++;
+    }
+    if (newMonth > 12) {
+      newMonth = 1;
+      newYear++;
+    }
+  }
+  const clock = computeClock(newYear, newMonth, newDay, nextTick, state.clock?.weather);
+  const weatherSpeedFactor = realismConfig.features.weather
+    ? realismConfig.weatherSpeedFactor[clock.weather]
+    : 1;
+
   // Pre-calculate service coverage once (read-only operation on original grid)
   const services = calculateServiceCoverage(state.grid, size);
-  
+
+  // 沿路等时圈覆盖：若已有服务节点，用路网等时圈覆盖矩阵替代欧氏覆盖
+  if (
+    realismConfig.features.services &&
+    Array.isArray(state.serviceNodes) &&
+    state.serviceNodes.length > 0
+  ) {
+    rebuildServiceCoverage(services, state.serviceNodes, size, realismConfig);
+  }
+
+  // 水电总量供需 + 轮流限电/限水（§3.6）
+  const utilityResult = realismConfig.features.utilities
+    ? applyUtilityRationing(state.grid, size, services, clock, realismConfig)
+    : { powerRatio: 1, waterRatio: 1, powerShortage: false, waterShortage: false };
+
+  const prevMetrics = {
+    ...createDefaultMetrics(),
+    ...(state.realismMetrics ?? {}),
+  };
+  const telemetry = {
+    ...createDefaultTelemetry(),
+    ...(state.telemetry ?? {}),
+  };
+  if (utilityResult.powerShortage || utilityResult.waterShortage) telemetry.power_shortage += 1;
+  let monthIncidents = prevMetrics.monthIncidents;
+  let monthResponseMinutes = prevMetrics.monthResponseMinutes;
+  let monthResponseCount = prevMetrics.monthResponseCount;
+  let fireResponsesThisTick = 0;
+
   // Track which rows have been modified to avoid unnecessary row cloning
   const modifiedRows = new Set<number>();
   const newGrid: Tile[][] = new Array(size);
@@ -2256,7 +2527,15 @@ export function simulateTick(state: GameState): GameState {
           originalBuilding.type !== 'tree' &&
           originalBuilding.type !== 'empty';
       if (isCompletedServiceBuilding && !needsPowerWaterUpdate && originalTile.pollution < 0.01) {
-        continue;
+        if (isDecorBuildingType(originalBuilding.type)) {
+          continue;
+        }
+        const expected = originalBuilding.abandoned
+          ? { population: 0, jobs: 0 }
+          : computeNonZonedWorkforce(originalBuilding.type, originalBuilding.level, newPowered, newWatered);
+        if (originalBuilding.jobs === expected.jobs && originalBuilding.population === expected.population) {
+          continue;
+        }
       }
       
       // Get modifiable tile for this position
@@ -2268,12 +2547,14 @@ export function simulateTick(state: GameState): GameState {
 
       // Progress construction for non-zoned buildings (service buildings, parks, etc.)
       // Zoned buildings handle construction in evolveBuilding
-      if (tile.zone === 'none' &&
+      // L3 每日步进：施工进度只在日切时推进（1 tick = 15 分钟，不能每 tick 推进）
+      if (isDayTick &&
+          tile.zone === 'none' &&
           tile.building.constructionProgress !== undefined &&
           tile.building.constructionProgress < 100 &&
           !NO_CONSTRUCTION_TYPES.includes(tile.building.type)) {
-        const isUtilityBuilding = tile.building.type === 'power_plant' || tile.building.type === 'water_tower';
-        const canConstruct = isUtilityBuilding || (tile.building.powered && tile.building.watered);
+        const isSelfConstructingUtility = SELF_CONSTRUCTING_UTILITY_TYPES.has(tile.building.type);
+        const canConstruct = isSelfConstructingUtility || (tile.building.powered && tile.building.watered);
         
         if (canConstruct) {
           const constructionSpeed = getConstructionSpeed(tile.building.type);
@@ -2291,66 +2572,59 @@ export function simulateTick(state: GameState): GameState {
         }
       }
 
-      // Check for road access and grow buildings in zones
-      if (tile.zone !== 'none' && tile.building.type === 'grass') {
-        const roadAccess = hasRoadAccess(newGrid, x, y, size);
-        const hasPower = newPowered;
-        const hasWater = newWatered;
-
-        // Get zone demand to factor into spawn probability
-        const zoneDemandForSpawn = state.stats.demand ? (
-          tile.zone === 'residential' ? state.stats.demand.residential :
-          tile.zone === 'commercial' ? state.stats.demand.commercial :
-          tile.zone === 'industrial' ? state.stats.demand.industrial : 0
-        ) : 0;
-        
-        // Spawn probability scales with demand:
-        // - At demand >= 50: 5% base chance (normal)
-        // - At demand 0: 2.5% chance (reduced)
-        // - At demand <= -30: 0% chance (no new buildings when oversupplied)
-        // This creates natural market response to taxation and supply/demand
-        const baseSpawnChance = 0.05;
-        const demandFactor = Math.max(0, Math.min(1, (zoneDemandForSpawn + 30) / 80));
-        const spawnChance = baseSpawnChance * demandFactor;
-
-        // Starter buildings (house_small, shop_small, farms) can spawn without power/water
-        const buildingList = tile.zone === 'residential' ? RESIDENTIAL_BUILDINGS :
-          tile.zone === 'commercial' ? COMMERCIAL_BUILDINGS : INDUSTRIAL_BUILDINGS;
-        const candidate = buildingList[0];
-        const wouldBeStarter = isStarterBuilding(x, y, candidate);
-        const hasUtilities = hasPower && hasWater;
-        
-        if (roadAccess && (hasUtilities || wouldBeStarter) && Math.random() < spawnChance) {
-          const candidateSize = getBuildingSize(candidate);
-          if (canSpawnMultiTileBuilding(newGrid, x, y, candidateSize.width, candidateSize.height, tile.zone, size)) {
-            // Pre-clone all rows that will be modified by the building footprint
-            for (let dy = 0; dy < candidateSize.height && y + dy < size; dy++) {
-              if (!modifiedRows.has(y + dy)) {
-                newGrid[y + dy] = state.grid[y + dy].map(t => ({ ...t, building: { ...t.building } }));
-                modifiedRows.add(y + dy);
-              }
-            }
-            applyBuildingFootprint(newGrid, x, y, candidate, tile.zone, 1, services);
-          }
-        }
-      } else if (tile.zone !== 'none' && tile.building.type !== 'grass') {
-        // Evolve existing building - this may modify multiple tiles for multi-tile buildings
-        // The evolveBuilding function handles its own row modifications internally
+      // 新开发由 L3 开发申请队列（§3.4）驱动，旧的 5% 随机生长骰子已移除。
+      // 既有分区建筑仍在每日步进中按需求/地价/服务演化（升级/废弃）。
+      if (isDayTick && tile.zone !== 'none' && tile.building.type !== 'grass') {
         newGrid[y][x].building = evolveBuilding(newGrid, x, y, services, state.stats.demand);
       }
 
-      // Update pollution from buildings
-      const buildingStats = BUILDING_STATS[tile.building.type];
-      tile.pollution = Math.max(0, tile.pollution * 0.95 + (buildingStats?.pollution || 0));
+      // Non-zoned (directly placed) buildings provide jobs and residents once completed
+      if (tile.zone === 'none' && !isDecorBuildingType(tile.building.type)) {
+        if (isBuildingOperational(tile.building)) {
+          const workforce = computeNonZonedWorkforce(
+            tile.building.type,
+            tile.building.level,
+            tile.building.powered,
+            tile.building.watered
+          );
+          tile.building.jobs = workforce.jobs;
+          tile.building.population = workforce.population;
+        } else if (tile.building.jobs !== 0 || tile.building.population !== 0) {
+          tile.building.jobs = 0;
+          tile.building.population = 0;
+        }
+      }
 
-      // Fire simulation
-      if (state.disastersEnabled && tile.building.onFire) {
-        const fireCoverage = services.fire[y][x];
-        const fightingChance = fireCoverage / 300;
-        
+      // Update pollution from buildings（L3 每日排放一次）
+      if (isDayTick) {
+        const buildingStats = BUILDING_STATS[tile.building.type];
+        tile.pollution = Math.max(0, tile.pollution * 0.95 + (buildingStats?.pollution || 0));
+      }
+
+      // Fire simulation（事件按日结算；响应概率由沿路 ETA / η / 水源决定，§3.3）
+      if (isDayTick && state.disastersEnabled && tile.building.onFire) {
+        let fightingChance: number;
+        let responseMin = 0;
+        if (realismConfig.features.services) {
+          const resp = computeFireExtinguishChance(
+            state.serviceNodes ?? [],
+            { x, y, watered: tile.building.watered },
+            realismConfig
+          );
+          fightingChance = resp.chance;
+          responseMin = resp.responseMin;
+        } else {
+          fightingChance = services.fire[y][x] / 300;
+        }
+
         if (Math.random() < fightingChance) {
           tile.building.onFire = false;
           tile.building.fireProgress = 0;
+          if (realismConfig.features.services && Number.isFinite(responseMin) && responseMin > 0) {
+            monthResponseMinutes += responseMin;
+            monthResponseCount += 1;
+            fireResponsesThisTick += 1;
+          }
         } else {
           tile.building.fireProgress += 2/3; // Reduced from 1 to make fires last ~50% longer
           if (tile.building.fireProgress >= 100) {
@@ -2362,7 +2636,7 @@ export function simulateTick(state: GameState): GameState {
 
       // Fire spread to adjacent buildings
       // Check if any neighboring tile is on fire and spread with a chance reduced by fire coverage
-      if (state.disastersEnabled && !tile.building.onFire &&
+      if (isDayTick && state.disastersEnabled && !tile.building.onFire &&
           tile.building.type !== 'grass' && tile.building.type !== 'water' &&
           !isRoadType(tile.building.type) && tile.building.type !== 'tree' &&
           tile.building.type !== 'empty' && tile.building.type !== 'bridge' &&
@@ -2397,21 +2671,25 @@ export function simulateTick(state: GameState): GameState {
         }
       }
 
-      // Random fire start
-      if (state.disastersEnabled && !tile.building.onFire && 
-          tile.building.type !== 'grass' && tile.building.type !== 'water' && 
+      // Random fire start（每日一次判定）
+      if (isDayTick && state.disastersEnabled && !tile.building.onFire &&
+          tile.building.type !== 'grass' && tile.building.type !== 'water' &&
           !isRoadType(tile.building.type) && tile.building.type !== 'tree' &&
           tile.building.type !== 'empty' &&
           Math.random() < 0.00003) {
         tile.building.onFire = true;
         tile.building.fireProgress = 0;
+        monthIncidents += 1;
       }
     }
   }
 
-  // Green amenities clean up nearby pollution after all buildings have updated.
+  // ===== L3 每日环境/地价基础更新（旧逐日逻辑；每小时风场平流在 L2 处理） =====
+  if (isDayTick) {
+  // Green amenities and municipal sanitation facilities clean up nearby pollution.
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
+      if (!isBuildingOperational(newGrid[y][x].building)) continue;
       const buildingType = newGrid[y][x].building.type;
       const cleanupProfile = getPollutionCleanupProfile(buildingType);
       if (!cleanupProfile) continue;
@@ -2442,6 +2720,110 @@ export function simulateTick(state: GameState): GameState {
           const targetTile = getModifiableTile(targetX, targetY);
           targetTile.pollution = Math.max(0, targetTile.pollution - cleanupAmount);
         }
+      }
+    }
+  }
+
+  // Civic & utility land value auras (parks / clean tech raise land value, power plants depress it)
+  const totalCells = size * size;
+  if (pollutionDiffusionScratch.length < totalCells) {
+    pollutionDiffusionScratch = new Float64Array(totalCells);
+  }
+  if (landValueAuraScratch.length < totalCells) {
+    landValueAuraScratch = new Float64Array(totalCells);
+  }
+  landValueAuraScratch.fill(0, 0, totalCells);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const building = newGrid[y][x].building;
+      if (!isBuildingOperational(building)) continue;
+      const aura = LAND_VALUE_AURA[building.type];
+      if (!aura) continue;
+
+      const footprint = getBuildingSize(building.type);
+      const maxFootX = x + footprint.width - 1;
+      const maxFootY = y + footprint.height - 1;
+      const minX = Math.max(0, x - aura.radius);
+      const maxX = Math.min(size - 1, maxFootX + aura.radius);
+      const minY = Math.max(0, y - aura.radius);
+      const maxY = Math.min(size - 1, maxFootY + aura.radius);
+      const radiusSq = aura.radius * aura.radius;
+
+      for (let ty = minY; ty <= maxY; ty++) {
+        for (let tx = minX; tx <= maxX; tx++) {
+          const dx = tx < x ? x - tx : tx > maxFootX ? tx - maxFootX : 0;
+          const dy = ty < y ? y - ty : ty > maxFootY ? ty - maxFootY : 0;
+          if (dx * dx + dy * dy > radiusSq) continue;
+          landValueAuraScratch[ty * size + tx] += aura.bonus;
+        }
+      }
+    }
+  }
+
+  // Mass-conserving pollution diffusion (4% shared with each non-water orthogonal neighbor).
+  // This turns isolated factory point-sources into real plumes that sanitation facilities can clean.
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      if (newGrid[y][x].building.type === 'water') {
+        pollutionDiffusionScratch[idx] = 0;
+        continue;
+      }
+
+      const selfP = newGrid[y][x].pollution;
+      let neighborSum = 0;
+      let validNeighbors = 0;
+
+      if (x > 0 && newGrid[y][x - 1].building.type !== 'water') {
+        neighborSum += newGrid[y][x - 1].pollution;
+        validNeighbors++;
+      }
+      if (x < size - 1 && newGrid[y][x + 1].building.type !== 'water') {
+        neighborSum += newGrid[y][x + 1].pollution;
+        validNeighbors++;
+      }
+      if (y > 0 && newGrid[y - 1][x].building.type !== 'water') {
+        neighborSum += newGrid[y - 1][x].pollution;
+        validNeighbors++;
+      }
+      if (y < size - 1 && newGrid[y + 1][x].building.type !== 'water') {
+        neighborSum += newGrid[y + 1][x].pollution;
+        validNeighbors++;
+      }
+
+      pollutionDiffusionScratch[idx] = selfP * (1 - 0.04 * validNeighbors) + neighborSum * 0.04;
+    }
+  }
+
+  // Apply diffused pollution and gradually adjust land value toward environmental conditions
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      const currentTile = newGrid[y][x];
+
+      if (currentTile.building.type === 'water') {
+        if (currentTile.pollution > 0) {
+          getModifiableTile(x, y).pollution = 0;
+        }
+        continue;
+      }
+
+      const nextPollution = pollutionDiffusionScratch[idx];
+      const serviceAvg = (
+        services.police[y][x] + services.fire[y][x] +
+        services.health[y][x] + services.education[y][x]
+      ) * 0.25;
+      const auraBonus = Math.max(-18, Math.min(22, landValueAuraScratch[idx]));
+      const targetLandValue = Math.max(10, Math.min(90,
+        50 - Math.min(32, nextPollution * 1.1) + serviceAvg * 0.1 + auraBonus
+      ));
+      const nextLandValue = Math.round(currentTile.landValue + (targetLandValue - currentTile.landValue) * 0.08);
+
+      if (Math.abs(currentTile.pollution - nextPollution) > 0.05 || nextLandValue !== currentTile.landValue) {
+        const mutableTile = getModifiableTile(x, y);
+        mutableTile.pollution = Math.max(0, nextPollution);
+        mutableTile.landValue = nextLandValue;
       }
     }
   }
@@ -2490,6 +2872,8 @@ export function simulateTick(state: GameState): GameState {
     }
   }
 
+  } // end isDayTick (legacy daily environment / land value diffusion)
+
   // Update budget costs
   const newBudget = updateBudgetCosts(newGrid, state.budget);
 
@@ -2497,7 +2881,10 @@ export function simulateTick(state: GameState): GameState {
   // This creates a lagging effect so tax changes don't immediately impact demand
   // Rate of change: 3% of difference per tick, so large changes take ~50-80 ticks (~2-3 game days)
   const taxRateDiff = state.taxRate - state.effectiveTaxRate;
-  const newEffectiveTaxRate = state.effectiveTaxRate + taxRateDiff * 0.03;
+  // 1 tick = 15 分钟：税率滞后按日收敛，避免 96 倍速下的瞬变
+  const newEffectiveTaxRate = isDayTick
+    ? state.effectiveTaxRate + taxRateDiff * 0.1
+    : state.effectiveTaxRate;
 
   // Calculate stats (using lagged effectiveTaxRate for demand calculations)
   const newStats = calculateStats(newGrid, size, newBudget, state.taxRate, newEffectiveTaxRate, services);
@@ -2514,54 +2901,241 @@ export function simulateTick(state: GameState): GameState {
     newStats.demand.industrial = prevDemand.industrial + (newStats.demand.industrial - prevDemand.industrial) * smoothingFactor;
   }
 
-  // Update money on month change
-  let newYear = state.year;
-  let newMonth = state.month;
-  let newDay = state.day;
-  let newTick = state.tick + 1;
-  
-  // Calculate visual hour for day/night cycle (much slower than game time)
-  // One full day/night cycle = 15 game days (450 ticks)
-  // This makes the cycle atmospheric rather than jarring
-  const totalTicks = ((state.year - START_YEAR) * 12 * 30 * 30) + ((state.month - 1) * 30 * 30) + ((state.day - 1) * 30) + newTick;
-  const cycleLength = 450; // ticks per visual day (15 game days)
-  const newHour = Math.floor((totalTicks % cycleLength) / cycleLength * 24);
+  // ============================================================
+  // 写实化分层调度（ISOCITY_REALISM_PLAN.md §1.2 / §1.3）
+  // ============================================================
 
-  if (newTick >= 30) {
-    newTick = 0;
-    newDay++;
-    // Weekly income/expense (deposit every 7 days at 1/4 monthly rate)
-    // Only deposit when day changes to a multiple of 7
-    if (newDay % 7 === 0) {
-      // 无限金币模式下 receiveMoney 不改变余额
-      newStats.money = receiveMoney(newStats.money, Math.floor((newStats.income - newStats.expenses) / 4));
+  // ---------- L1 交通（每 tick）：推进旧 trip → 到达 → 生成新 trip → 新 flow/speed ----------
+  const trafficResult = runTrafficLayer(state, newGrid, clock, realismConfig);
+  const newRoadStates = realismConfig.features.traffic ? trafficResult.roadStates : {};
+  const newTrips = realismConfig.features.traffic ? trafficResult.trips : [];
+  telemetry.trip_generated += trafficResult.generatedGroups;
+  telemetry.congestion_overflow += trafficResult.overflowCount;
+  telemetry.incident_response_time += fireResponsesThisTick;
+
+  // 交通层关闭时清理旧的拥堵着色
+  if (!realismConfig.features.traffic) {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const tile = newGrid[y]?.[x];
+        if (tile && tile.traffic !== 0 && (isCarRoadType(tile.building.type) || tile.building.type === 'bridge')) {
+          getModifiableTile(x, y).traffic = 0;
+        }
+      }
     }
   }
 
-  if (newDay > 30) {
-    newDay = 1;
-    newMonth++;
+  // 把拥堵比写回道路地块（供图层与检查器读取）
+  for (const key of Object.keys(newRoadStates)) {
+    const comma = key.indexOf(',');
+    const rx = parseInt(key.slice(0, comma), 10);
+    const ry = parseInt(key.slice(comma + 1), 10);
+    if (!(rx >= 0 && rx < size && ry >= 0 && ry < size)) continue;
+    const st = newRoadStates[key];
+    const tile = getModifiableTile(rx, ry);
+    tile.traffic = st.capacity > 0 ? Math.min(2, st.flow / st.capacity) : 0;
   }
 
-  if (newMonth > 12) {
-    newMonth = 1;
-    newYear++;
+  // ---------- L2 环境与设施（每 4 tick = 1 小时） ----------
+  let newServiceNodes = Array.isArray(state.serviceNodes) ? state.serviceNodes : [];
+  if (clock.tick % 4 === 0) {
+    if (realismConfig.features.services) {
+      newServiceNodes = computeServiceNodes(newGrid, size, newRoadStates, clock, realismConfig);
+      rebuildServiceCoverage(services, newServiceNodes, size, realismConfig);
+      for (const node of newServiceNodes) {
+        if ((node.eta ?? 1) < 0.999) telemetry.service_overload += 1;
+      }
+    } else {
+      newServiceNodes = [];
+    }
+
+    if (realismConfig.features.environment) {
+      const env = runEnvironmentLayer(newGrid, size, newRoadStates, clock, realismConfig);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const flat = y * size + x;
+          const baseTile = newGrid[y][x];
+          if (!baseTile || baseTile.building.type === 'water') continue;
+          const nextNoise = Math.max(0, Math.min(100, Math.round(env.noise[flat])));
+          const delta = env.pollutionDelta[flat];
+          const curNoise = baseTile.sim?.noise ?? -1;
+          const nextPollution = Math.max(0, Math.min(100, baseTile.pollution + delta));
+          if (nextNoise === curNoise && Math.abs(delta) < 0.01) continue;
+          const tile = getModifiableTile(x, y);
+          tile.pollution = nextPollution;
+          const prevSim = tile.sim;
+          tile.sim = {
+            accessibility: prevSim?.accessibility ?? 0,
+            landValue: tile.landValue,
+            noise: nextNoise,
+            pollution: nextPollution,
+            developScore: prevSim?.developScore ?? 0,
+          };
+        }
+      }
+    }
   }
+
+  // 聚合指标
+  const metrics = {
+    ...prevMetrics,
+    peakCongestion: Math.round(trafficResult.peakCongestion * 1000) / 1000,
+    powerRatio: Math.round(utilityResult.powerRatio * 1000) / 1000,
+    waterRatio: Math.round(utilityResult.waterRatio * 1000) / 1000,
+    lastTripCount: newTrips.length,
+    avgCommuteMin:
+      trafficResult.avgArrivedCommuteMin !== null
+        ? Math.round((prevMetrics.avgCommuteMin * 0.8 + trafficResult.avgArrivedCommuteMin * 0.2) * 10) / 10
+        : prevMetrics.avgCommuteMin,
+    monthIncidents,
+    monthResponseMinutes,
+    monthResponseCount,
+  };
+
+  // ---------- L3 土地与经济（每日） ----------
+  let newDevQueue: DevApplication[] = Array.isArray(state.devQueue) ? state.devQueue : [];
+  let newSatisfaction = Array.isArray(state.satisfaction) ? state.satisfaction : [];
+  let newYearbook: YearbookEntry[] = Array.isArray(state.yearbook) ? state.yearbook : [];
+  let spatialHappiness: number | null = null;
+
+  if (isDayTick) {
+    const urban = computeUrbanLayer(state, newGrid, size, services, newRoadStates, realismConfig);
+
+    let accSum = 0;
+    let accCount = 0;
+    let noiseSum = 0;
+    let noiseCount = 0;
+
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const flat = y * size + x;
+        const baseTile = newGrid[y][x];
+        if (!baseTile || baseTile.building.type === 'water') continue;
+        const tile = getModifiableTile(x, y);
+        const nextLand = Math.max(
+          realismConfig.landValueMin,
+          Math.min(realismConfig.landValueMax, Math.round(urban.landValues[flat]))
+        );
+        tile.landValue = nextLand;
+        const prevSim = tile.sim;
+        tile.sim = {
+          accessibility: Math.round(urban.accessibilities[flat]),
+          landValue: nextLand,
+          noise: prevSim?.noise ?? 0,
+          pollution: tile.pollution,
+          developScore: Math.round(urban.developScores[flat]),
+        };
+        if (tile.building.type !== 'water') {
+          accSum += urban.accessibilities[flat];
+          accCount++;
+          noiseSum += prevSim?.noise ?? 0;
+          noiseCount++;
+        }
+      }
+    }
+    metrics.avgAccessibility = accCount > 0 ? Math.round((accSum / accCount) * 10) / 10 : 0;
+    metrics.avgNoise = noiseCount > 0 ? Math.round((noiseSum / noiseCount) * 10) / 10 : 0;
+
+    // 开发申请队列（§3.4）：按 S_i 排序、每日批准上限 K_day
+    if (realismConfig.features.development) {
+      newDevQueue = processDevelopmentQueue(
+        newGrid,
+        size,
+        services,
+        urban.developScores,
+        clock,
+        realismConfig,
+        telemetry
+      );
+    } else {
+      newDevQueue = [];
+    }
+
+    // 空间化满意度（§3.5）
+    if (realismConfig.features.satisfaction) {
+      const sat = computeSatisfaction(newGrid, size, services, newServiceNodes, metrics, realismConfig);
+      newSatisfaction = sat.list;
+      if (sat.totalPopulation > 0) {
+        spatialHappiness = sat.citySatisfaction;
+      }
+      telemetry.satisfaction_snapshot += 1;
+    } else {
+      newSatisfaction = [];
+    }
+
+    // 周结入账（保留旧语义；无限金币下余额不变）
+    if (newDay % 7 === 0) {
+      newStats.money = receiveMoney(newStats.money, Math.floor((newStats.income - newStats.expenses) / 4));
+    }
+
+    if (metrics.lastMonthPopulation === 0) {
+      metrics.lastMonthPopulation = newStats.population;
+    }
+
+    // 月度年鉴（L4：每月首日）
+    if (newDay === 1) {
+      let polSum = 0;
+      let polCount = 0;
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const tile = newGrid[y][x];
+          if (!tile || tile.building.type === 'water') continue;
+          polSum += tile.pollution;
+          polCount++;
+        }
+      }
+      const meanPollution = polCount > 0 ? polSum / polCount : 0;
+      const airQuality = Math.max(0, Math.min(100, Math.round(100 - meanPollution * 1.8)));
+      const prevMonth = newMonth === 1 ? 12 : newMonth - 1;
+      const prevYear = newMonth === 1 ? newYear - 1 : newYear;
+      const popNow = newStats.population;
+      const lastPop = metrics.lastMonthPopulation;
+      const delta = popNow - lastPop;
+      const entry: YearbookEntry = {
+        year: prevYear,
+        month: prevMonth,
+        avgCommuteMin: metrics.avgCommuteMin,
+        airQuality,
+        incidents: metrics.monthIncidents,
+        avgResponseMin:
+          metrics.monthResponseCount > 0
+            ? Math.round((metrics.monthResponseMinutes / metrics.monthResponseCount) * 10) / 10
+            : 0,
+        inMigration: Math.max(0, delta),
+        outMigration: Math.max(0, -delta),
+        population: popNow,
+        peakCongestion: metrics.peakCongestion,
+        satisfaction: spatialHappiness !== null ? Math.round(spatialHappiness) : Math.round(newStats.happiness),
+        powerRatio: metrics.powerRatio,
+        waterRatio: metrics.waterRatio,
+      };
+      newYearbook = [...newYearbook, entry];
+      while (newYearbook.length > 120) newYearbook.shift();
+      metrics.lastMonthPopulation = popNow;
+      metrics.monthIncidents = 0;
+      metrics.monthResponseMinutes = 0;
+      metrics.monthResponseCount = 0;
+    }
+  }
+
+  // 满意度覆盖城市幸福度（空间化、按人口加权）
+  if (spatialHappiness !== null) {
+    newStats.happiness = Math.max(0, Math.min(100, Math.round(spatialHappiness)));
+  }
+  newStats.money = INFINITE_MONEY;
 
   // Generate advisor messages
   const advisorMessages = generateAdvisorMessages(newStats, services, newGrid);
 
   // Keep existing notifications
   const newNotifications = [...state.notifications];
-
-  // Keep only recent notifications
   while (newNotifications.length > 10) {
     newNotifications.pop();
   }
 
-  // Update history quarterly
+  // Update history quarterly（季度采样：每季首日）
   const history = [...state.history];
-  if (newMonth % 3 === 0 && newDay === 1 && newTick === 0) {
+  if (isDayTick && newDay === 1 && newMonth % 3 === 0) {
     history.push({
       year: newYear,
       month: newMonth,
@@ -2569,7 +3143,6 @@ export function simulateTick(state: GameState): GameState {
       money: newStats.money,
       happiness: newStats.happiness,
     });
-    // Keep last 100 entries
     while (history.length > 100) {
       history.shift();
     }
@@ -2581,8 +3154,8 @@ export function simulateTick(state: GameState): GameState {
     year: newYear,
     month: newMonth,
     day: newDay,
-    hour: newHour,
-    tick: newTick,
+    hour: clock.hour,
+    tick: nextTick,
     effectiveTaxRate: newEffectiveTaxRate,
     stats: newStats,
     budget: newBudget,
@@ -2590,7 +3163,143 @@ export function simulateTick(state: GameState): GameState {
     advisorMessages,
     notifications: newNotifications,
     history,
+    // 写实层
+    clock,
+    roadStates: newRoadStates,
+    serviceNodes: newServiceNodes,
+    trips: newTrips,
+    devQueue: newDevQueue,
+    satisfaction: newSatisfaction,
+    yearbook: newYearbook,
+    realismMetrics: metrics,
+    telemetry,
   };
+}
+
+/**
+ * L3 开发申请队列（§3.4）
+ * 每天按 S_i 降序为分区空地生成申请，检查路网/水电/占地准入条件，
+ * 前 K_day 个可行的申请落地建造；其余保留排队或标记拒绝原因（供地块检查器展示）。
+ * 队列上限 devQueueLimit，按评分淘汰末位。
+ */
+function processDevelopmentQueue(
+  grid: Tile[][],
+  size: number,
+  services: ServiceCoverage,
+  developScores: Float32Array,
+  clock: GameState['clock'],
+  config: RealismConfig,
+  telemetry: GameState['telemetry']
+): DevApplication[] {
+  void clock;
+  interface Candidate {
+    x: number;
+    y: number;
+    zone: ZoneType;
+    building: BuildingType;
+    score: number;
+  }
+  const candidates: Candidate[] = [];
+  for (let y = 0; y < size; y++) {
+    const row = grid[y];
+    if (!row) continue;
+    for (let x = 0; x < size; x++) {
+      const tile = row[x];
+      if (!tile || tile.zone === 'none') continue;
+      const type = tile.building.type;
+      if (type !== 'grass' && type !== 'tree') continue;
+      const zone = tile.zone;
+      const list = zone === 'residential' ? RESIDENTIAL_BUILDINGS :
+        zone === 'commercial' ? COMMERCIAL_BUILDINGS : INDUSTRIAL_BUILDINGS;
+      const building = list[0];
+      if (!building) continue;
+      candidates.push({
+        x,
+        y,
+        zone,
+        building,
+        score: developScores[y * size + x] ?? 0,
+      });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const limit = Math.max(0, Math.min(config.devQueueLimit, candidates.length));
+  const apps: DevApplication[] = [];
+  let approved = 0;
+  const approvalsPerDay = Math.max(0, config.devApprovalsPerDay);
+
+  for (let i = 0; i < limit; i++) {
+    const c = candidates[i];
+    const blockers: string[] = [];
+
+    if (!hasRoadAccess(grid, c.x, c.y, size, 8, c.zone !== 'industrial')) {
+      blockers.push('没有道路连接');
+    } else {
+      const starter = isStarterBuilding(c.x, c.y, c.building);
+      if (!starter && !services.power[c.y][c.x]) blockers.push('没有电力');
+      if (!starter && !services.water[c.y][c.x]) blockers.push('没有供水');
+      const sz = getBuildingSize(c.building);
+      if (!canSpawnMultiTileBuilding(grid, c.x, c.y, sz.width, sz.height, c.zone, size)) {
+        blockers.push('占地被阻挡');
+      }
+    }
+
+    if (blockers.length > 0) {
+      apps.push({
+        tileX: c.x,
+        tileY: c.y,
+        zone: c.zone,
+        building: c.building,
+        score: Math.round(c.score),
+        status: 'rejected',
+        rejectReason: blockers.join('；'),
+      });
+      telemetry.dev_rejected += 1;
+      continue;
+    }
+
+    if (c.score <= config.devMinScore) {
+      apps.push({
+        tileX: c.x,
+        tileY: c.y,
+        zone: c.zone,
+        building: c.building,
+        score: Math.round(c.score),
+        status: 'rejected',
+        rejectReason: '预期收益不足',
+      });
+      telemetry.dev_rejected += 1;
+      continue;
+    }
+
+    if (approved >= approvalsPerDay) {
+      apps.push({
+        tileX: c.x,
+        tileY: c.y,
+        zone: c.zone,
+        building: c.building,
+        score: Math.round(c.score),
+        status: 'queued',
+      });
+      continue;
+    }
+
+    // 落地建造（新建筑从施工进度 0 开始，由每日步进推进）
+    applyBuildingFootprint(grid, c.x, c.y, c.building, c.zone, 1, services);
+    apps.push({
+      tileX: c.x,
+      tileY: c.y,
+      zone: c.zone,
+      building: c.building,
+      score: Math.round(c.score),
+      status: 'built',
+    });
+    approved += 1;
+    telemetry.dev_approved += 1;
+    // 新地块覆盖范围内可能包含队列后面的申请点；后续循环会通过 canSpawn 检测并拒绝
+  }
+
+  return apps;
 }
 
 // Building sizes for multi-tile buildings (width x height)
@@ -2842,7 +3551,8 @@ function applyBuildingFootprint(
   buildingType: BuildingType,
   zone: ZoneType,
   level: number,
-  services?: ServiceCoverage
+  services?: ServiceCoverage,
+  style?: string
 ): Building {
   const size = getBuildingSize(buildingType);
   const stats = BUILDING_STATS[buildingType] || { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 0 };
@@ -2852,6 +3562,9 @@ function applyBuildingFootprint(
       const cell = grid[originY + dy][originX + dx];
       if (dx === 0 && dy === 0) {
         cell.building = createBuilding(buildingType);
+        if (style) {
+          cell.building.style = style;
+        }
         cell.building.level = level;
         cell.building.age = 0;
         if (services) {
@@ -2876,7 +3589,8 @@ export function placeBuilding(
   x: number,
   y: number,
   buildingType: BuildingType | null,
-  zone: ZoneType | null
+  zone: ZoneType | null,
+  styleId?: string
 ): GameState {
   const tile = state.grid[y]?.[x];
   if (!tile) return state;
@@ -2987,7 +3701,7 @@ export function placeBuilding(
       if (!canPlaceMultiTileBuilding(newGrid, x, y, size.width, size.height, state.gridSize)) {
         return state; // Can't place here
       }
-      applyBuildingFootprint(newGrid, x, y, buildingType, 'none', 1);
+      applyBuildingFootprint(newGrid, x, y, buildingType, 'none', 1, undefined, styleId);
       // Set flip for waterfront buildings to face the water
       if (shouldFlip) {
         newGrid[y][x].building.flipped = true;
@@ -3034,6 +3748,11 @@ export function placeBuilding(
       }
     }
     
+    // 新建筑套用当前画笔风格（仅当落位后该格确实变成了目标建筑）
+    if (styleId && newGrid[y][x].building.type === buildingType) {
+      newGrid[y][x].building.style = styleId;
+    }
+
     // 装饰摊位提供少量就业岗位（非分区建筑不会走 evolveBuilding 的岗位计算）
     if (isDecorBuildingType(buildingType) && DECOR_JOB_TYPES.has(buildingType)) {
       const decorJobs = BUILDING_STATS[buildingType]?.maxJobs ?? 0;
@@ -3669,15 +4388,27 @@ export function generateRandomAdvancedCity(size: number = DEFAULT_GRID_SIZE, cit
   }
   
   // Create the final state
+  const randomYear = START_YEAR + Math.floor(Math.random() * 50);
+  const randomMonth = Math.floor(Math.random() * 12) + 1;
+  const randomDay = Math.floor(Math.random() * 28) + 1;
+  const randomClock = computeClock(randomYear, randomMonth, randomDay, 48);
+
   return {
     ...baseState,
     grid,
     cityName,
-    year: START_YEAR + Math.floor(Math.random() * 50), // Random year in future
-    month: Math.floor(Math.random() * 12) + 1,
-    day: Math.floor(Math.random() * 28) + 1,
+    year: randomYear,
+    month: randomMonth,
+    day: randomDay,
     hour: 12,
-    tick: 0,
+    tick: 48,
+    clock: randomClock,
+    roadStates: {},
+    serviceNodes: [],
+    trips: [],
+    devQueue: [],
+    satisfaction: [],
+    yearbook: [],
     speed: 1,
     selectedTool: 'select',
     taxRate: 7 + Math.floor(Math.random() * 4), // 7-10%
@@ -3740,11 +4471,13 @@ export function getDevelopmentBlockers(
   }
   
   // Check road access
-  const roadAccess = hasRoadAccess(state.grid, x, y, state.gridSize);
+  const roadAccess = hasRoadAccess(state.grid, x, y, state.gridSize, 8, tile.zone !== 'industrial');
   if (!roadAccess) {
     blockers.push({
       reason: '没有道路连接',
-      details: '地块必须在道路 8 格范围内（且沿同分区地块连通）'
+      details: tile.zone === 'industrial'
+        ? '工业地块必须在机动车道 8 格范围内（且沿同分区地块连通）'
+        : '地块必须在道路或慢行道 8 格范围内（且沿同分区地块连通）'
     });
   }
   
@@ -3762,16 +4495,16 @@ export function getDevelopmentBlockers(
   if (!hasPower && !wouldBeStarter) {
     blockers.push({
       reason: '没有电力',
-      details: '在附近建一座发电厂提供电力'
+      details: '在附近建发电厂、核电站或清洁能源厂提供电力'
     });
   }
-  
+
   // Check water (not required for starter buildings)
   const hasWater = state.services.water[y][x];
   if (!hasWater && !wouldBeStarter) {
     blockers.push({
       reason: '没有供水',
-      details: '在附近建一座水塔提供自来水'
+      details: '在附近建水塔、净水厂、中水厂，或临水建海水淡化厂提供自来水'
     });
   }
   const candidateSize = getBuildingSize(candidate);

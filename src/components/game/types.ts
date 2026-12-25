@@ -527,7 +527,10 @@ export type WorldRenderState = {
 };
 
 // Overlay modes for visualization
-export type OverlayMode = 'none' | 'power' | 'water' | 'fire' | 'police' | 'health' | 'education' | 'subway';
+export type OverlayMode =
+  | 'none' | 'power' | 'water' | 'fire' | 'police' | 'health' | 'education' | 'subway'
+  // 写实图层（ISOCITY_REALISM_PLAN.md §6）
+  | 'traffic' | 'landValue' | 'noise' | 'accessibility';
 
 // ============================================================================
 // Train Types

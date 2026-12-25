@@ -1,7 +1,7 @@
 // Consolidated GameContext for the SimCity-like game
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, useRef } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react';
 import { compressToUTF16, decompressFromUTF16 } from 'lz-string';
 import { serializeAndCompressAsync } from '@/lib/saveWorkerManager';
 import { simulateTick, START_YEAR } from '@/lib/simulation';
@@ -33,18 +33,29 @@ import {
 } from '@/lib/simulation';
 import {
   SPRITE_PACKS,
-  DEFAULT_SPRITE_PACK_ID,
-  getSpritePack,
-  setActiveSpritePack,
+  DEFAULT_BUILDING_STYLE_ID,
+  getBuildingStylePack,
+  normalizeBuildingStyleId,
+  supportsBuildingStyle,
   SpritePack,
 } from '@/lib/renderConfig';
 import { RoadMaterial, setActiveRoadMaterial } from '@/lib/roadTheme';
+import { migrateGameState } from '@/games/isocity/realism/state';
+import { advanceCalendarByTicks, computeClock } from '@/games/isocity/realism/clock';
+import { TICKS_PER_DAY } from '@/games/isocity/config/realism';
+import type {
+  RealismFeatureSwitches,
+  RealismIntensity,
+} from '@/games/isocity/types/realism';
+import { applyBlueprintToState, type BlueprintSlot } from '@/games/isocity/blueprints';
+import { addRecentTool } from '@/lib/recentTools';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITY_STORAGE_KEY = 'isocity-saved-city'; // For restoring after viewing shared city
 const SAVED_CITIES_INDEX_KEY = 'isocity-saved-cities-index'; // Index of all saved cities
 const SAVED_CITY_PREFIX = 'isocity-city-'; // Prefix for individual saved city states
-const SPRITE_PACK_STORAGE_KEY = 'isocity-sprite-pack';
+const BUILDING_STYLE_STORAGE_KEY = 'isocity-building-style';
+const LEGACY_SPRITE_PACK_STORAGE_KEY = 'isocity-sprite-pack';
 const DAY_NIGHT_MODE_STORAGE_KEY = 'isocity-day-night-mode';
 const ROAD_MATERIAL_STORAGE_KEY = 'isocity-road-material';
 
@@ -69,8 +80,8 @@ type GameContextValue = {
   setActivePanel: (panel: GameState['activePanel']) => void;
   setBudgetFunding: (key: keyof Budget, funding: number) => void;
   upgradeServiceBuilding: (x: number, y: number) => boolean; // Returns true if upgrade succeeded
-  placeAtTile: (x: number, y: number, isRemote?: boolean) => void;
-  setPlaceCallback: (callback: ((args: { x: number; y: number; tool: Tool }) => void) | null) => void;
+  placeAtTile: (x: number, y: number, isRemote?: boolean, styleOverride?: string) => void;
+  setPlaceCallback: (callback: ((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null) => void;
   finishTrackDrag: (pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail', isRemote?: boolean) => void; // Create bridges after road/rail drag
   setBridgeCallback: (callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' }) => void) | null) => void;
   connectToCity: (cityId: string) => void;
@@ -88,10 +99,11 @@ type GameContextValue = {
   isSaving: boolean;
   addMoney: (amount: number) => void;
   addNotification: (title: string, description: string, icon: string) => void;
-  // Sprite pack management
-  currentSpritePack: SpritePack;
-  availableSpritePacks: SpritePack[];
-  setSpritePack: (packId: string) => void;
+  // 建筑风格（逐栋自由选择，不再全局切换主题）
+  currentStyle: SpritePack;
+  buildingStyles: SpritePack[];
+  setCurrentStyle: (styleId: string) => void;
+  setBuildingStyle: (x: number, y: number, styleId: string) => void;
   // Day/night mode override
   dayNightMode: DayNightMode;
   setDayNightMode: (mode: DayNightMode) => void;
@@ -99,6 +111,27 @@ type GameContextValue = {
   roadMaterial: RoadMaterial;
   setRoadMaterial: (material: RoadMaterial) => void;
   visualHour: number; // The hour to use for rendering (respects day/night mode override)
+  // 写实强度与单项开关
+  setRealismIntensity: (intensity: RealismIntensity) => void;
+  setRealismFeature: (feature: keyof RealismFeatureSwitches, enabled: boolean) => void;
+  // 时间快捷：跳到次日清晨 06:00 / 锁在黄昏 18:00
+  jumpToNextMorning: () => void;
+  duskLock: boolean;
+  toggleDuskLock: () => void;
+  // 撤销栈（Ctrl+Z）：放置/拆除/分区/刷子/升级/蓝图印章
+  undo: () => boolean;
+  canUndo: boolean;
+  undoLabel: string | null;
+  // 重做栈（Ctrl+Shift+Z / Ctrl+Y）
+  redo: () => boolean;
+  canRedo: boolean;
+  redoLabel: string | null;
+  beginUndoTransaction: (label: string) => void;
+  endUndoTransaction: () => void;
+  // 蓝图库印章
+  blueprintStamp: BlueprintSlot | null;
+  setBlueprintStamp: (bp: BlueprintSlot | null) => void;
+  stampBlueprintAt: (bp: BlueprintSlot, x: number, y: number) => { ok: boolean; reason?: string };
   // Save/restore city for shared links
   saveCurrentCityForRestore: () => void;
   restoreSavedCity: () => boolean;
@@ -231,6 +264,29 @@ const toolZoneMap: Partial<Record<Tool, ZoneType>> = {
   zone_dezone: 'none',
 };
 
+/** 撤销栈里展示的动作名称 */
+const TOOL_ACTION_LABEL: Partial<Record<Tool, string>> = {
+  bulldoze: '拆除',
+  road: '铺设道路',
+  road_oneway: '铺设单行道',
+  pedestrian_path: '铺设步行街',
+  bike_lane: '铺设自行车道',
+  highway: '铺设高速公路',
+  avenue: '铺设林荫大道',
+  cobblestone_road: '铺设鹅卵石路',
+  dirt_road: '铺设泥土路',
+  road_ramp: '铺设匝道',
+  rail: '铺设铁路',
+  subway: '铺设地铁',
+  tree: '种植树木',
+  zone_residential: '划定住宅区',
+  zone_commercial: '划定商业区',
+  zone_industrial: '划定工业区',
+  zone_dezone: '取消分区',
+  zone_water: '填海造陆',
+  zone_land: '填湖造地',
+};
+
 // Load game state from localStorage
 // Supports both compressed (lz-string) and uncompressed (legacy) formats
 function loadGameState(): GameState | null {
@@ -353,7 +409,7 @@ function loadGameState(): GameState | null {
         if (typeof parsed.year !== 'number' || parsed.year < START_YEAR) {
           parsed.year = START_YEAR;
         }
-        return parsed as GameState;
+        return migrateGameState(parsed) as GameState;
       } else {
         localStorage.removeItem(STORAGE_KEY);
       }
@@ -473,27 +529,28 @@ function clearGameState(): void {
   }
 }
 
-// Load sprite pack from localStorage
-function loadSpritePackId(): string {
-  if (typeof window === 'undefined') return DEFAULT_SPRITE_PACK_ID;
+// Load current brush style id from localStorage (旧主题偏好迁移为默认画笔风格)
+function loadBuildingStyleId(): string {
+  if (typeof window === 'undefined') return DEFAULT_BUILDING_STYLE_ID;
   try {
-    const saved = localStorage.getItem(SPRITE_PACK_STORAGE_KEY);
+    const saved = localStorage.getItem(BUILDING_STYLE_STORAGE_KEY)
+      ?? localStorage.getItem(LEGACY_SPRITE_PACK_STORAGE_KEY);
     if (saved && SPRITE_PACKS.some(p => p.id === saved)) {
       return saved;
     }
   } catch (e) {
-    console.error('Failed to load sprite pack preference:', e);
+    console.error('Failed to load building style preference:', e);
   }
-  return DEFAULT_SPRITE_PACK_ID;
+  return DEFAULT_BUILDING_STYLE_ID;
 }
 
-// Save sprite pack to localStorage
-function saveSpritePackId(packId: string): void {
+// Save current brush style id to localStorage
+function saveBuildingStyleId(styleId: string): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(SPRITE_PACK_STORAGE_KEY, packId);
+    localStorage.setItem(BUILDING_STYLE_STORAGE_KEY, styleId);
   } catch (e) {
-    console.error('Failed to save sprite pack preference:', e);
+    console.error('Failed to save building style preference:', e);
   }
 }
 
@@ -724,7 +781,7 @@ function loadCityState(cityId: string): GameState | null {
       const parsed = JSON.parse(jsonString);
       if (parsed && parsed.grid && parsed.gridSize && parsed.stats) {
         parsed.stats.money = INFINITE_MONEY; // 无限金币
-        return parsed as GameState;
+        return migrateGameState(parsed) as GameState;
       }
     }
   } catch (e) {
@@ -755,14 +812,18 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const hasLoadedRef = useRef(false);
   
   // Callback for multiplayer action broadcast
-  const placeCallbackRef = useRef<((args: { x: number; y: number; tool: Tool }) => void) | null>(null);
+  const placeCallbackRef = useRef<((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null>(null);
   const bridgeCallbackRef = useRef<((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' }) => void) | null>(null);
   
-  // Sprite pack state
-  const [currentSpritePack, setCurrentSpritePack] = useState<SpritePack>(() => getSpritePack(DEFAULT_SPRITE_PACK_ID));
+  // 当前画笔风格（新放置的建筑用它；每个建筑自身也可单独换风格）
+  const [currentStyleId, setCurrentStyleId] = useState<string>(DEFAULT_BUILDING_STYLE_ID);
+  const currentStyleIdRef = useRef<string>(DEFAULT_BUILDING_STYLE_ID);
+  const currentStyle = useMemo(() => getBuildingStylePack(currentStyleId), [currentStyleId]);
   
   // Day/night mode state
   const [dayNightMode, setDayNightModeState] = useState<DayNightMode>('auto');
+  const [duskLock, setDuskLock] = useState(false);
+  const [blueprintStamp, setBlueprintStamp] = useState<BlueprintSlot | null>(null);
 
   // Road surface material
   const [roadMaterial, setRoadMaterialState] = useState<RoadMaterial>('asphalt');
@@ -770,17 +831,16 @@ export function GameProvider({ children, startFresh = false }: { children: React
   // Saved cities state for multi-city save system
   const [savedCities, setSavedCities] = useState<SavedCityMeta[]>([]);
   
-  // Load game state and sprite pack from localStorage on mount (client-side only)
+  // Load game state and style preference from localStorage on mount (client-side only)
   useEffect(() => {
-    // Load sprite pack preference (module-level cache must be set synchronously)
-    const savedPackId = loadSpritePackId();
-    const pack = getSpritePack(savedPackId);
-    setActiveSpritePack(pack);
-
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      setCurrentSpritePack(pack);
+
+      // 恢复上次使用的画笔风格
+      const savedStyleId = loadBuildingStyleId();
+      currentStyleIdRef.current = savedStyleId;
+      setCurrentStyleId(savedStyleId);
 
       // Load day/night mode preference
       setDayNightModeState(loadDayNightMode());
@@ -825,6 +885,165 @@ export function GameProvider({ children, startFresh = false }: { children: React
   // PERF: Just mark that state has changed - defer expensive deep copy to actual save time
   const stateChangedRef = useRef(false);
   const latestStateRef = useRef(state);
+
+  // ---------- 撤销栈（保留最近 30 步，结构性共享旧 grid 引用，成本仅一个指针） ----------
+  interface UndoEntry {
+    label: string;
+    grid: GameState['grid'];
+    stats?: GameState['stats'];
+    services?: GameState['services'];
+  }
+  interface UndoTransaction {
+    label: string;
+    grid: GameState['grid'];
+    stats: GameState['stats'];
+    services: GameState['services'];
+    dirty: boolean;
+  }
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  const redoStackRef = useRef<UndoEntry[]>([]);
+  const undoTransactionRef = useRef<UndoTransaction | null>(null);
+  const [undoMeta, setUndoMeta] = useState<{
+    canUndo: boolean;
+    label: string | null;
+    canRedo: boolean;
+    redoLabel: string | null;
+  }>({
+    canUndo: false,
+    label: null,
+    canRedo: false,
+    redoLabel: null,
+  });
+  const undoMetaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 撤销栈在 setState updater 内变动，元信息用 setTimeout(0) 延后同步到 React state，
+  // 避免在渲染阶段触发同组件 setState。
+  const scheduleUndoMetaSync = useCallback(() => {
+    if (undoMetaTimerRef.current !== null) return;
+    undoMetaTimerRef.current = setTimeout(() => {
+      undoMetaTimerRef.current = null;
+      const stack = undoStackRef.current;
+      const redoStack = redoStackRef.current;
+      setUndoMeta({
+        canUndo: stack.length > 0,
+        label: stack.length > 0 ? stack[stack.length - 1].label : null,
+        canRedo: redoStack.length > 0,
+        redoLabel: redoStack.length > 0 ? redoStack[redoStack.length - 1].label : null,
+      });
+    }, 0);
+  }, []);
+
+  /** 在状态即将变化前记录撤销快照（可在 setState updater 内调用，带 StrictMode 去重） */
+  const recordUndoSnapshot = useCallback((prev: GameState, label: string) => {
+    const tx = undoTransactionRef.current;
+    if (tx) {
+      if (!tx.dirty) {
+        tx.dirty = true;
+        tx.grid = prev.grid;
+        tx.stats = prev.stats;
+        tx.services = prev.services;
+        if (label) tx.label = label;
+      }
+      return;
+    }
+    const stack = undoStackRef.current;
+    const top = stack[stack.length - 1];
+    // StrictMode 开发模式下 updater 可能被调用两次：同一 prev.grid 不重复入栈
+    if (top && top.grid === prev.grid) return;
+    stack.push({ label, grid: prev.grid, stats: prev.stats, services: prev.services });
+    while (stack.length > 30) stack.shift();
+    // 新操作会切断"重做"分支
+    redoStackRef.current = [];
+    scheduleUndoMetaSync();
+  }, [scheduleUndoMetaSync]);
+
+  const beginUndoTransaction = useCallback((label: string) => {
+    if (undoTransactionRef.current) return;
+    const cur = latestStateRef.current;
+    undoTransactionRef.current = {
+      label,
+      grid: cur.grid,
+      stats: cur.stats,
+      services: cur.services,
+      dirty: false,
+    };
+  }, []);
+
+  const endUndoTransaction = useCallback(() => {
+    const tx = undoTransactionRef.current;
+    if (!tx) return;
+    // 同一事件里排队的 setState updater 会在事件返回后才执行；延后一拍再提交，
+    // 保证本次拖拽/框选的所有 placeAtTile 都已通过 recordUndoSnapshot 标记过 dirty。
+    setTimeout(() => {
+      if (undoTransactionRef.current !== tx) return;
+      undoTransactionRef.current = null;
+      if (!tx.dirty) return;
+      const stack = undoStackRef.current;
+      stack.push({ label: tx.label, grid: tx.grid, stats: tx.stats, services: tx.services });
+      while (stack.length > 30) stack.shift();
+      // 新操作会切断"重做"分支
+      redoStackRef.current = [];
+      scheduleUndoMetaSync();
+    }, 0);
+  }, [scheduleUndoMetaSync]);
+
+  const undo = useCallback((): boolean => {
+    const stack = undoStackRef.current;
+    const entry = stack.pop();
+    if (!entry) return false;
+    undoTransactionRef.current = null;
+    // 把"当前状态"压入重做栈，以便重做回到撤销前
+    const current = latestStateRef.current;
+    const redoStack = redoStackRef.current;
+    redoStack.push({
+      label: entry.label,
+      grid: current.grid,
+      stats: current.stats,
+      services: current.services,
+    });
+    while (redoStack.length > 30) redoStack.shift();
+    setState((prev) => ({
+      ...prev,
+      grid: entry.grid,
+      stats: entry.stats ?? prev.stats,
+      services: entry.services ?? prev.services,
+      trips: [],
+      roadStates: {},
+      devQueue: [],
+      gameVersion: (prev.gameVersion ?? 0) + 1,
+    }));
+    scheduleUndoMetaSync();
+    return true;
+  }, [scheduleUndoMetaSync]);
+
+  const redo = useCallback((): boolean => {
+    const redoStack = redoStackRef.current;
+    const entry = redoStack.pop();
+    if (!entry) return false;
+    undoTransactionRef.current = null;
+    // 把"当前状态"压回撤销栈，重做之后仍可撤销
+    const current = latestStateRef.current;
+    const undoStack = undoStackRef.current;
+    undoStack.push({
+      label: entry.label,
+      grid: current.grid,
+      stats: current.stats,
+      services: current.services,
+    });
+    while (undoStack.length > 30) undoStack.shift();
+    setState((prev) => ({
+      ...prev,
+      grid: entry.grid,
+      stats: entry.stats ?? prev.stats,
+      services: entry.services ?? prev.services,
+      trips: [],
+      roadStates: {},
+      devQueue: [],
+      gameVersion: (prev.gameVersion ?? 0) + 1,
+    }));
+    scheduleUndoMetaSync();
+    return true;
+  }, [scheduleUndoMetaSync]);
   useIsomorphicLayoutEffect(() => {
     latestStateRef.current = state;
   }, [state]);
@@ -919,12 +1138,11 @@ export function GameProvider({ children, startFresh = false }: { children: React
         /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)
       );
 
-      // PERF: Balanced tick intervals
-      // Desktop: 500ms, 300ms, 200ms for speeds 1, 2, 3
-      // Mobile: 750ms, 450ms, 300ms for speeds 1, 2, 3
+      // 写实时钟：1 tick = 15 分钟；默认 400ms / 150ms / 50ms（见 config/realism.ts）
+      // 移动端沿用现有降载策略（放慢 L1/L2 触发频率）
       const interval = isMobileDevice
         ? (state.speed === 1 ? 750 : state.speed === 2 ? 450 : 300)
-        : (state.speed === 1 ? 500 : state.speed === 2 ? 300 : 200);
+        : (state.speed === 1 ? 400 : state.speed === 2 ? 150 : 50);
 
       timer = setInterval(() => {
         tickCountRef.current++;
@@ -953,6 +1171,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
   }, [state.speed]);
 
   const setTool = useCallback((tool: Tool) => {
+    addRecentTool(tool);
     setState((prev) => ({ ...prev, selectedTool: tool, activePanel: 'none' }));
   }, []);
 
@@ -985,10 +1204,11 @@ export function GameProvider({ children, startFresh = false }: { children: React
     [],
   );
 
-  const placeAtTile = useCallback((x: number, y: number, isRemote = false) => {
+  const placeAtTile = useCallback((x: number, y: number, isRemote = false, styleOverride?: string) => {
     // For multiplayer broadcast, we need to capture the tool synchronously
     // before React batches the setState. We read from the latest state ref.
     const currentTool = latestStateRef.current.selectedTool;
+    const capturedStyleId = normalizeBuildingStyleId(styleOverride ?? currentStyleIdRef.current);
     
     setState((prev) => {
       const tool = prev.selectedTool;
@@ -998,6 +1218,12 @@ export function GameProvider({ children, startFresh = false }: { children: React
       const tile = prev.grid[y]?.[x];
 
       if (!tile) return prev;
+
+      const commit = (nextState: GameState, overrideLabel?: string): GameState => {
+        if (nextState === prev) return prev;
+        if (!isRemote) recordUndoSnapshot(prev, overrideLabel ?? TOOL_ACTION_LABEL[tool] ?? '城市编辑');
+        return nextState;
+      };
 
       // Clicking an existing one-way road with the same tool flips its direction for free.
       const isOneWayToggle = tool === 'road_oneway' && tile.building.type === 'road_oneway';
@@ -1009,7 +1235,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
           building: { ...t.building },
         })));
         newGrid[y][x].building.flipped = !newGrid[y][x].building.flipped;
-        return { ...prev, grid: newGrid };
+        return commit({ ...prev, grid: newGrid }, '切换单行道方向');
       }
 
       if (cost > 0 && !canAffordMoney(prev.stats.money, cost)) return prev;
@@ -1035,10 +1261,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
         const nextState = placeSubway(prev, x, y);
         if (nextState === prev) return prev;
         
-        return {
+        return commit({
           ...nextState,
           stats: { ...nextState.stats, money: spendMoney(nextState.stats.money, cost) },
-        };
+        }, '铺设地铁');
       }
       
       // Handle water terraform tool separately
@@ -1051,10 +1277,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
         const nextState = placeWaterTerraform(prev, x, y);
         if (nextState === prev) return prev;
         
-        return {
+        return commit({
           ...nextState,
           stats: { ...nextState.stats, money: spendMoney(nextState.stats.money, cost) },
-        };
+        }, '填海造陆');
       }
       
       // Handle land terraform tool separately
@@ -1065,10 +1291,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
         const nextState = placeLandTerraform(prev, x, y);
         if (nextState === prev) return prev;
         
-        return {
+        return commit({
           ...nextState,
           stats: { ...nextState.stats, money: spendMoney(nextState.stats.money, cost) },
-        };
+        }, '填湖造地');
       }
 
       let nextState: GameState;
@@ -1078,7 +1304,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
       } else if (zone) {
         nextState = placeBuilding(prev, x, y, null, zone);
       } else if (building) {
-        nextState = placeBuilding(prev, x, y, building, null);
+        nextState = placeBuilding(prev, x, y, building, null, capturedStyleId);
       } else {
         return prev;
       }
@@ -1092,15 +1318,15 @@ export function GameProvider({ children, startFresh = false }: { children: React
         };
       }
 
-      return nextState;
+      return commit(nextState);
     });
     
     // Broadcast to multiplayer if this is a local action (not remote)
     // We use the tool captured before setState since React 18 batches async
     if (!isRemote && currentTool !== 'select' && placeCallbackRef.current) {
-      placeCallbackRef.current({ x, y, tool: currentTool });
+      placeCallbackRef.current({ x, y, tool: currentTool, style: capturedStyleId });
     }
-  }, []);
+  }, [recordUndoSnapshot]);
 
   const upgradeServiceBuildingHandler = useCallback((x: number, y: number) => {
     let upgradeSucceeded = false;
@@ -1108,22 +1334,47 @@ export function GameProvider({ children, startFresh = false }: { children: React
       const upgradedState = upgradeServiceBuilding(prev, x, y);
       if (upgradedState) {
         upgradeSucceeded = true;
+        recordUndoSnapshot(prev, '升级服务建筑');
         return upgradedState;
       }
       return prev;
     });
     return upgradeSucceeded;
-  }, []);
+  }, [recordUndoSnapshot]);
 
   // Called after a road/rail drag operation to create bridges for water crossings
   const finishTrackDrag = useCallback((pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail', isRemote = false) => {
-    setState((prev) => createBridgesOnPath(prev, pathTiles, trackType));
+    setState((prev) => {
+      const nextState = createBridgesOnPath(prev, pathTiles, trackType);
+      if (nextState !== prev && !isRemote) {
+        recordUndoSnapshot(prev, trackType === 'rail' ? '架设铁路桥' : '架设道路桥');
+      }
+      return nextState;
+    });
     
     // Broadcast to multiplayer if this is a local action (not remote)
     if (!isRemote && bridgeCallbackRef.current) {
       bridgeCallbackRef.current({ pathTiles, trackType });
     }
-  }, []);
+  }, [recordUndoSnapshot]);
+
+  // 蓝图印章：把蓝图盖到点击位置（左上角对齐）；失败返回原因，不修改状态
+  const stampBlueprintAt = useCallback((bp: BlueprintSlot, x: number, y: number): { ok: boolean; reason?: string } => {
+    const preview = applyBlueprintToState(latestStateRef.current, bp, x, y);
+    if (!preview.ok) {
+      return { ok: false, reason: preview.reason };
+    }
+    setState((prev) => {
+      const result = applyBlueprintToState(prev, bp, x, y);
+      if (!result.ok) return prev;
+      recordUndoSnapshot(prev, `放置蓝图「${bp.name}」`);
+      return {
+        ...result.state,
+        gameVersion: (prev.gameVersion ?? 0) + 1,
+      };
+    });
+    return { ok: true };
+  }, [recordUndoSnapshot]);
 
   const connectToCity = useCallback((cityId: string) => {
     setState((prev) => {
@@ -1224,8 +1475,57 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const setDisastersEnabled = useCallback((enabled: boolean) => {
     setState((prev) => ({ ...prev, disastersEnabled: enabled }));
   }, []);
+
+  // ---------- 写实强度与单项开关 ----------
+  const setRealismIntensity = useCallback((intensity: RealismIntensity) => {
+    setState((prev) => ({
+      ...prev,
+      realism: {
+        intensity,
+        features: { ...(prev.realism?.features ?? {}) },
+      },
+    }));
+  }, []);
+
+  const setRealismFeature = useCallback(
+    (feature: keyof RealismFeatureSwitches, enabled: boolean) => {
+      setState((prev) => ({
+        ...prev,
+        realism: {
+          intensity: prev.realism?.intensity ?? 'realistic',
+          features: {
+            ...(prev.realism?.features ?? {}),
+            [feature]: enabled,
+          } as RealismFeatureSwitches,
+        },
+      }));
+    },
+    []
+  );
+
+  // 跳到次日清晨 06:00（不破坏真实时钟，只推进时间并同步日历）
+  const jumpToNextMorning = useCallback(() => {
+    setState((prev) => {
+      const inDay = ((prev.tick % TICKS_PER_DAY) + TICKS_PER_DAY) % TICKS_PER_DAY;
+      const morningTick = 6 * 4; // 06:00
+      const delta = inDay < morningTick ? morningTick - inDay : TICKS_PER_DAY - inDay + morningTick;
+      const adv = advanceCalendarByTicks(prev.year, prev.month, prev.day, prev.tick, delta);
+      const clock = computeClock(adv.year, adv.month, adv.day, adv.tick, prev.clock?.weather);
+      return {
+        ...prev,
+        ...adv,
+        hour: clock.hour,
+        clock,
+        trips: [],
+      };
+    });
+  }, []);
+
+  const toggleDuskLock = useCallback(() => {
+    setDuskLock((prev) => !prev);
+  }, []);
   
-  const setPlaceCallback = useCallback((callback: ((args: { x: number; y: number; tool: Tool }) => void) | null) => {
+  const setPlaceCallback = useCallback((callback: ((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null) => {
     placeCallbackRef.current = callback;
   }, []);
 
@@ -1233,12 +1533,46 @@ export function GameProvider({ children, startFresh = false }: { children: React
     bridgeCallbackRef.current = callback;
   }, []);
 
-  const setSpritePack = useCallback((packId: string) => {
-    const pack = getSpritePack(packId);
-    setCurrentSpritePack(pack);
-    setActiveSpritePack(pack);
-    saveSpritePackId(packId);
+  // 切换「新建筑」使用的画笔风格
+  const setCurrentStyle = useCallback((styleId: string) => {
+    const normalized = normalizeBuildingStyleId(styleId) ?? DEFAULT_BUILDING_STYLE_ID;
+    currentStyleIdRef.current = normalized;
+    setCurrentStyleId(normalized);
+    saveBuildingStyleId(normalized);
   }, []);
+
+  // 修改某一栋已有建筑的风格（单栋换肤，可撤销）
+  const setBuildingStyle = useCallback((x: number, y: number, styleId: string) => {
+    setState((prev) => {
+      const tile = prev.grid[y]?.[x];
+      if (!tile) return prev;
+      const buildingType = tile.building.type;
+      if (!supportsBuildingStyle(buildingType)) return prev;
+      const normalized = normalizeBuildingStyleId(styleId);
+      const current = normalizeBuildingStyleId(tile.building.style);
+      if (current === normalized) return prev;
+
+      recordUndoSnapshot(prev, '更换建筑风格');
+      const newGrid = prev.grid.map((row, rowIndex) => {
+        if (rowIndex !== y) return row;
+        return row.map((t, colIndex) => {
+          if (colIndex !== x) return t;
+          const building = { ...t.building };
+          if (normalized) {
+            building.style = normalized;
+          } else {
+            delete building.style;
+          }
+          return { ...t, building };
+        });
+      });
+      return {
+        ...prev,
+        grid: newGrid,
+        gameVersion: (prev.gameVersion ?? 0) + 1,
+      };
+    });
+  }, [recordUndoSnapshot]);
 
   const setDayNightMode = useCallback((mode: DayNightMode) => {
     setDayNightModeState(mode);
@@ -1253,14 +1587,21 @@ export function GameProvider({ children, startFresh = false }: { children: React
 
   // Compute the visual hour based on the day/night mode override
   // This doesn't affect time progression, just the rendering
-  const visualHour = dayNightMode === 'auto' 
-    ? state.hour 
-    : dayNightMode === 'day' 
-      ? 12  // Noon - full daylight
-      : 22; // Night time
+  const visualHour = duskLock
+    ? 18 // 锁在黄昏（仅视觉锁定，不改变 simulation 时钟）
+    : dayNightMode === 'auto'
+      ? state.hour
+      : dayNightMode === 'day'
+        ? 12  // Noon - full daylight
+        : 22; // Night time
 
   const newGame = useCallback((name?: string, size?: number) => {
     clearGameState(); // Clear saved state when starting fresh
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    undoTransactionRef.current = null;
+    setUndoMeta({ canUndo: false, label: null, canRedo: false, redoLabel: null });
+    setBlueprintStamp(null);
     const fresh = createInitialGameState(size ?? DEFAULT_GRID_SIZE, name || '我的城市');
     // Increment gameVersion from current state to ensure vehicles/entities are cleared
     setState((prev) => ({
@@ -1337,9 +1678,15 @@ export function GameProvider({ children, startFresh = false }: { children: React
             }
           }
         }
+        const migrated = migrateGameState(parsed) as GameState;
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        undoTransactionRef.current = null;
+        setUndoMeta({ canUndo: false, label: null, canRedo: false, redoLabel: null });
+        setBlueprintStamp(null);
         // Increment gameVersion to clear vehicles/entities when loading a new state
         setState((prev) => ({
-          ...(parsed as GameState),
+          ...migrated,
           gameVersion: (prev.gameVersion ?? 0) + 1,
         }));
         return true;
@@ -1715,9 +2062,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
       }
     }
     
+    const migratedCity = migrateGameState(cityState) as GameState;
     skipNextSaveRef.current = true;
     setState((prev) => ({
-      ...cityState,
+      ...migratedCity,
       gameVersion: (prev.gameVersion ?? 0) + 1,
     }));
     
@@ -1792,16 +2140,33 @@ export function GameProvider({ children, startFresh = false }: { children: React
     isSaving,
     addMoney,
     addNotification,
-    // Sprite pack management
-    currentSpritePack,
-    availableSpritePacks: SPRITE_PACKS,
-    setSpritePack,
+    // 建筑风格（逐栋自由选择）
+    buildingStyles: SPRITE_PACKS,
+    currentStyle,
+    setCurrentStyle,
+    setBuildingStyle,
     // Day/night mode override
     dayNightMode,
     setDayNightMode,
     roadMaterial,
     setRoadMaterial,
     visualHour,
+    setRealismIntensity,
+    setRealismFeature,
+    jumpToNextMorning,
+    duskLock,
+    toggleDuskLock,
+    undo,
+    canUndo: undoMeta.canUndo,
+    undoLabel: undoMeta.label,
+    redo,
+    canRedo: undoMeta.canRedo,
+    redoLabel: undoMeta.redoLabel,
+    beginUndoTransaction,
+    endUndoTransaction,
+    blueprintStamp,
+    setBlueprintStamp,
+    stampBlueprintAt,
     // Save/restore city for shared links
     saveCurrentCityForRestore,
     restoreSavedCity,

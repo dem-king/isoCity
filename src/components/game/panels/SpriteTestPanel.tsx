@@ -7,7 +7,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getSpriteCoords } from '@/lib/renderConfig';
 
 export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
-  const { currentSpritePack } = useGame();
+  const { currentStyle } = useGame();
   const [selectedTab, setSelectedTab] = useState<string>('main');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [spriteSheets, setSpriteSheets] = useState<Record<string, HTMLImageElement | null>>({
@@ -44,17 +44,17 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
     };
     
     Promise.all([
-      loadSheet(currentSpritePack.src, 'main'),
-      loadSheet(currentSpritePack.constructionSrc, 'construction'),
-      loadSheet(currentSpritePack.abandonedSrc, 'abandoned'),
-      loadSheet(currentSpritePack.denseSrc, 'dense'),
-      loadSheet(currentSpritePack.modernSrc, 'modern'),
-      loadSheet(currentSpritePack.parksSrc, 'parks'),
-      loadSheet(currentSpritePack.parksConstructionSrc, 'parksConstruction'),
-      loadSheet(currentSpritePack.servicesSrc, 'services'),
-      loadSheet(currentSpritePack.infrastructureSrc, 'infrastructure'),
+      loadSheet(currentStyle.src, 'main'),
+      loadSheet(currentStyle.constructionSrc, 'construction'),
+      loadSheet(currentStyle.abandonedSrc, 'abandoned'),
+      loadSheet(currentStyle.denseSrc, 'dense'),
+      loadSheet(currentStyle.modernSrc, 'modern'),
+      loadSheet(currentStyle.parksSrc, 'parks'),
+      loadSheet(currentStyle.parksConstructionSrc, 'parksConstruction'),
+      loadSheet(currentStyle.servicesSrc, 'services'),
+      loadSheet(currentStyle.infrastructureSrc, 'infrastructure'),
     ]);
-  }, [currentSpritePack]);
+  }, [currentStyle]);
   
   const availableTabs = useMemo(() => [
     { id: 'main', label: 'Main', available: !!spriteSheets.main },
@@ -104,50 +104,50 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
     let itemsToRender: Array<{ label: string; coords: { sx: number; sy: number; sw: number; sh: number }; index?: number }> = [];
     let sheetWidth = spriteSheet.naturalWidth || spriteSheet.width;
     let sheetHeight = spriteSheet.naturalHeight || spriteSheet.height;
-    let sheetCols = currentSpritePack.cols;
-    let sheetRows = currentSpritePack.rows;
+    let sheetCols = currentStyle.cols;
+    let sheetRows = currentStyle.rows;
     
     if (activeTab === 'main') {
       // Main sprite sheet - use spriteOrder
-      currentSpritePack.spriteOrder.forEach((spriteKey, index) => {
-        const buildingType = Object.entries(currentSpritePack.buildingToSprite).find(
+      currentStyle.spriteOrder.forEach((spriteKey, index) => {
+        const buildingType = Object.entries(currentStyle.buildingToSprite).find(
           ([, value]) => value === spriteKey
         )?.[0] || spriteKey;
-        const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, currentSpritePack);
+        const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, currentStyle);
         if (coords) {
           itemsToRender.push({ label: spriteKey, coords, index });
         }
       });
-    } else if (activeTab === 'construction' && currentSpritePack.constructionSrc) {
+    } else if (activeTab === 'construction' && currentStyle.constructionSrc) {
       // Construction sprite sheet - same layout as main
-      currentSpritePack.spriteOrder.forEach((spriteKey, index) => {
-        const buildingType = Object.entries(currentSpritePack.buildingToSprite).find(
+      currentStyle.spriteOrder.forEach((spriteKey, index) => {
+        const buildingType = Object.entries(currentStyle.buildingToSprite).find(
           ([, value]) => value === spriteKey
         )?.[0] || spriteKey;
-        const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, currentSpritePack);
+        const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, currentStyle);
         if (coords) {
           itemsToRender.push({ label: `${spriteKey} (construction)`, coords, index });
         }
       });
-    } else if (activeTab === 'abandoned' && currentSpritePack.abandonedSrc) {
+    } else if (activeTab === 'abandoned' && currentStyle.abandonedSrc) {
       // Abandoned sprite sheet - same layout as main
-      currentSpritePack.spriteOrder.forEach((spriteKey, index) => {
-        const buildingType = Object.entries(currentSpritePack.buildingToSprite).find(
+      currentStyle.spriteOrder.forEach((spriteKey, index) => {
+        const buildingType = Object.entries(currentStyle.buildingToSprite).find(
           ([, value]) => value === spriteKey
         )?.[0] || spriteKey;
-        const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, currentSpritePack);
+        const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, currentStyle);
         if (coords) {
           itemsToRender.push({ label: `${spriteKey} (abandoned)`, coords, index });
         }
       });
-    } else if (activeTab === 'dense' && currentSpritePack.denseSrc && currentSpritePack.denseVariants) {
+    } else if (activeTab === 'dense' && currentStyle.denseSrc && currentStyle.denseVariants) {
       // Dense sprite sheet - use denseVariants mapping
-      sheetCols = currentSpritePack.cols;
-      sheetRows = currentSpritePack.rows;
+      sheetCols = currentStyle.cols;
+      sheetRows = currentStyle.rows;
       const tileWidth = Math.floor(sheetWidth / sheetCols);
       const tileHeight = Math.floor(sheetHeight / sheetRows);
       
-      Object.entries(currentSpritePack.denseVariants).forEach(([buildingType, variants]) => {
+      Object.entries(currentStyle.denseVariants).forEach(([buildingType, variants]) => {
         variants.forEach((variant, variantIndex) => {
           const sx = variant.col * tileWidth;
           const sy = variant.row * tileHeight;
@@ -157,14 +157,14 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
           });
         });
       });
-    } else if (activeTab === 'modern' && currentSpritePack.modernSrc && currentSpritePack.modernVariants) {
+    } else if (activeTab === 'modern' && currentStyle.modernSrc && currentStyle.modernVariants) {
       // Modern sprite sheet - use modernVariants mapping (same layout as dense)
-      sheetCols = currentSpritePack.cols;
-      sheetRows = currentSpritePack.rows;
+      sheetCols = currentStyle.cols;
+      sheetRows = currentStyle.rows;
       const tileWidth = Math.floor(sheetWidth / sheetCols);
       const tileHeight = Math.floor(sheetHeight / sheetRows);
       
-      Object.entries(currentSpritePack.modernVariants).forEach(([buildingType, variants]) => {
+      Object.entries(currentStyle.modernVariants).forEach(([buildingType, variants]) => {
         variants.forEach((variant, variantIndex) => {
           const sx = variant.col * tileWidth;
           const sy = variant.row * tileHeight;
@@ -174,14 +174,14 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
           });
         });
       });
-    } else if (activeTab === 'parks' && currentSpritePack.parksSrc && currentSpritePack.parksBuildings) {
+    } else if (activeTab === 'parks' && currentStyle.parksSrc && currentStyle.parksBuildings) {
       // Parks sprite sheet - use parksBuildings mapping
-      sheetCols = currentSpritePack.parksCols || currentSpritePack.cols;
-      sheetRows = currentSpritePack.parksRows || currentSpritePack.rows;
+      sheetCols = currentStyle.parksCols || currentStyle.cols;
+      sheetRows = currentStyle.parksRows || currentStyle.rows;
       const tileWidth = Math.floor(sheetWidth / sheetCols);
       const tileHeight = Math.floor(sheetHeight / sheetRows);
       
-      Object.entries(currentSpritePack.parksBuildings).forEach(([buildingType, pos]) => {
+      Object.entries(currentStyle.parksBuildings).forEach(([buildingType, pos]) => {
         const sx = pos.col * tileWidth;
         const sy = pos.row * tileHeight;
         itemsToRender.push({
@@ -189,14 +189,14 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
           coords: { sx, sy, sw: tileWidth, sh: tileHeight },
         });
       });
-    } else if (activeTab === 'parksConstruction' && currentSpritePack.parksConstructionSrc && currentSpritePack.parksBuildings) {
+    } else if (activeTab === 'parksConstruction' && currentStyle.parksConstructionSrc && currentStyle.parksBuildings) {
       // Parks construction sprite sheet - same layout as parks
-      sheetCols = currentSpritePack.parksCols || currentSpritePack.cols;
-      sheetRows = currentSpritePack.parksRows || currentSpritePack.rows;
+      sheetCols = currentStyle.parksCols || currentStyle.cols;
+      sheetRows = currentStyle.parksRows || currentStyle.rows;
       const tileWidth = Math.floor(sheetWidth / sheetCols);
       const tileHeight = Math.floor(sheetHeight / sheetRows);
       
-      Object.entries(currentSpritePack.parksBuildings).forEach(([buildingType, pos]) => {
+      Object.entries(currentStyle.parksBuildings).forEach(([buildingType, pos]) => {
         const sx = pos.col * tileWidth;
         const sy = pos.row * tileHeight;
         itemsToRender.push({
@@ -204,14 +204,14 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
           coords: { sx, sy, sw: tileWidth, sh: tileHeight },
         });
       });
-    } else if (activeTab === 'services' && currentSpritePack.servicesSrc && currentSpritePack.servicesVariants) {
+    } else if (activeTab === 'services' && currentStyle.servicesSrc && currentStyle.servicesVariants) {
       // Services sprite sheet - use servicesVariants mapping (level progression)
-      sheetCols = currentSpritePack.servicesCols || currentSpritePack.cols;
-      sheetRows = currentSpritePack.servicesRows || currentSpritePack.rows;
+      sheetCols = currentStyle.servicesCols || currentStyle.cols;
+      sheetRows = currentStyle.servicesRows || currentStyle.rows;
       const tileWidth = Math.floor(sheetWidth / sheetCols);
       const tileHeight = Math.floor(sheetHeight / sheetRows);
       
-      Object.entries(currentSpritePack.servicesVariants).forEach(([buildingType, variants]) => {
+      Object.entries(currentStyle.servicesVariants).forEach(([buildingType, variants]) => {
         variants.forEach((variant, variantIndex) => {
           const sx = variant.col * tileWidth;
           const sy = variant.row * tileHeight;
@@ -221,14 +221,14 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
           });
         });
       });
-    } else if (activeTab === 'infrastructure' && currentSpritePack.infrastructureSrc && currentSpritePack.infrastructureVariants) {
+    } else if (activeTab === 'infrastructure' && currentStyle.infrastructureSrc && currentStyle.infrastructureVariants) {
       // Infrastructure sprite sheet - use infrastructureVariants mapping (level progression)
-      sheetCols = currentSpritePack.infrastructureCols || 5;
-      sheetRows = currentSpritePack.infrastructureRows || 6;
+      sheetCols = currentStyle.infrastructureCols || 5;
+      sheetRows = currentStyle.infrastructureRows || 6;
       const tileWidth = Math.floor(sheetWidth / sheetCols);
       const tileHeight = Math.floor(sheetHeight / sheetRows);
       
-      Object.entries(currentSpritePack.infrastructureVariants).forEach(([buildingType, variants]) => {
+      Object.entries(currentStyle.infrastructureVariants).forEach(([buildingType, variants]) => {
         variants.forEach((variant, variantIndex) => {
           const sx = variant.col * tileWidth;
           const sy = variant.row * tileHeight;
@@ -316,25 +316,25 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
         ctx.fillText(`[${item.index}]`, baseX, baseY + tileH + 26 + labelLines.length * 10);
       }
     });
-  }, [spriteSheets, activeTab, currentSpritePack]);
+  }, [spriteSheets, activeTab, currentStyle]);
   
-  const currentSheetInfo = activeTab === 'main' ? currentSpritePack.src :
-                          activeTab === 'construction' ? currentSpritePack.constructionSrc :
-                          activeTab === 'abandoned' ? currentSpritePack.abandonedSrc :
-                          activeTab === 'dense' ? currentSpritePack.denseSrc :
-                          activeTab === 'modern' ? currentSpritePack.modernSrc :
-                          activeTab === 'parksConstruction' ? currentSpritePack.parksConstructionSrc :
-                          activeTab === 'services' ? currentSpritePack.servicesSrc :
-                          activeTab === 'infrastructure' ? currentSpritePack.infrastructureSrc :
-                          currentSpritePack.parksSrc;
+  const currentSheetInfo = activeTab === 'main' ? currentStyle.src :
+                          activeTab === 'construction' ? currentStyle.constructionSrc :
+                          activeTab === 'abandoned' ? currentStyle.abandonedSrc :
+                          activeTab === 'dense' ? currentStyle.denseSrc :
+                          activeTab === 'modern' ? currentStyle.modernSrc :
+                          activeTab === 'parksConstruction' ? currentStyle.parksConstructionSrc :
+                          activeTab === 'services' ? currentStyle.servicesSrc :
+                          activeTab === 'infrastructure' ? currentStyle.infrastructureSrc :
+                          currentStyle.parksSrc;
   
-  const gridInfo = (activeTab === 'parks' || activeTab === 'parksConstruction') && currentSpritePack.parksCols && currentSpritePack.parksRows
-    ? `${currentSpritePack.parksCols}x${currentSpritePack.parksRows}`
-    : activeTab === 'services' && currentSpritePack.servicesCols && currentSpritePack.servicesRows
-    ? `${currentSpritePack.servicesCols}x${currentSpritePack.servicesRows}`
-    : activeTab === 'infrastructure' && currentSpritePack.infrastructureCols && currentSpritePack.infrastructureRows
-    ? `${currentSpritePack.infrastructureCols}x${currentSpritePack.infrastructureRows}`
-    : `${currentSpritePack.cols}x${currentSpritePack.rows}`;
+  const gridInfo = (activeTab === 'parks' || activeTab === 'parksConstruction') && currentStyle.parksCols && currentStyle.parksRows
+    ? `${currentStyle.parksCols}x${currentStyle.parksRows}`
+    : activeTab === 'services' && currentStyle.servicesCols && currentStyle.servicesRows
+    ? `${currentStyle.servicesCols}x${currentStyle.servicesRows}`
+    : activeTab === 'infrastructure' && currentStyle.infrastructureCols && currentStyle.infrastructureRows
+    ? `${currentStyle.infrastructureCols}x${currentStyle.infrastructureRows}`
+    : `${currentStyle.cols}x${currentStyle.rows}`;
   
   return (
     <Dialog open={true} onOpenChange={onClose}>
@@ -342,7 +342,7 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
         <DialogHeader>
           <DialogTitle>Sprite Test View</DialogTitle>
           <DialogDescription>
-            View all sprite variants from &quot;{currentSpritePack.name}&quot;
+            查看当前风格「{currentStyle.name}」的全部精灵图（在侧栏「建筑风格」可切换）
           </DialogDescription>
         </DialogHeader>
         
@@ -366,7 +366,7 @@ export function SpriteTestPanel({ onClose }: { onClose: () => void }) {
         
         <div className="space-y-1 text-xs text-muted-foreground">
           <p>Sprite sheet: {currentSheetInfo} ({gridInfo} grid)</p>
-          <p>Edit offsets in <code className="px-1 rounded bg-muted">src/lib/renderConfig.ts</code> → each sprite pack&apos;s verticalOffsets</p>
+          <p>各风格共用同一套 5x6 网格与偏移，可在 <code className="px-1 rounded bg-muted">src/lib/renderConfig.ts</code> 调整</p>
         </div>
       </DialogContent>
     </Dialog>

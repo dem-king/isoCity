@@ -1,0 +1,456 @@
+// 写实化改造自测脚本（esbuild 打包后在 Node 中运行）：
+// node_modules/.bin/esbuild scripts/test-realism.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-realism-test.cjs && node scripts/.tmp-realism-test.cjs
+import { createInitialGameState, simulateTick, START_YEAR } from '@/lib/simulation';
+import { INFINITE_MONEY } from '@/lib/money';
+import { resolveRealismConfig, departureProbability, TICKS_PER_DAY, TICK_MINUTES } from '@/games/isocity/config/realism';
+import { computeClock, advanceCalendarByTicks, isWeekendOrHoliday } from '@/games/isocity/realism/clock';
+import { bprSpeed, runTrafficLayer } from '@/games/isocity/realism/traffic';
+import { computeServiceNodes, rebuildServiceCoverage, applyUtilityRationing } from '@/games/isocity/realism/services';
+import { computeUrbanLayer, computeSatisfaction, collectAccessibilityAnchors, accessibilityAt } from '@/games/isocity/realism/urban';
+import { migrateGameState } from '@/games/isocity/realism/state';
+import { compressGameState, decompressGameState } from '@/lib/shareState';
+import { captureBlueprint, applyBlueprintToState, validateBlueprintPlacement, addBlueprint, loadBlueprints, removeBlueprint, updateBlueprintMeta, saveBlueprints, BLUEPRINTS_STORAGE_KEY } from '@/games/isocity/blueprints';
+
+let pass = 0;
+let fail = 0;
+function check(name: string, cond: boolean, extra?: unknown) {
+  if (cond) {
+    pass++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    fail++;
+    console.log(`  ✗ ${name}`, extra ?? '');
+  }
+}
+function approx(a: number, b: number, eps = 0.01) {
+  return Math.abs(a - b) <= eps;
+}
+
+function makeTile(type: string, extra: any = {}) {
+  return {
+    x: 0, y: 0, zone: 'none',
+    building: {
+      type, level: 1, population: 0, jobs: 0, powered: true, watered: true,
+      onFire: false, fireProgress: 0, age: 10, constructionProgress: 100, abandoned: false,
+    },
+    landValue: 50, pollution: 0, crime: 0, traffic: 0, hasSubway: false,
+    ...extra,
+  };
+}
+
+function makeGrid(size: number, filler = 'grass') {
+  const grid: any[] = [];
+  for (let y = 0; y < size; y++) {
+    const row: any[] = [];
+    for (let x = 0; x < size; x++) {
+      const t = makeTile(filler);
+      t.x = x; t.y = y;
+      row.push(t);
+    }
+    grid.push(row);
+  }
+  return grid;
+}
+
+console.log('1) 时钟与日历');
+{
+  const s0 = createInitialGameState(50, 'ClockTown');
+  check('初始正午 12:00（tick=48）', s0.hour === 12 && s0.clock.minute === 0 && s0.tick === 48);
+  let s = s0;
+  for (let i = 0; i < TICKS_PER_DAY; i++) s = simulateTick(s);
+  check('运行 96 tick 后日期 +1 日', s.day === 2 && s.month === 1);
+  check('运行 96 tick 后 hour 回到 12', s.hour === 12 && s.clock.hour === 12);
+  check('资金不变量 stats.money === INFINITE_MONEY', s.stats.money === INFINITE_MONEY);
+  // 跨月 / 跨年
+  const adv = advanceCalendarByTicks(2026, 12, 30, 48, 96);
+  check('跨年推进：2026-12-30 +1 日 → 2027-01-01', adv.year === 2027 && adv.month === 1 && adv.day === 1);
+  const cW = computeClock(2027, 1, 1, 96, 'clear');
+  check('时钟派生：冬季/整点 0:00', cW.season === 'winter' && cW.hour === 0 && cW.minute === 0);
+  const cDay = computeClock(2026, 7, 1, 60, 'clear');
+  check('时钟派生：夏季 15:00', cDay.season === 'summer' && cDay.hour === 15);
+}
+
+console.log('2) 作息曲线与 OD');
+{
+  const peak = departureProbability(8, 'weekday');
+  const night = departureProbability(3, 'weekday');
+  const evening = departureProbability(18, 'weekday');
+  check('工作日 7–9 与 17–19 出行显著高于 2–5', peak > night * 5 && evening > night * 5, { peak, evening, night });
+  check('周末曲线与工作日不同', departureProbability(8, 'weekend') !== departureProbability(8, 'weekday'));
+  const weekday = computeClock(2026, 1, 7, 32, 'clear'); // 2026-01-07 周三 8:00
+  const saturday = computeClock(2026, 1, 10, 32, 'clear'); // 周六
+  check('工作日/周末判定', !isWeekendOrHoliday(weekday) && isWeekendOrHoliday(saturday), { weekday: weekday.dayOfWeek, sat: saturday.dayOfWeek });
+}
+
+console.log('3) BPR 拥堵公式');
+{
+  const cfg = resolveRealismConfig({ intensity: 'realistic' });
+  const v1 = bprSpeed(1.0, 20, 20, cfg);
+  const v2 = bprSpeed(1.0, 30, 20, cfg);
+  check('q=q_cap → 0.87 v_free', approx(v1, 1 / 1.15, 0.002), v1);
+  check('q=1.5q_cap → 0.57 v_free', approx(v2, 1 / (1 + 0.15 * 1.5 ** 4), 0.002), v2);
+  const vCap = bprSpeed(10, 9999, 20, cfg);
+  check('流量超 2.5×q_cap 时速度 ≥ 0.15 v_free', vCap >= 10 * 0.15 - 1e-9, vCap);
+}
+
+console.log('4) 沿路等时圈 / 水域隔断 / 容量 η');
+{
+  const size = 12;
+  const grid = makeGrid(size);
+  // 河道 x=6（除桥位）
+  for (let y = 0; y < size; y++) grid[y][6] = makeTile('water');
+  // 横向道路 y=1
+  for (let x = 0; x < size; x++) if (x !== 6) grid[1][x] = makeTile('road');
+  // 消防站 (2,0)，住宅 (3,0) 同侧；住宅 (8,0) 对岸
+  grid[0][2] = makeTile('fire_station');
+  grid[0][3] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 12000 } });
+  grid[0][8] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 300 } });
+  const cfg = resolveRealismConfig();
+  const clock = computeClock(2026, 1, 5, 48);
+  const nodesNoBridge = computeServiceNodes(grid, size, {}, clock, cfg);
+  const fire = nodesNoBridge[0];
+  check('无桥时对岸住宅未被覆盖（covered=false）', !(fire.etaCache as Map<string, number>).has('8,0'), [...(fire.etaCache as Map<string, number>).keys()]);
+  // 断路上住宅覆盖
+  check('同侧住宅在等时圈内', (fire.etaCache as Map<string, number>).has('3,0'));
+  // 容量 η：cap=8000, load=12000 → 0.667
+  check('容量 η = min(1, 8000/12000) = 0.667', approx(fire.eta ?? 0, 8000 / 12000, 0.002), { eta: fire.eta, load: fire.load, cap: fire.capacity });
+
+  // 补桥
+  grid[1][6] = makeTile('bridge');
+  const nodesBridge = computeServiceNodes(grid, size, {}, clock, cfg);
+  const fire2 = nodesBridge[0];
+  check('补桥后对岸住宅 covered=true', (fire2.etaCache as Map<string, number>).has('8,0'));
+
+  // 新增同类服务点后 η 回升
+  grid[0][9] = makeTile('fire_station');
+  const nodesTwo = computeServiceNodes(grid, size, {}, clock, cfg);
+  const fireNear = nodesTwo.find((n) => n.x === 9);
+  check('新增消防站后其 η 回升', (fireNear?.eta ?? 0) > (fire2.eta ?? 0) - 1e-9 && (fireNear?.load ?? 1) < (fire2.load ?? 0), { nearLoad: fireNear?.load, oldLoad: fire2.load });
+
+  // 覆盖矩阵：水域隔断时 (8,0) 的 fire 覆盖为 0，补桥后 > 0
+  const services = {
+    police: Array.from({ length: size }, () => Array(size).fill(0)),
+    fire: Array.from({ length: size }, () => Array(size).fill(0)),
+    health: Array.from({ length: size }, () => Array(size).fill(0)),
+    education: Array.from({ length: size }, () => Array(size).fill(0)),
+    power: Array.from({ length: size }, () => Array(size).fill(false)),
+    water: Array.from({ length: size }, () => Array(size).fill(false)),
+  };
+  rebuildServiceCoverage(services as any, nodesNoBridge, size, cfg);
+  const before = services.fire[0][8];
+  rebuildServiceCoverage(services as any, nodesBridge, size, cfg);
+  const after = services.fire[0][8];
+  check('覆盖矩阵：隔断 0 → 补桥 >0', before === 0 && after > 0, { before, after });
+}
+
+console.log('5) 地价分化与满意度');
+{
+  const size = 20;
+  const grid = makeGrid(size);
+  // 中心就业集群 (10,10) jobs=200；两条道路
+  grid[10][10] = makeTile('office_high', { building: { ...makeTile('office_high').building, jobs: 200 } });
+  grid[10][11] = makeTile('mall', { building: { ...makeTile('mall').building, jobs: 260 } });
+  grid[8][10] = makeTile('factory_medium', { building: { ...makeTile('factory_medium').building, jobs: 90, pollution: 40 } });
+  grid[8][10].pollution = 40;
+  const state: any = createInitialGameState(50, 'Land');
+  // 扩大 state 以适配 grid：直接替换 grid/gridSize
+  state.gridSize = size;
+  state.grid = grid;
+  const cfg = resolveRealismConfig();
+  const services: any = {
+    police: Array.from({ length: size }, () => Array(size).fill(50)),
+    fire: Array.from({ length: size }, () => Array(size).fill(50)),
+    health: Array.from({ length: size }, () => Array(size).fill(50)),
+    education: Array.from({ length: size }, () => Array(size).fill(50)),
+    power: Array.from({ length: size }, () => Array(size).fill(true)),
+    water: Array.from({ length: size }, () => Array(size).fill(true)),
+  };
+  // 迭代 8 天让地价向目标收敛
+  let lastUrban: any;
+  for (let d = 0; d < 8; d++) {
+    lastUrban = computeUrbanLayer(state, grid, size, services, {}, cfg);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const flat = y * size + x;
+      state.grid[y][x].landValue = lastUrban.landValues[flat];
+      grid[y][x].landValue = lastUrban.landValues[flat];
+    }
+  }
+  const centerA = lastUrban.accessibilities[10 * size + 10];
+  const farA = lastUrban.accessibilities[1 * size + 1];
+  check('中心可达性 > 远郊', centerA > farA + 10, { centerA, farA });
+  check('中心地价高于远郊', lastUrban.landValues[10 * size + 10] > lastUrban.landValues[1 * size + 1] + 5, { center: lastUrban.landValues[10 * size + 10], far: lastUrban.landValues[1 * size + 1] });
+  // 公园/环境加分：减少污染提升地价
+  const anchorList = collectAccessibilityAnchors(grid, size);
+  check('可达性函数与层内一致', approx(accessibilityAt(10, 10, anchorList, cfg.accessibilityTau, cfg.minutesPerTileCar), centerA, 0.05));
+
+  // 满意度：仅按居住人口加权，空地/水域不参与
+  grid[5][5] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 100 } });
+  grid[5][5].sim = { accessibility: 80, landValue: 70, noise: 10, pollution: 0, developScore: 0 };
+  grid[5][6] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 300 } });
+  grid[5][6].sim = { accessibility: 20, landValue: 40, noise: 40, pollution: 20, developScore: 0 };
+  const nodes: any[] = [{ x: 5, y: 5, type: 'health', capacity: 100, load: 100, eta: 0.8, etaCache: new Map(), validUntilTick: 0 }];
+  const metrics: any = { ...createInitialGameState(50, 'x').realismMetrics, peakCongestion: 0.2 };
+  const sat1 = computeSatisfaction(grid, size, services, nodes, metrics, cfg);
+  // 增加一块空地（水域）不应改变结果
+  grid[15][15] = makeTile('water');
+  const sat2 = computeSatisfaction(grid, size, services, nodes, metrics, cfg);
+  check('满意度按人口加权', approx(sat1.citySatisfaction, sat2.citySatisfaction, 0.001) && sat1.list.length === 2, { n: sat1.list.length, score: sat1.citySatisfaction });
+  const weighted = (sat1.list[0].score * 100 + sat1.list[1].score * 300) / 400;
+  check('加权公式正确', approx(sat1.citySatisfaction, weighted, 0.001));
+}
+
+console.log('6) 水电供需与轮流限电');
+{
+  const size = 10;
+  const grid = makeGrid(size);
+  grid[1][1] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 20000 } });
+  const services: any = {
+    police: Array.from({ length: size }, () => Array(size).fill(0)),
+    fire: Array.from({ length: size }, () => Array(size).fill(0)),
+    health: Array.from({ length: size }, () => Array(size).fill(0)),
+    education: Array.from({ length: size }, () => Array(size).fill(0)),
+    power: Array.from({ length: size }, () => Array(size).fill(true)),
+    water: Array.from({ length: size }, () => Array(size).fill(true)),
+  };
+  const cfg = resolveRealismConfig();
+  const clock = computeClock(2026, 1, 5, 48);
+  const r0 = applyUtilityRationing(grid, size, services as any, clock, cfg);
+  check('无电源时供电比 0 且全部未通电', r0.powerRatio === 0 && services.power[1][1] === false, r0);
+  // 加一座电厂：8000 / (20000*0.55=11000) ≈ 0.727
+  grid[2][2] = makeTile('power_plant');
+  grid[3][2] = makeTile('water_tower');
+  const services2: any = JSON.parse(JSON.stringify(services));
+  services2.power = Array.from({ length: size }, () => Array(size).fill(true));
+  const r1 = applyUtilityRationing(grid, size, services2 as any, clock, cfg);
+  check('一座电厂覆盖不足：ratio ≈ 8000/11000', approx(r1.powerRatio, 8000 / 11000, 0.01), r1);
+  // 水电独立：水塔 8000 / (20000*0.45=9000)=0.889
+  check('水供需比独立计算', approx(r1.waterRatio, 8000 / 9000, 0.01), r1);
+}
+
+console.log('7) 存档迁移与分享');
+{
+  const oldSave: any = {
+    id: 'old', grid: makeGrid(8), gridSize: 8, cityName: 'Old', year: 2026, month: 3, day: 10,
+    hour: 12, tick: 5, speed: 1, selectedTool: 'select', taxRate: 9, effectiveTaxRate: 9,
+    stats: { population: 0, jobs: 0, money: 123, income: 0, expenses: 0, happiness: 50, health: 50, education: 50, safety: 50, environment: 50, demand: { residential: 0, commercial: 0, industrial: 0 } },
+    budget: { police: { name: 'p', funding: 100, cost: 0 }, fire: { name: 'f', funding: 100, cost: 0 }, health: { name: 'h', funding: 100, cost: 0 }, education: { name: 'e', funding: 100, cost: 0 }, transportation: { name: 't', funding: 100, cost: 0 }, parks: { name: 'k', funding: 100, cost: 0 }, power: { name: 'w', funding: 100, cost: 0 }, water: { name: 'a', funding: 100, cost: 0 } },
+    services: { police: [], fire: [], health: [], education: [], power: [], water: [] },
+    notifications: [], advisorMessages: [], history: [], activePanel: 'none', disastersEnabled: true,
+    adjacentCities: [], waterBodies: [], gameVersion: 0, cities: [],
+  };
+  const migrated: any = migrateGameState(oldSave);
+  check('旧 tick=5 日 → 新 tick=5*96+48 且正午', migrated.tick === 5 * TICKS_PER_DAY + 48 && migrated.hour === 12 && migrated.clock.hour === 12);
+  check('日期保持 2026-03-10', migrated.year === 2026 && migrated.month === 3 && migrated.day === 10);
+  check('新字段齐全', migrated.roadStates && Array.isArray(migrated.serviceNodes) && Array.isArray(migrated.trips) && Array.isArray(migrated.devQueue) && Array.isArray(migrated.satisfaction) && Array.isArray(migrated.yearbook));
+  check('迁移后资金无限', migrated.stats.money === INFINITE_MONEY);
+  check('迁移后 gameVersion = 1', migrated.gameVersion === 1);
+
+  // 分享压缩
+  const initial = createInitialGameState(50, 'ShareTown');
+  initial.day = 2; initial.tick = 100;
+  initial.clock = computeClock(initial.year, initial.month, initial.day, initial.tick);
+  const compressed = compressGameState(initial);
+  const partial: any = decompressGameState(compressed);
+  check('分享码解出 tick/day/realism', partial.tick === 100 && partial.day === 2 && partial.realism && partial.realism.intensity === 'realistic');
+  check('旧分享码 v1 可降级解析', (() => {
+    try {
+      const oldCompressed = JSON.stringify({ v: 1, n: 'OldShare', s: 4, y: 2026, m: 1, d: 2, h: 12, t: 9, $: INFINITE_MONEY, g: Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => [0, 1, 0, 0, 0, 0, 0, 50, 0, 100, 0, 0, 0])) });
+      // 用 lz-string 压缩以模拟真实旧链接
+      const { compressToEncodedURIComponent } = require('lz-string');
+      const p = decompressGameState(compressToEncodedURIComponent(oldCompressed));
+      return !!p && p.tick === 48 && p.gridSize === 4 && p.realism !== undefined;
+    } catch (e) { console.error(e); return false; }
+  })());
+}
+
+console.log('8) 真实 tick：交通层生成 trip 并反馈拥堵');
+{
+  const size = 16;
+  const grid = makeGrid(size);
+  for (let x = 0; x < size; x++) grid[4][x] = makeTile('road');
+  for (let x = 0; x < size; x++) grid[8][x] = makeTile('road');
+  for (let y = 0; y < size; y++) { grid[y][0] = makeTile('road'); grid[y][15] = makeTile('road'); }
+  // 住宅 + 岗位
+  for (let i = 0; i < 8; i++) {
+    grid[3][2 + i] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 60 } });
+    grid[9][2 + i] = makeTile('office_high', { building: { ...makeTile('office_high').building, jobs: 80 } });
+  }
+  const state: any = createInitialGameState(50, 'Traffic');
+  state.gridSize = size; state.grid = grid;
+  state.clock = computeClock(2026, 1, 7, 32); state.tick = 32; // 周三 8:00
+  state.hour = 8;
+  state.stats.population = 480; state.stats.jobs = 640;
+  const cfg = resolveRealismConfig();
+  const clock = computeClock(2026, 1, 7, 33);
+  const res = runTrafficLayer(state, grid, clock, cfg);
+  check('早高峰生成出行', res.generatedGroups > 0 && res.trips.length > 0, { groups: res.generatedGroups, trips: res.trips.length });
+  const carTrips = res.trips.filter((t) => t.mode === 'car');
+  check('存在自驾出行与路径', carTrips.length > 0 && carTrips.some((t) => t.path && t.path.length > 1), { carTrips: carTrips.length });
+  const keys = Object.keys(res.roadStates);
+  check('roadStates 写入路段流量/速度/噪声', keys.length > 0 && keys.every((k) => res.roadStates[k].speed > 0 && res.roadStates[k].speed <= res.roadStates[k].freeSpeed + 1e-6), keys.slice(0, 3));
+  // 推进若干 tick，应产生到达 / 通勤时间
+  let cur: any = { ...state, trips: res.trips, roadStates: res.roadStates };
+  let arrived = 0;
+  for (let i = 0; i < 6; i++) {
+    const c2 = computeClock(2026, 1, 7, 34 + i);
+    const r2 = runTrafficLayer(cur, grid, c2, cfg);
+    if (r2.avgArrivedCommuteMin !== null) arrived++;
+    cur = { ...cur, trips: r2.trips, roadStates: r2.roadStates };
+  }
+  check('多 tick 推进出现到达通勤统计', arrived > 0, { arrived });
+  // 封主干道：把 y=4 中间某段变 water? 改为断头路 (移走部分 road) → 新 trip 应绕行或改方式
+  for (let x = 6; x <= 9; x++) grid[4][x] = makeTile('grass');
+  const rBlocked = runTrafficLayer(cur, grid, computeClock(2026, 1, 7, 40), cfg);
+  check('封路后交通层仍可运行（自动改道/改方式）', rBlocked.trips.length >= 0 && Object.keys(rBlocked.roadStates).length > 0);
+}
+
+console.log('9) 城市级烟测：random city 240 tick 性能与不变量');
+{
+  const { generateRandomAdvancedCity } = require('@/lib/simulation');
+  let s: any = generateRandomAdvancedCity(30, 'AutoCity');
+  const t0 = Date.now();
+  let maxTickMs = 0;
+  for (let i = 0; i < 240; i++) {
+    const a = Date.now();
+    s = simulateTick(s);
+    const d = Date.now() - a;
+    if (d > maxTickMs) maxTickMs = d;
+    if (s.stats.money !== INFINITE_MONEY) { check('资金不变量', false); break; }
+  }
+  const elapsed = Date.now() - t0;
+  console.log(`  · 240 tick 用时 ${elapsed}ms，单 tick 最大 ${maxTickMs}ms，道路段 ${Object.keys(s.roadStates || {}).length}，trips ${s.trips?.length ?? 0}，服务节点 ${s.serviceNodes?.length ?? 0}，开发队列 ${s.devQueue?.length ?? 0}，满意度条目 ${s.satisfaction?.length ?? 0}`);
+  check('240 tick 后资金仍为无限', s.stats.money === INFINITE_MONEY);
+  check('tick 正确累计', s.tick >= 48 + 240 - 1);
+  check('服务节点/道路状态存在', (s.serviceNodes?.length ?? 0) > 0 && Object.keys(s.roadStates || {}).length > 0);
+  check('性能：单 tick 最大耗时 < 1500ms', maxTickMs < 1500, maxTickMs);
+}
+
+console.log('10) 端到端：分区住宅经 L3 开发队列落地建造');
+{
+  const size = 20;
+  const grid = makeGrid(size);
+  for (let x = 0; x < size; x++) grid[5][x] = makeTile('road');
+  grid[0][0] = makeTile('power_plant');
+  grid[0][1] = makeTile('water_tower');
+  // 住宅分区（临路）与商业分区
+  for (let x = 2; x <= 10; x++) {
+    grid[4][x].zone = 'residential';
+    grid[6][x].zone = 'commercial';
+  }
+  const state: any = createInitialGameState(50, 'DevTown');
+  state.gridSize = size;
+  state.grid = grid;
+  state.tick = 90; // 下一 tick=91，再 5 tick 到 96（日切）
+  state.clock = computeClock(2026, 1, 1, 90);
+  state.services = {
+    police: Array.from({ length: size }, () => Array(size).fill(0)),
+    fire: Array.from({ length: size }, () => Array(size).fill(0)),
+    health: Array.from({ length: size }, () => Array(size).fill(0)),
+    education: Array.from({ length: size }, () => Array(size).fill(0)),
+    power: Array.from({ length: size }, () => Array(size).fill(false)),
+    water: Array.from({ length: size }, () => Array(size).fill(false)),
+  };
+  let s: any = state;
+  for (let i = 0; i < 6; i++) s = simulateTick(s);
+  const built = s.devQueue.filter((d: any) => d.status === 'built').length;
+  const queued = s.devQueue.filter((d: any) => d.status === 'queued').length;
+  const rejected = s.devQueue.filter((d: any) => d.status === 'rejected').length;
+  let buildings = 0;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const b = s.grid[y][x].building.type;
+    if (b === 'house_small' || b === 'shop_small') buildings++;
+  }
+  console.log(`  · devQueue: built=${built} queued=${queued} rejected=${rejected}，实际新建筑=${buildings}`);
+  check('每日批准队列产生实际建筑', buildings > 0 && built > 0 && built <= 20, { built, buildings });
+  check('日切后 tick 与日历同步', s.tick === 96 && s.day === 2 && s.clock.hour === 0);
+}
+
+console.log('11) 蓝图库：捕获 / 印章放置 / 占用校验 / 本地多槽');
+{
+  const size = 20;
+  const src = makeGrid(size);
+  for (let x = 1; x <= 8; x++) src[2][x] = makeTile('road');
+  src[1][3] = makeTile('house_small', { zone: 'residential', building: { ...makeTile('house_small').building, level: 3, population: 42, jobs: 0 } });
+  src[1][4] = makeTile('shop_small', { zone: 'commercial', building: { ...makeTile('shop_small').building, level: 2, jobs: 17 } });
+  src[4][6] = makeTile('park', { zone: 'none' });
+  src[5][6] = makeTile('water');
+  src[6][6] = makeTile('bridge');
+  // 选区：x=2..8, y=1..6 → 7×6
+  const res = captureBlueprint({ grid: src, gridSize: size, originX: 2, originY: 1, width: 7, height: 6, name: '测试街区', note: '3级住宅+商店', cityName: 'SrcTown' });
+  check('捕获蓝图成功且尺寸正确', res.ok && res.slot.width === 7 && res.slot.height === 6 && res.slot.tiles.length === 42, !res.ok ? res.reason : res.slot.tiles?.length);
+  if (res.ok) {
+    const bp = res.slot;
+    const houseTile = bp.tiles.find((t) => t.dx === 1 && t.dy === 0); // src (3,1)
+    check('蓝图保留建筑等级/人口/分区', !!houseTile && houseTile.building === 'house_small' && houseTile.level === 3 && houseTile.population === 42 && houseTile.zone === 'residential', houseTile);
+    const bridgeTile = bp.tiles.find((t) => t.dx === 4 && t.dy === 5); // src (6,6)
+    check('桥梁格被标记 skip 不复制', !!bridgeTile && bridgeTile.skip === true);
+    check('越界选区被拒绝', !captureBlueprint({ grid: src, gridSize: size, originX: 18, originY: 18, width: 5, height: 5, name: 'x' }).ok);
+
+    // 放到空白城市
+    const dstState: any = createInitialGameState(50, 'DstTown');
+    dstState.gridSize = size;
+    dstState.grid = makeGrid(size);
+    dstState.devQueue = [{ tileX: 6, tileY: 6, zone: 'residential', building: 'house_small', score: 10, status: 'queued' }];
+    const pasted = applyBlueprintToState(dstState, bp, 5, 5);
+    check('空白地可放置蓝图', pasted.ok, !pasted.ok ? pasted.reason : '');
+    if (pasted.ok) {
+      const g2 = pasted.state.grid;
+      const roadPasted = bp.tiles.find((t) => t.building === 'road');
+      if (roadPasted) {
+        check('道路被复制', g2[5 + roadPasted.dy][5 + roadPasted.dx].building.type === bp.tiles.find(t=>t.dx===roadPasted.dx&&t.dy===roadPasted.dy)!.building);
+      }
+      const hh = g2[5][6]; // 5+1,5+0
+      check('住宅连同等级人口落下', hh.building.type === 'house_small' && hh.building.level === 3 && hh.building.population === 42 && hh.zone === 'residential');
+      const sh = g2[5][7];
+      check('商店落下', sh.building.type === 'shop_small' && sh.building.jobs === 17);
+      const waterTile = bp.tiles.find((t) => t.building === 'water');
+      check('水域蓝图覆盖草地/水面', !!waterTile && g2[5 + waterTile.dy][5 + waterTile.dx].building.type === 'water');
+      check('印章区域内的旧开发申请被清理', pasted.state.devQueue.length === 0);
+      // skip 格保持目标原状（原为 grass）
+      const skipSource = bp.tiles.find((t) => t.skip);
+      if (skipSource) check('skip 格保持目标原样', g2[5 + skipSource.dy][5 + skipSource.dx].building.type === 'grass');
+    }
+
+    // 占用冲突
+    const occupied: any = createInitialGameState(50, 'OccTown');
+    occupied.gridSize = size;
+    occupied.grid = makeGrid(size);
+    occupied.grid[5][5] = makeTile('road');
+    const conflict = applyBlueprintToState(occupied, bp, 5, 5);
+    check('目标格被占用时拒绝放置并给出原因', !conflict.ok && !!conflict.reason && conflict.reason.includes('占用'), conflict.ok ? 'ok' : conflict.reason);
+
+    // 边界
+    check('超界放置被拒绝', !validateBlueprintPlacement(occupied, bp, size - 2, 0).ok);
+  }
+
+  // 本地多槽存储（mock localStorage）
+  const store: Record<string, string> = {};
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = {
+    localStorage: {
+      getItem: (k: string) => (k in store ? store[k] : null),
+      setItem: (k: string, v: string) => { store[k] = String(v); },
+      removeItem: (k: string) => { delete store[k]; },
+    },
+  };
+  try {
+    check('空库读取为空数组', loadBlueprints().length === 0);
+    if (res.ok) {
+      const bp2 = { ...res.slot, id: 'bp-test-1', thumbnail: '' };
+      let list = addBlueprint(bp2);
+      check('写入蓝图槽并持久化', list.length === 1 && loadBlueprints().length === 1 && !!store[BLUEPRINTS_STORAGE_KEY]);
+      list = updateBlueprintMeta('bp-test-1', { name: '改名街区', note: '新备注' });
+      check('更新名称与备注', loadBlueprints()[0].name === '改名街区' && loadBlueprints()[0].note === '新备注');
+      const many = [0, 1, 2, 3].map((i) => ({ ...bp2, id: `bp-${i}`, name: `街区${i}` }));
+      saveBlueprints(many);
+      check('多槽保存', loadBlueprints().length === 4);
+      list = removeBlueprint('bp-0');
+      check('删除指定槽', loadBlueprints().length === 3 && !loadBlueprints().some((b) => b.id === 'bp-0'));
+    }
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+}
+
+console.log(`\n结果：${pass} 通过，${fail} 失败`);
+if (fail > 0) process.exit(1);

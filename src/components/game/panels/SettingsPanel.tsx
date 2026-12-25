@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
-import Image from 'next/image';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { msg, useMessages } from 'gt-next';
 import { useGame, DayNightMode } from '@/context/GameContext';
@@ -15,6 +14,7 @@ import { Separator } from '@/components/ui/separator';
 import { SpriteTestPanel } from './SpriteTestPanel';
 import { SavedCityMeta } from '@/types/game';
 import { isInfiniteMoney } from '@/lib/money';
+import type { RealismFeatureSwitches, RealismIntensity } from '@/games/isocity/types/realism';
 
 // Translatable UI labels
 const UI_LABELS = {
@@ -22,8 +22,6 @@ const UI_LABELS = {
   gameSettings: msg('Game Settings'),
   disasters: msg('Disasters'),
   disastersDesc: msg('Enable random fires and disasters'),
-  spritePack: msg('Sprite Pack'),
-  spritePackDesc: msg('Choose building artwork style'),
   language: msg('Language'),
   languageDesc: msg('Choose your preferred language'),
   cityInformation: msg('City Information'),
@@ -135,8 +133,19 @@ function formatMoney(money: number): string {
 }
 
 export function SettingsPanel() {
-  const { state, setActivePanel, setDisastersEnabled, newGame, loadState, exportState, expandCity, shrinkCity, currentSpritePack, availableSpritePacks, setSpritePack, dayNightMode, setDayNightMode, roadMaterial, setRoadMaterial, getSavedCityInfo, restoreSavedCity, clearSavedCity, savedCities, saveCity, loadSavedCity, deleteSavedCity, renameSavedCity } = useGame();
+  const { state, setActivePanel, setDisastersEnabled, newGame, loadState, exportState, expandCity, shrinkCity, dayNightMode, setDayNightMode, roadMaterial, setRoadMaterial, getSavedCityInfo, restoreSavedCity, clearSavedCity, savedCities, saveCity, loadSavedCity, deleteSavedCity, renameSavedCity, setRealismIntensity, setRealismFeature, jumpToNextMorning, duskLock, toggleDuskLock } = useGame();
   const { disastersEnabled, cityName, gridSize, id: currentCityId } = state;
+  const realism = state.realism ?? { intensity: 'realistic' as RealismIntensity, features: {} as RealismFeatureSwitches };
+  const realismFeatures: Array<[keyof RealismFeatureSwitches, string, string]> = [
+    ['traffic', '交通', '作息出行 / 方式选择 / BPR 拥堵'],
+    ['services', '公共服务', '沿路等时圈 / 容量 η / 响应时间'],
+    ['environment', '环境', '噪声场 / 污染风场平流'],
+    ['landValue', '地价', '可达性 / 环境 / 噪声定价'],
+    ['development', '开发队列', '按评分审批，替代随机生长'],
+    ['satisfaction', '满意度', '按居住人口加权的空间满意度'],
+    ['utilities', '水电供需', '总量平衡 + 片区轮流限电'],
+    ['weather', '天气', '雨雪/热浪影响速度与需求'],
+  ];
   const m = useMessages();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -239,42 +248,54 @@ export function SettingsPanel() {
                 onCheckedChange={setDisastersEnabled}
               />
             </div>
-            
-            <div className="py-2">
-              <Label>{m(UI_LABELS.spritePack)}</Label>
-              <p className="text-muted-foreground text-xs mb-2">{m(UI_LABELS.spritePackDesc)}</p>
-              <div className="grid grid-cols-1 gap-2">
-                {availableSpritePacks.map((pack) => (
+
+            <div className="py-2 mt-1 border-t border-border/60 pt-3">
+              <Label>写实引擎</Label>
+              <p className="text-muted-foreground text-xs mb-2">
+                真实世界的因果回流：出行 ↔ 拥堵 ↔ 可达性 ↔ 地价 ↔ 开发 ↔ 满意度（1 tick = 15 分钟）
+              </p>
+              <div className="grid grid-cols-3 gap-2 mb-3">
+                {([
+                  ['casual', '轻松', '放宽拥堵与容量，响应更快'],
+                  ['realistic', '写实', '默认系数，真实因果回流'],
+                  ['hardcore', '硬核', '响应更紧、容量更小、限电更明显'],
+                ] as Array<[RealismIntensity, string, string]>).map(([id, label, desc]) => (
                   <button
-                    key={pack.id}
-                    onClick={() => setSpritePack(pack.id)}
-                    className={`flex items-center gap-3 p-2 rounded-md border transition-colors text-left ${
-                      currentSpritePack.id === pack.id
+                    key={id}
+                    type="button"
+                    title={desc}
+                    onClick={() => setRealismIntensity(id)}
+                    className={`rounded-md border px-2 py-1.5 text-xs transition-colors ${
+                      realism.intensity === id
                         ? 'border-primary bg-primary/10 text-foreground'
-                        : 'border-border hover:border-muted-foreground/50 text-muted-foreground hover:text-foreground'
+                        : 'border-border text-muted-foreground hover:text-foreground hover:border-muted-foreground/50'
                     }`}
                   >
-                    <div className="w-10 h-10 rounded overflow-hidden bg-muted flex-shrink-0 relative">
-                      <Image 
-                        src={pack.src} 
-                        alt={pack.name}
-                        fill
-                        className="object-cover object-top"
-                        style={{ imageRendering: 'pixelated' }}
-                        unoptimized
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="font-medium text-sm truncate">{pack.name}</div>
-                    </div>
-                    {currentSpritePack.id === pack.id && (
-                      <div className="w-2 h-2 rounded-full bg-primary flex-shrink-0" />
-                    )}
+                    {label}
                   </button>
                 ))}
               </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                {realismFeatures.map(([key, label, desc]) => (
+                  <div key={key} className="flex items-center justify-between gap-2" title={desc}>
+                    <span className="text-xs text-muted-foreground">{label}</span>
+                    <Switch
+                      checked={realism.features?.[key] !== false}
+                      onCheckedChange={(checked) => setRealismFeature(key, checked)}
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 flex gap-2">
+                <Button variant="outline" size="sm" className="flex-1" onClick={jumpToNextMorning}>
+                  跳到次日清晨
+                </Button>
+                <Button variant={duskLock ? 'default' : 'outline'} size="sm" className="flex-1" onClick={toggleDuskLock}>
+                  {duskLock ? '解除黄昏锁定' : '锁在黄昏'}
+                </Button>
+              </div>
             </div>
-
+            
           </div>
 
           <div>

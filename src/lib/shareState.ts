@@ -2,6 +2,7 @@
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
 import { GameState, Tile, Building, ZoneType, BuildingType } from '@/types/game';
 import { DECOR_BUILDING_TYPES } from '@/games/isocity/types/decorations';
+import { BUILDING_STYLE_IDS, normalizeBuildingStyleId } from '@/lib/renderConfig';
 
 // Short key mappings for maximum compression
 const ZONE_MAP: Record<ZoneType, number> = { 'none': 0, 'residential': 1, 'commercial': 2, 'industrial': 3 };
@@ -44,8 +45,11 @@ const BUILDING_REVERSE: Record<number, BuildingType> = BUILDING_TYPES.reduce((ac
   return acc;
 }, {} as Record<number, BuildingType>);
 
-// Minified tile representation: [zone, buildingType, level, population, jobs, powered, watered, landValue, hasSubway, constructionProgress, abandoned, flipped, hasRailOverlay]
-type MinTile = [number, number, number, number, number, number, number, number, number, number, number, number, number];
+// Minified tile representation: [zone, buildingType, level, population, jobs, powered, watered, landValue, hasSubway, constructionProgress, abandoned, flipped, hasRailOverlay, styleIndex?]
+// styleIndex（v3 起，1 起始）对应 BUILDING_STYLE_IDS 下标 + 1；缺省/0 表示原版风格
+type MinTile = [number, number, number, number, number, number, number, number, number, number, number, number, number, number?];
+// 写实层紧凑地块指标：[accessibility, noise, developScore]
+type MinTileSim = [number, number, number];
 
 // Minified state for sharing
 interface MinState {
@@ -58,12 +62,16 @@ interface MinState {
   h: number; // hour
   t: number; // taxRate
   $: number; // money
+  tk?: number; // 累计 tick（15 分钟/tick，v2 起）
+  gv?: number; // gameVersion
+  rs?: { i: number; f: number }; // realism: intensity index + feature bitmask
+  sm?: (MinTileSim | null)[][]; // 写实层逐地块指标（可选）
   g: MinTile[][]; // grid (minified)
   ac?: { id: string; n: string; dir: string; c: boolean; d: boolean }[]; // adjacentCities
 }
 
 function minifyTile(tile: Tile): MinTile {
-  return [
+  const result: MinTile = [
     ZONE_MAP[tile.zone],
     BUILDING_MAP[tile.building.type],
     tile.building.level,
@@ -78,6 +86,15 @@ function minifyTile(tile: Tile): MinTile {
     tile.building.flipped ? 1 : 0,
     tile.hasRailOverlay ? 1 : 0,
   ];
+  // 建筑风格（v3）：原版不追加，保持默认城市体积不变
+  const styleId = normalizeBuildingStyleId(tile.building.style);
+  if (styleId) {
+    const styleIndex = BUILDING_STYLE_IDS.indexOf(styleId);
+    if (styleIndex >= 0) {
+      result.push(styleIndex + 1);
+    }
+  }
+  return result;
 }
 
 function expandTile(min: MinTile, x: number, y: number): Tile {
@@ -95,6 +112,14 @@ function expandTile(min: MinTile, x: number, y: number): Tile {
     abandoned: min[10] === 1,
     flipped: min[11] === 1,
   };
+  // 建筑风格（v3 起）：第 14 项为 1 起始的风格下标
+  const styleSlot = min[13];
+  if (typeof styleSlot === 'number' && styleSlot > 0) {
+    const styleId = normalizeBuildingStyleId(BUILDING_STYLE_IDS[styleSlot - 1]);
+    if (styleId) {
+      building.style = styleId;
+    }
+  }
 
   return {
     x,
@@ -114,8 +139,18 @@ function expandTile(min: MinTile, x: number, y: number): Tile {
  * Compress game state to URL-safe string
  */
 export function compressGameState(state: GameState): string {
+  const intensityIdx = state.realism?.intensity === 'casual' ? 0 : state.realism?.intensity === 'hardcore' ? 2 : 1;
+  let featureMask = 0;
+  if (state.realism?.features) {
+    const keys: Array<keyof typeof state.realism.features> = [
+      'traffic', 'services', 'environment', 'landValue', 'development', 'satisfaction', 'utilities', 'weather',
+    ];
+    keys.forEach((key, idx) => {
+      if (state.realism.features[key]) featureMask |= (1 << idx);
+    });
+  }
   const minState: MinState = {
-    v: 1, // version for future compatibility
+    v: 3, // version for future compatibility（v2：写实化字段；v3：逐栋建筑风格）
     n: state.cityName,
     s: state.gridSize,
     y: state.year,
@@ -124,6 +159,17 @@ export function compressGameState(state: GameState): string {
     h: state.hour,
     t: state.taxRate,
     $: state.stats.money,
+    tk: state.tick ?? 48,
+    gv: state.gameVersion ?? 1,
+    rs: { i: intensityIdx, f: featureMask },
+    sm: state.grid.map(row => row.map(tile => {
+      if (!tile.sim) return null;
+      return [
+        Math.round(tile.sim.accessibility),
+        Math.round(tile.sim.noise),
+        Math.round(tile.sim.developScore),
+      ] as MinTileSim;
+    })),
     g: state.grid.map(row => row.map(tile => minifyTile(tile))),
   };
 
@@ -153,15 +199,50 @@ export function decompressGameState(compressed: string): Partial<GameState> | nu
 
     const min: MinState = JSON.parse(json);
     
-    // Version check for future compatibility
-    if (min.v !== 1) {
+    // Version check for future compatibility（v1 旧分享按缺省字段降级解析，v2 起包含写实层字段，v3 起包含建筑风格）
+    if (min.v !== 1 && min.v !== 2 && min.v !== 3) {
       console.warn('Unknown share state version:', min.v);
     }
 
     // Rebuild the grid
     const grid: Tile[][] = min.g.map((row, y) => 
-      row.map((minTile, x) => expandTile(minTile, x, y))
+      row.map((minTile, x) => {
+        const tile = expandTile(minTile, x, y);
+        const sim = min.sm?.[y]?.[x];
+        if (sim) {
+          tile.sim = {
+            accessibility: sim[0],
+            noise: sim[1],
+            developScore: sim[2],
+            landValue: tile.landValue,
+            pollution: tile.pollution,
+          };
+        }
+        return tile;
+      })
     );
+
+    const intensity = min.v >= 2 && min.rs
+      ? (min.rs.i === 0 ? 'casual' : min.rs.i === 2 ? 'hardcore' : 'realistic')
+      : 'realistic';
+    const featureKeys = [
+      'traffic', 'services', 'environment', 'landValue', 'development', 'satisfaction', 'utilities', 'weather',
+    ] as const;
+    const features = {
+      traffic: true,
+      services: true,
+      environment: true,
+      landValue: true,
+      development: true,
+      satisfaction: true,
+      utilities: true,
+      weather: true,
+    } as Record<(typeof featureKeys)[number], boolean>;
+    if (min.v >= 2 && min.rs) {
+      featureKeys.forEach((key, idx) => {
+        features[key] = (min.rs!.f & (1 << idx)) !== 0;
+      });
+    }
 
     // Rebuild adjacent cities
     const adjacentCities = min.ac?.map(city => ({
@@ -179,8 +260,11 @@ export function decompressGameState(compressed: string): Partial<GameState> | nu
       month: min.m,
       day: min.d,
       hour: min.h,
+      tick: min.tk ?? 48,
+      gameVersion: min.gv ?? 0,
       taxRate: min.t,
       effectiveTaxRate: min.t,
+      realism: { intensity, features } as GameState['realism'],
       grid,
       adjacentCities,
       stats: {

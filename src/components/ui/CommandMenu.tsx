@@ -49,6 +49,7 @@ const MENU_CATEGORIES = [
   { key: 'waterfront', label: msg('Waterfront') },
   { key: 'community', label: msg('Community') },
   { key: 'decor_water', label: msg('水景喷泉') },
+  { key: 'decor_waterfront', label: msg('滨水设施') },
   { key: 'decor_street', label: msg('街道家具') },
   { key: 'decor_nature', label: msg('景观树木') },
   { key: 'decor_vendor', label: msg('小吃与摊位') },
@@ -246,6 +247,7 @@ function buildMenuItems(): MenuItem[] {
   // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
   const decorCategories: { key: string; category: DecorCategory; keywords: string[] }[] = [
     { key: 'decor_water', category: 'water', keywords: ['fountain', 'pond', 'water', 'decor', '喷泉', '水景', '池塘', '装饰'] },
+    { key: 'decor_waterfront', category: 'waterfront', keywords: ['pier', 'dock', 'boardwalk', 'lighthouse', 'marina', 'boat', 'beach', 'waterfront', 'decor', '码头', '栈桥', '栈道', '灯塔', '沙滩', '帆船', '滨水', '装饰'] },
     { key: 'decor_street', category: 'street', keywords: ['bench', 'lamp', 'planter', 'decor', '长椅', '路灯', '花坛', '装饰'] },
     { key: 'decor_nature', category: 'nature', keywords: ['tree', 'flower', 'hedge', 'decor', '树', '花', '绿化', '装饰'] },
     { key: 'decor_vendor', category: 'vendor', keywords: ['food', 'kiosk', 'stall', 'decor', '小吃', '摊位', '售货亭', '餐车', '装饰'] },

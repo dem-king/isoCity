@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo } from 'react';
+import { useMessages } from 'gt-next';
 import { Tile, BuildingType, TOOL_INFO, Tool } from '@/types/game';
 import { buildingName, zoneName } from '@/lib/zh';
 import { Button } from '@/components/ui/button';
@@ -9,12 +10,15 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { CloseIcon } from '@/components/ui/Icons';
 import { useGame } from '@/context/GameContext';
+import { StylePicker } from '@/components/game/StylePicker';
+import { DEFAULT_BUILDING_STYLE_ID, supportsBuildingStyle } from '@/lib/renderConfig';
 import { 
   SERVICE_CONFIG, 
   SERVICE_BUILDING_TYPES,
   SERVICE_MAX_LEVEL,
   SERVICE_RANGE_INCREASE_PER_LEVEL,
   SERVICE_UPGRADE_COST_BASE,
+  getBuildingEffectSummary,
 } from '@/lib/simulation';
 
 interface TileInfoPanelProps {
@@ -38,10 +42,63 @@ export function TileInfoPanel({
   isMobile = false
 }: TileInfoPanelProps) {
   const { x, y } = tile;
-  const { state, upgradeServiceBuilding } = useGame();
+  const { state, upgradeServiceBuilding, setBuildingStyle } = useGame();
+  const m = useMessages();
   
   // Check if this is a service building
   const isServiceBuilding = SERVICE_BUILDING_TYPES.has(tile.building.type);
+
+  const buildingDescription = TOOL_INFO[tile.building.type as Tool]?.description;
+  const effectSummary = useMemo(
+    () => getBuildingEffectSummary(tile.building.type, tile.building.level),
+    [tile.building.type, tile.building.level]
+  );
+  const isUnderConstruction = tile.building.constructionProgress !== undefined && tile.building.constructionProgress < 100;
+
+  // 写实层指标（A / L / S / N / ETA / η / 开发申请）
+  const realismInfo = useMemo(() => {
+    const key = `${x},${y}`;
+    let nearestEta = Infinity;
+    let nearestEtaType = '';
+    let nearestEtaFactor = 1;
+    for (const node of state.serviceNodes ?? []) {
+      if (node.type === 'power' || node.type === 'water') continue;
+      const cache = node.etaCache;
+      if (!cache) continue;
+      let eta: number | undefined;
+      if (cache instanceof Map) eta = cache.get(key);
+      else if (typeof cache === 'object') eta = (cache as unknown as Record<string, number>)[key];
+      if (eta !== undefined && eta < nearestEta) {
+        nearestEta = eta;
+        nearestEtaType = node.type;
+        nearestEtaFactor = node.eta ?? 1;
+      }
+    }
+    const devApp = (state.devQueue ?? []).find((d) => d.tileX === x && d.tileY === y) ?? null;
+    const satisfaction = (state.satisfaction ?? []).find((s) => s.tileKey === key) ?? null;
+    return {
+      accessibility: tile.sim?.accessibility,
+      noise: tile.sim?.noise,
+      developScore: tile.sim?.developScore,
+      nearestEta: Number.isFinite(nearestEta) ? nearestEta : null,
+      nearestEtaType,
+      nearestEtaFactor,
+      devApp,
+      satisfaction,
+    };
+  }, [state.serviceNodes, state.devQueue, state.satisfaction, tile.sim, x, y]);
+  const etaTypeName: Record<string, string> = {
+    fire: '消防',
+    police: '治安',
+    health: '医疗',
+    education: '教育',
+  };
+  const devStatusName: Record<string, string> = {
+    queued: '排队中（等待批准）',
+    approved: '已批准',
+    built: '已批准落地',
+    rejected: '被拒绝',
+  };
 
   const RESIDENTIAL_TYPES = useMemo(
     () => new Set(['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high']),
@@ -175,12 +232,55 @@ export function TileInfoPanel({
           <span>{tile.building.jobs}</span>
         </div>
 
+        {supportsBuildingStyle(tile.building.type) && (
+          <div className="rounded-md bg-muted/40 p-2">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs text-muted-foreground">建筑风格</span>
+              <span className="text-[10px] text-muted-foreground/70">点击即换 · 可撤销</span>
+            </div>
+            <StylePicker
+              buildingType={tile.building.type}
+              selectedStyleId={tile.building.style ?? DEFAULT_BUILDING_STYLE_ID}
+              onSelect={(styleId) => setBuildingStyle(x, y, styleId)}
+              columns={4}
+              size={30}
+            />
+          </div>
+        )}
+
         {studentInfo && (
           <div className="flex justify-between">
             <span className="text-muted-foreground">在读学生</span>
             <span className={studentInfo.enrolled > 0 ? 'text-sky-400' : 'text-muted-foreground'}>
               {studentInfo.enrolled} / {studentInfo.capacity}
             </span>
+          </div>
+        )}
+
+        {(buildingDescription || effectSummary.length > 0) && (
+          <div className="rounded-md bg-muted/40 p-2.5 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">功能作用</span>
+              <span className={
+                tile.building.onFire ? 'text-red-400' :
+                isUnderConstruction ? 'text-amber-400' :
+                tile.building.abandoned ? 'text-muted-foreground' : 'text-emerald-400'
+              }>
+                {tile.building.onFire ? '着火中' :
+                 isUnderConstruction ? `施工中 ${Math.floor(tile.building.constructionProgress ?? 0)}%` :
+                 tile.building.abandoned ? '已废弃' : '运转中'}
+              </span>
+            </div>
+            {buildingDescription && (
+              <p className="text-muted-foreground leading-relaxed">{m(buildingDescription as Parameters<typeof m>[0])}</p>
+            )}
+            {effectSummary.length > 0 && (
+              <ul className="space-y-0.5 text-sky-300/90">
+                {effectSummary.map((line, idx) => (
+                  <li key={idx}>• {line}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
         
@@ -208,6 +308,72 @@ export function TileInfoPanel({
             {Math.round(tile.pollution)}%
           </span>
         </div>
+
+        <Separator />
+        <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1">写实指标</div>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">可达性 A</span>
+            <span className="font-mono">{realismInfo.accessibility ?? '—'}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">噪声 N</span>
+            <span className="font-mono">{realismInfo.noise ?? '—'}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">开发评分 S</span>
+            <span className="font-mono">{realismInfo.developScore ?? '—'}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">地价 L</span>
+            <span className="font-mono">{Math.round(tile.landValue)}</span>
+          </div>
+        </div>
+        <div className="flex justify-between text-xs">
+          <span className="text-muted-foreground">
+            最近服务 ETA{realismInfo.nearestEtaType ? `（${etaTypeName[realismInfo.nearestEtaType] ?? realismInfo.nearestEtaType}）` : ''}
+          </span>
+          <span className="font-mono">
+            {realismInfo.nearestEta !== null
+              ? `${realismInfo.nearestEta.toFixed(1)} 分钟 · η ${(realismInfo.nearestEtaFactor * 100).toFixed(0)}%`
+              : '—'}
+          </span>
+        </div>
+        {realismInfo.satisfaction && (
+          <div className="flex justify-between text-xs">
+            <span className="text-muted-foreground">居住满意度</span>
+            <span className="font-mono">
+              {realismInfo.satisfaction.score}（通勤 {realismInfo.satisfaction.commuteMin} 分）
+            </span>
+          </div>
+        )}
+        {tile.zone !== 'none' && (
+          <div className="text-xs">
+            <div className="flex justify-between gap-2">
+              <span className="text-muted-foreground">开发申请</span>
+              <span
+                className={
+                  !realismInfo.devApp
+                    ? 'text-muted-foreground'
+                    : realismInfo.devApp.status === 'rejected'
+                      ? 'text-red-400'
+                      : realismInfo.devApp.status === 'built'
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                }
+              >
+                {realismInfo.devApp
+                  ? `${devStatusName[realismInfo.devApp.status]}${realismInfo.devApp.score !== undefined ? `（S=${realismInfo.devApp.score}）` : ''}`
+                  : '暂无申请'}
+              </span>
+            </div>
+            {realismInfo.devApp?.rejectReason && (
+              <p className="text-[10px] text-red-400/90 mt-0.5 leading-relaxed">
+                原因：{realismInfo.devApp.rejectReason}
+              </p>
+            )}
+          </div>
+        )}
         
         {tile.building.onFire && (
           <>

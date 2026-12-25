@@ -36,6 +36,29 @@ function getSidewalkYOffset(direction: 'north' | 'south' | 'east' | 'west', side
 }
 
 /**
+ * 按当前所在道路类型计算行人的横向法向偏移与屏幕纵向微调。
+ * 普通机动车道：±10px 走在两侧人行道；慢行道：收窄偏移走在铺装路面内，并与骑行者错开。
+ */
+function getPedestrianLateralOffsets(
+  direction: 'north' | 'south' | 'east' | 'west',
+  sidewalkSide: 'left' | 'right',
+  roadType: string | null | undefined
+): { offset: number; yOffset: number } {
+  if (roadType === 'pedestrian_path' || roadType === 'cobblestone_road') {
+    // 行人走中间偏两侧，外侧留给自行车贴边慢骑
+    return { offset: sidewalkSide === 'left' ? -1.8 : 1.8, yOffset: 0 };
+  }
+  if (roadType === 'bike_lane') {
+    // 绿道较窄：行人贴边行走，把中间留给自行车和电动车
+    return { offset: sidewalkSide === 'left' ? -2.4 : 2.4, yOffset: 0 };
+  }
+  return {
+    offset: sidewalkSide === 'left' ? -10 : 10,
+    yOffset: getSidewalkYOffset(direction, sidewalkSide),
+  };
+}
+
+/**
  * Draw hair/ponytail on a pedestrian
  * @param pedId - Pedestrian ID for consistent hair color (avoids flickering)
  */
@@ -78,8 +101,13 @@ export function drawPedestrians(
   pedestrians: Pedestrian[],
   viewBounds: { viewLeft: number; viewTop: number; viewRight: number; viewBottom: number },
   zoom: number = 1.0,
-  filterMode: PedestrianFilterMode = 'all'
+  filterMode: PedestrianFilterMode = 'all',
+  getTileTypeAt?: (x: number, y: number) => string | null | undefined
 ): void {
+  const getOffsetsForPed = (ped: Pedestrian): { offset: number; yOffset: number } => {
+    const type = getTileTypeAt ? getTileTypeAt(ped.tileX, ped.tileY) : undefined;
+    return getPedestrianLateralOffsets(ped.direction, ped.sidewalkSide, type);
+  };
   // Get only visible pedestrians (not inside buildings)
   let visiblePedestrians = getVisiblePedestrians(pedestrians);
   
@@ -145,8 +173,7 @@ export function drawPedestrians(
       const roadCenterX = roadX + TILE_WIDTH / 2;
       const roadCenterY = roadY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[ped.direction];
-      const sidewalkOffset = ped.sidewalkSide === 'left' ? -10 : 10;
-      const yOffset = getSidewalkYOffset(ped.direction, ped.sidewalkSide);
+      const { offset: sidewalkOffset, yOffset } = getOffsetsForPed(ped);
       
       // Starting position is at the edge of the road tile (progress=1) on the sidewalk
       const startX = roadCenterX + meta.vec.dx + meta.normal.nx * sidewalkOffset;
@@ -183,9 +210,7 @@ export function drawPedestrians(
       const centerX = screenX + TILE_WIDTH / 2;
       const centerY = screenY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[ped.direction];
-      const sidewalkOffset = ped.sidewalkSide === 'left' ? -10 : 10;
-      // Y offset depends on direction AND which side of road to stay on sidewalk
-      const yOffset = getSidewalkYOffset(ped.direction, ped.sidewalkSide);
+      const { offset: sidewalkOffset, yOffset } = getOffsetsForPed(ped);
       pedX = centerX + meta.vec.dx * ped.progress + meta.normal.nx * sidewalkOffset + ped.activityOffsetX;
       pedY = centerY + meta.vec.dy * ped.progress + meta.normal.ny * sidewalkOffset + ped.activityOffsetY + yOffset;
     } else if (ped.state === 'idle') {
@@ -194,9 +219,7 @@ export function drawPedestrians(
       const centerX = screenX + TILE_WIDTH / 2;
       const centerY = screenY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[ped.direction];
-      const sidewalkOffset = ped.sidewalkSide === 'left' ? -10 : 10;
-      // Y offset depends on direction AND which side of road to stay on sidewalk
-      const yOffset = getSidewalkYOffset(ped.direction, ped.sidewalkSide);
+      const { offset: sidewalkOffset, yOffset } = getOffsetsForPed(ped);
       pedX = centerX + meta.vec.dx * ped.progress + meta.normal.nx * sidewalkOffset;
       pedY = centerY + meta.vec.dy * ped.progress + meta.normal.ny * sidewalkOffset + yOffset;
     } else {
@@ -205,9 +228,7 @@ export function drawPedestrians(
       const centerX = screenX + TILE_WIDTH / 2;
       const centerY = screenY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[ped.direction];
-      const sidewalkOffset = ped.sidewalkSide === 'left' ? -10 : 10;
-      // Y offset depends on direction AND which side of road to stay on sidewalk
-      const yOffset = getSidewalkYOffset(ped.direction, ped.sidewalkSide);
+      const { offset: sidewalkOffset, yOffset } = getOffsetsForPed(ped);
       pedX = centerX + meta.vec.dx * ped.progress + meta.normal.nx * sidewalkOffset;
       pedY = centerY + meta.vec.dy * ped.progress + meta.normal.ny * sidewalkOffset + yOffset;
     }

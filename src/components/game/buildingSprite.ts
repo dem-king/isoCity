@@ -7,7 +7,7 @@
  */
 
 import { Building, BuildingType } from '@/types/game';
-import { SpritePack, getActiveSpritePack, getSpriteCoords, BUILDING_TO_SPRITE, SPRITE_VERTICAL_OFFSETS, SPRITE_HORIZONTAL_OFFSETS } from '@/lib/renderConfig';
+import { SpritePack, getActiveSpritePack, getDefaultBuildingStylePack, getPackForBuilding, getSpriteCoords } from '@/lib/renderConfig';
 import { getBuildingSize, requiresWaterAdjacency } from '@/lib/simulation';
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
 
@@ -110,6 +110,25 @@ export function selectSpriteSource(
   const constructionProgress = building.constructionProgress ?? 100;
   const isConstructionPhase = isUnderConstruction && constructionProgress >= 40;
   const isAbandoned = building.abandoned === true;
+
+  // 风格包解析：建筑自己的风格优先；只有风格包自带对应专用图集时才使用它，
+  // 否则回落到风格主表里的建筑，避免主题建筑突然变成原版美术。
+  const basePack = getDefaultBuildingStylePack();
+  const isThemedPack = activePack.id !== basePack.id;
+  const spriteKeyForType = activePack.buildingToSprite[buildingType];
+  const inMainSheet = !!spriteKeyForType && activePack.spriteOrder.includes(spriteKeyForType);
+  const usesOwnSheet = (src?: string, baseSrc?: string) => !!src && src !== baseSrc;
+  const themedConstruction = usesOwnSheet(activePack.constructionSrc, basePack.constructionSrc);
+  const themedAbandoned = usesOwnSheet(activePack.abandonedSrc, basePack.abandonedSrc);
+  const themedDense = usesOwnSheet(activePack.denseSrc, basePack.denseSrc);
+  const themedModern = usesOwnSheet(activePack.modernSrc, basePack.modernSrc) && activePack.modernSrc !== activePack.denseSrc;
+  const themedFarms = usesOwnSheet(activePack.farmsSrc, basePack.farmsSrc);
+  const themedShops = usesOwnSheet(activePack.shopsSrc, basePack.shopsSrc);
+  const themedStations = usesOwnSheet(activePack.stationsSrc, basePack.stationsSrc);
+  const themedServices = usesOwnSheet(activePack.servicesSrc, basePack.servicesSrc);
+  const themedInfrastructure = usesOwnSheet(activePack.infrastructureSrc, basePack.infrastructureSrc);
+  const themedMansions = usesOwnSheet(activePack.mansionsSrc, basePack.mansionsSrc);
+  const skipSharedVariant = isThemedPack && inMainSheet;
   
   // Check if this is a parks building
   const isParksBuilding = !!(activePack.parksBuildings && activePack.parksBuildings[buildingType]);
@@ -127,7 +146,8 @@ export function selectSpriteSource(
   // Only buildings drawn from the main sheet have a matching construction
   // cell; variant-only buildings (infrastructure, services, etc.) would resolve
   // to no cell at all, so they keep rendering their own sprite instead.
-  if (isConstructionPhase && activePack.constructionSrc && activePack.buildingToSprite[buildingType]) {
+  if (isConstructionPhase && activePack.constructionSrc && activePack.buildingToSprite[buildingType] &&
+      (!isThemedPack || themedConstruction)) {
     return {
       source: activePack.constructionSrc,
       variantType: 'construction',
@@ -136,7 +156,8 @@ export function selectSpriteSource(
   }
   
   // Abandoned buildings
-  if (isAbandoned && activePack.abandonedSrc && activePack.buildingToSprite[buildingType]) {
+  if (isAbandoned && activePack.abandonedSrc && activePack.buildingToSprite[buildingType] &&
+      (!isThemedPack || themedAbandoned)) {
     return {
       source: activePack.abandonedSrc,
       variantType: 'abandoned',
@@ -169,9 +190,11 @@ export function selectSpriteSource(
   }
   
   // Dense/Modern variants (combined pool for random selection)
-  if (activePack.denseSrc && activePack.denseVariants && activePack.denseVariants[buildingType]) {
-    const denseVariants = activePack.denseVariants[buildingType];
-    const modernVariants = activePack.modernSrc && activePack.modernVariants && activePack.modernVariants[buildingType]
+  if (activePack.denseSrc && activePack.denseVariants && activePack.denseVariants[buildingType] &&
+      (!isThemedPack || themedDense || themedModern)) {
+    const denseVariants = (!isThemedPack || themedDense) ? activePack.denseVariants[buildingType] : [];
+    const modernVariants = activePack.modernSrc && activePack.modernVariants && activePack.modernVariants[buildingType] &&
+                           (!isThemedPack || themedModern)
       ? activePack.modernVariants[buildingType]
       : [];
     
@@ -203,7 +226,8 @@ export function selectSpriteSource(
   }
   
   // Modern variants only (no dense)
-  if (activePack.modernSrc && activePack.modernVariants && activePack.modernVariants[buildingType]) {
+  if (activePack.modernSrc && activePack.modernVariants && activePack.modernVariants[buildingType] &&
+      (!isThemedPack || themedModern)) {
     const variants = activePack.modernVariants[buildingType];
     const totalOptions = 1 + variants.length;
     const seed = (tileX * 31 + tileY * 17) % totalOptions;
@@ -218,7 +242,8 @@ export function selectSpriteSource(
   }
   
   // Farm variants (low-density industrial)
-  if (activePack.farmsSrc && activePack.farmsVariants && activePack.farmsVariants[buildingType]) {
+  if (activePack.farmsSrc && activePack.farmsVariants && activePack.farmsVariants[buildingType] &&
+      (!isThemedPack || themedFarms)) {
     const variants = activePack.farmsVariants[buildingType];
     const totalOptions = 1 + variants.length;
     const seed = (tileX * 31 + tileY * 17) % totalOptions;
@@ -233,7 +258,8 @@ export function selectSpriteSource(
   }
   
   // Shop variants (low-density commercial)
-  if (activePack.shopsSrc && activePack.shopsVariants && activePack.shopsVariants[buildingType]) {
+  if (activePack.shopsSrc && activePack.shopsVariants && activePack.shopsVariants[buildingType] &&
+      (!isThemedPack || themedShops)) {
     const variants = activePack.shopsVariants[buildingType];
     const totalOptions = 1 + variants.length;
     const seed = (tileX * 31 + tileY * 17) % totalOptions;
@@ -248,7 +274,9 @@ export function selectSpriteSource(
   }
   
   // Station variants (rail stations)
-  if (activePack.stationsSrc && activePack.stationsVariants && activePack.stationsVariants[buildingType]) {
+  // rail_station 不在主表里，主题风格也继续用车站图集
+  if (activePack.stationsSrc && activePack.stationsVariants && activePack.stationsVariants[buildingType] &&
+      (!isThemedPack || !inMainSheet || themedStations)) {
     const variants = activePack.stationsVariants[buildingType];
     if (variants.length > 0) {
       const variantIndex = (tileX * 7 + tileY * 13) % variants.length;
@@ -261,7 +289,8 @@ export function selectSpriteSource(
   }
   
   // Services variants (level-based selection)
-  if (activePack.servicesSrc && activePack.servicesVariants && activePack.servicesVariants[buildingType]) {
+  if (activePack.servicesSrc && activePack.servicesVariants && activePack.servicesVariants[buildingType] &&
+      (!isThemedPack || !inMainSheet || themedServices)) {
     const variants = activePack.servicesVariants[buildingType];
     if (variants.length > 0) {
       // Use building.level (1-based) to select variant (0-based index)
@@ -276,7 +305,8 @@ export function selectSpriteSource(
   }
   
   // Infrastructure variants (level-based selection for utility buildings)
-  if (activePack.infrastructureSrc && activePack.infrastructureVariants && activePack.infrastructureVariants[buildingType]) {
+  if (activePack.infrastructureSrc && activePack.infrastructureVariants && activePack.infrastructureVariants[buildingType] &&
+      (!isThemedPack || !inMainSheet || themedInfrastructure)) {
     const variants = activePack.infrastructureVariants[buildingType];
     if (variants.length > 0) {
       const levelIndex = Math.max(0, Math.min(building.level - 1, variants.length - 1));
@@ -290,7 +320,8 @@ export function selectSpriteSource(
   
 
   // Mansion variants (alternate mansion designs)
-  if (activePack.mansionsSrc && activePack.mansionsVariants && activePack.mansionsVariants[buildingType]) {
+  if (activePack.mansionsSrc && activePack.mansionsVariants && activePack.mansionsVariants[buildingType] &&
+      (!isThemedPack || !inMainSheet || themedMansions)) {
     const variants = activePack.mansionsVariants[buildingType];
     const totalOptions = 1 + variants.length;
     const seed = (tileX * 31 + tileY * 17) % totalOptions;
@@ -788,9 +819,9 @@ export function calculateSpriteOffsets(
   } else if (activePack.buildingVerticalOffsets && buildingType in activePack.buildingVerticalOffsets) {
     verticalOffset = activePack.buildingVerticalOffsets[buildingType];
   } else {
-    const spriteKey = BUILDING_TO_SPRITE[buildingType];
-    if (spriteKey && SPRITE_VERTICAL_OFFSETS[spriteKey]) {
-      verticalOffset = SPRITE_VERTICAL_OFFSETS[spriteKey];
+    const spriteKey = activePack.buildingToSprite[buildingType];
+    if (spriteKey && activePack.verticalOffsets[spriteKey]) {
+      verticalOffset = activePack.verticalOffsets[spriteKey];
     }
   }
   
@@ -800,9 +831,9 @@ export function calculateSpriteOffsets(
   }
   
   // Horizontal offsets
-  const spriteKey = BUILDING_TO_SPRITE[buildingType];
-  if (spriteKey && SPRITE_HORIZONTAL_OFFSETS[spriteKey]) {
-    horizontalOffset = SPRITE_HORIZONTAL_OFFSETS[spriteKey];
+  const spriteKey = activePack.buildingToSprite[buildingType];
+  if (spriteKey && activePack.horizontalOffsets[spriteKey]) {
+    horizontalOffset = activePack.horizontalOffsets[spriteKey];
   }
   
   if (isParksBuilding && activePack.parksHorizontalOffsets && 
@@ -866,7 +897,7 @@ export function getSpriteRenderInfo(
     hasAdjacentRoad?: boolean;
     shouldFlipForRoad?: boolean;
   } = {},
-  activePack: SpritePack = getActiveSpritePack()
+  activePack: SpritePack = getPackForBuilding(building)
 ): SpriteRenderInfo | null {
   // Select sprite source
   const source = selectSpriteSource(buildingType, building, tileX, tileY, activePack);

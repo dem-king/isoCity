@@ -56,6 +56,8 @@ export interface RoadTypeMeta {
   laneWidthRatio: number;
   /** 机动车可通行（同时决定建筑是否把该路视为车行道路） */
   motor: boolean;
+  /** 自行车可通行（电动车额外受步行街禁行限制，见 isEBikeAllowedType） */
+  bike: boolean;
   /** 是否绘制人行道 / 路缘 */
   sidewalk: boolean;
   /** 是否叠加沥青颗粒、补丁、井盖等细节 */
@@ -70,6 +72,10 @@ export interface RoadTypeMeta {
   merges: boolean;
   /** 小地图颜色 */
   minimapColor: string;
+  /** 自由流速度 v_free（格/tick，写实交通 BPR 与 ETA 使用） */
+  freeSpeed: number;
+  /** 通行能力 q_cap（等效车辆/tick） */
+  capacity: number;
 }
 
 export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
@@ -78,6 +84,7 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     baseStroke: '#333333',
     laneWidthRatio: 0.14,
     motor: true,
+    bike: true,
     sidewalk: true,
     surfaceDetail: true,
     streetLamps: true,
@@ -85,12 +92,15 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: true,
     merges: true,
     minimapColor: '#6b7280',
+    freeSpeed: 10,
+    capacity: 20,
   },
   road_oneway: {
     baseColor: '#46484c',
     baseStroke: '#333333',
     laneWidthRatio: 0.11,
     motor: true,
+    bike: true,
     sidewalk: true,
     surfaceDetail: true,
     streetLamps: true,
@@ -98,6 +108,8 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: true,
     merges: false,
     minimapColor: '#8b95a5',
+    freeSpeed: 9,
+    capacity: 16,
   },
   highway: {
     baseColor: '#2c2f34',
@@ -105,6 +117,7 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     // 路面几乎铺满整个地块菱形，只留一圈窄窄的深色路缘，避免两侧大片空白
     laneWidthRatio: 0.44,
     motor: true,
+    bike: false,
     sidewalk: false,
     surfaceDetail: false,
     streetLamps: true,
@@ -112,12 +125,15 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: false,
     merges: false,
     minimapColor: '#374151',
+    freeSpeed: 18,
+    capacity: 60,
   },
   avenue: {
     baseColor: '#474b50',
     baseStroke: '#32363a',
     laneWidthRatio: 0.18,
     motor: true,
+    bike: true,
     sidewalk: true,
     surfaceDetail: true,
     streetLamps: true,
@@ -125,26 +141,32 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: true,
     merges: false,
     minimapColor: '#7c8698',
+    freeSpeed: 13,
+    capacity: 32,
   },
   cobblestone_road: {
-    // 直接铺在草地上，不画深色底边
+    // 直接铺在草地上的慢行景观街，不通机动车
     baseColor: '#56764d',
     baseStroke: '#3d5638',
     laneWidthRatio: 0.13,
-    motor: true,
+    motor: false,
+    bike: true,
     sidewalk: true,
     surfaceDetail: false,
     streetLamps: true,
-    crosswalks: true,
-    trafficLights: true,
+    crosswalks: false,
+    trafficLights: false,
     merges: false,
     minimapColor: '#a1887f',
+    freeSpeed: 3,
+    capacity: 8,
   },
   dirt_road: {
     baseColor: '#56764d',
     baseStroke: '#3d5638',
     laneWidthRatio: 0.115,
     motor: true,
+    bike: true,
     sidewalk: false,
     surfaceDetail: false,
     streetLamps: false,
@@ -152,12 +174,15 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: false,
     merges: false,
     minimapColor: '#b08968',
+    freeSpeed: 6,
+    capacity: 8,
   },
   bike_lane: {
     baseColor: '#56764d',
     baseStroke: '#3d5638',
     laneWidthRatio: 0.105,
     motor: false,
+    bike: true,
     sidewalk: false,
     surfaceDetail: false,
     streetLamps: false,
@@ -165,12 +190,15 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: false,
     merges: false,
     minimapColor: '#4ade80',
+    freeSpeed: 4,
+    capacity: 10,
   },
   road_ramp: {
     baseColor: '#3c3f44',
     baseStroke: '#2a2d31',
     laneWidthRatio: 0.15,
     motor: true,
+    bike: false,
     sidewalk: false,
     surfaceDetail: false,
     streetLamps: false,
@@ -178,6 +206,8 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: false,
     merges: false,
     minimapColor: '#94a3b8',
+    freeSpeed: 14,
+    capacity: 28,
   },
   pedestrian_path: {
     // 铺装步道同样直接坐落在草地上
@@ -185,6 +215,7 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     baseStroke: '#3d5638',
     laneWidthRatio: 0.18,
     motor: false,
+    bike: true,
     sidewalk: false,
     surfaceDetail: false,
     streetLamps: false,
@@ -192,6 +223,8 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     trafficLights: false,
     merges: false,
     minimapColor: '#d6c9a8',
+    freeSpeed: 2.5,
+    capacity: 12,
   },
 };
 
@@ -211,11 +244,40 @@ export function isRoadTool(tool: Tool | string | null | undefined): boolean {
 }
 
 /**
- * 是否为慢行道（非机动车专用）：自行车道、步行街。
+ * 是否为慢行道（非机动车专用）：自行车道、步行街、鹅卵石路。
  * 慢行道可以贴着机动车道并排走，但并排经过时不接入机动车道，也不会生成路口。
  */
 export function isSlowRoadType(type: BuildingType | string | null | undefined): boolean {
-  return type === 'bike_lane' || type === 'pedestrian_path';
+  return type === 'bike_lane' || type === 'pedestrian_path' || type === 'cobblestone_road';
+}
+
+export type NonMotorizedKind = 'bicycle' | 'ebike';
+
+/**
+ * 自行车可通行的地块类型（不含桥的轨道类型判断，桥由调用方确认非 rail）。
+ * 包含自行车道、步行街、鹅卵石路、普通/单行/林荫大道/泥土路；高速公路与匝道禁行。
+ */
+export function isBikeAllowedType(type: BuildingType | string | null | undefined): boolean {
+  if (type === 'bridge') return true;
+  return isRoadType(type) && ROAD_TYPE_META[type].bike;
+}
+
+/** 电动车可通行：与自行车一致，但步行街禁止电动车进入 */
+export function isEBikeAllowedType(type: BuildingType | string | null | undefined): boolean {
+  if (type === 'pedestrian_path') return false;
+  return isBikeAllowedType(type);
+}
+
+export function isNonMotorizedAllowedType(
+  type: BuildingType | string | null | undefined,
+  kind: NonMotorizedKind
+): boolean {
+  return kind === 'bicycle' ? isBikeAllowedType(type) : isEBikeAllowedType(type);
+}
+
+/** 行人可通行的道路类地块：所有普通道路与慢行道均可，高速公路与匝道除外 */
+export function isPedestrianWalkableType(type: BuildingType | string | null | undefined): boolean {
+  return isRoadType(type) && type !== 'highway' && type !== 'road_ramp';
 }
 
 /** 道路四个方向（与等距网格的四个相邻格对应） */

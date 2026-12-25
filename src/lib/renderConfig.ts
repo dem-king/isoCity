@@ -244,7 +244,7 @@ const DECOR_EXTRA_SHEETS: ExtraSpriteSheet[] = buildDecorExtraSheets();
 // ============================================================================
 const SPRITE_PACK_SPRITES4: SpritePack = {
   id: 'sprites4',
-  name: '默认主题',
+  name: '原版',
   src: '/assets/sprites_red_water_new.png',
   constructionSrc: '/assets/sprites_red_water_new_construction.png',
   abandonedSrc: '/assets/sprites_red_water_new_abandoned.png',
@@ -877,7 +877,7 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
 const SPRITE_PACK_SPRITES4_HARRY: SpritePack = {
   ...SPRITE_PACK_SPRITES4,
   id: 'sprites4-harry',
-  name: '哈利·波特主题',
+  name: '魔法学院',
   src: '/assets/sprites_red_water_new_harry.png',
   denseSrc: '/assets/sprites_red_water_new_harry_dense.png',
   modernSrc: '/assets/sprites_red_water_new_harry_dense.png',
@@ -896,7 +896,7 @@ const SPRITE_PACK_SPRITES4_HARRY: SpritePack = {
 const SPRITE_PACK_SPRITES4_CHINA: SpritePack = {
   ...SPRITE_PACK_SPRITES4,
   id: 'sprites4-china',
-  name: '中国风主题',
+  name: '中国风',
   src: '/assets/sprites_red_water_new_china.png',
   // Note: Uses same construction, abandoned, dense, and parks sheets as the default
   // If you have Chinese themed variants for those, update these paths:
@@ -961,6 +961,75 @@ export const SPRITE_PACKS: SpritePack[] = [
 
 // Default sprite pack ID
 export const DEFAULT_SPRITE_PACK_ID = 'sprites4';
+
+// ============================================================================
+// BUILDING STYLES (per-building artwork style)
+// ============================================================================
+// 不再用全局主题切换整城美术；每一栋建筑通过 Building.style 记录自己的风格 id。
+// 缺省（undefined）即原版风格。所有风格共用同一套 5x6 主表布局与偏移配置。
+// ============================================================================
+export const BUILDING_STYLES: SpritePack[] = SPRITE_PACKS;
+export const DEFAULT_BUILDING_STYLE_ID = DEFAULT_SPRITE_PACK_ID;
+export const BUILDING_STYLE_IDS: string[] = SPRITE_PACKS.map((pack) => pack.id);
+
+// 主表里存在的建筑类型（只有这些建筑在每套风格素材里都有对应外观）
+const STYLEABLE_BUILDING_TYPES = new Set(Object.keys(SPRITE_PACK_SPRITES4.buildingToSprite));
+
+/** 该建筑类型是否拥有多风格外观（主表上的建筑；水面等特殊元素除外） */
+export function supportsBuildingStyle(buildingType: string): boolean {
+  return buildingType !== 'water' && STYLEABLE_BUILDING_TYPES.has(buildingType);
+}
+
+/** 归一化风格 id：原版/非法值统一返回 undefined（存档里缺省即原版） */
+export function normalizeBuildingStyleId(styleId?: string | null): string | undefined {
+  if (!styleId || styleId === DEFAULT_BUILDING_STYLE_ID) return undefined;
+  return SPRITE_PACKS.some((pack) => pack.id === styleId) ? styleId : undefined;
+}
+
+/** 按风格 id 取风格包（缺省/非法值回落原版） */
+export function getBuildingStylePack(styleId?: string | null): SpritePack {
+  if (!styleId) return SPRITE_PACKS[0];
+  return SPRITE_PACKS.find((pack) => pack.id === styleId) || SPRITE_PACKS[0];
+}
+
+/** 取原版风格包（作为“是否覆盖了专用图集”的比较基准） */
+export function getDefaultBuildingStylePack(): SpritePack {
+  return SPRITE_PACKS[0];
+}
+
+/** 取某栋建筑应使用的风格包 */
+export function getPackForBuilding(building?: { style?: string } | null): SpritePack {
+  return getBuildingStylePack(building?.style);
+}
+
+/** 收集所有风格需要预加载的精灵图表路径（去重） */
+export function getAllBuildingStyleSheetPaths(): string[] {
+  const paths = new Set<string>();
+  for (const pack of SPRITE_PACKS) {
+    const list = [
+      pack.src,
+      pack.constructionSrc,
+      pack.abandonedSrc,
+      pack.denseSrc,
+      pack.modernSrc,
+      pack.parksSrc,
+      pack.parksConstructionSrc,
+      pack.farmsSrc,
+      pack.shopsSrc,
+      pack.stationsSrc,
+      pack.servicesSrc,
+      pack.infrastructureSrc,
+      pack.mansionsSrc,
+    ];
+    for (const src of list) {
+      if (src) paths.add(src);
+    }
+    for (const sheet of pack.extraSheets ?? []) {
+      if (sheet.src) paths.add(sheet.src);
+    }
+  }
+  return Array.from(paths);
+}
 
 // Get a sprite pack by ID
 export function getSpritePack(id: string): SpritePack {

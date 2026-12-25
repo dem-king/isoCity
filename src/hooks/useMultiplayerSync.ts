@@ -64,7 +64,7 @@ export function useMultiplayerSync() {
   const initialStateLoadedRef = useRef(false);
   
   // Batching for placements - use refs to avoid stale closures
-  const placementBufferRef = useRef<Array<{ x: number; y: number; tool: Tool }>>([]);
+  const placementBufferRef = useRef<Array<{ x: number; y: number; tool: Tool; style?: string }>>([]);
   const flushTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const multiplayerRef = useRef(multiplayer);
   
@@ -108,7 +108,7 @@ export function useMultiplayerSync() {
         // Save current tool, apply placement, restore tool
         const currentTool = game.state.selectedTool;
         game.setTool(action.tool as Tool);
-        game.placeAtTile(action.x, action.y, true); // isRemote = true
+        game.placeAtTile(action.x, action.y, true, action.style); // isRemote = true
         game.setTool(currentTool);
         break;
       }
@@ -118,7 +118,7 @@ export function useMultiplayerSync() {
         const originalTool = game.state.selectedTool;
         for (const placement of action.placements) {
           game.setTool(placement.tool as Tool);
-          game.placeAtTile(placement.x, placement.y, true); // isRemote = true
+          game.placeAtTile(placement.x, placement.y, true, placement.style); // isRemote = true
         }
         game.setTool(originalTool);
         break;
@@ -196,7 +196,7 @@ export function useMultiplayerSync() {
     if (placements.length === 1) {
       // Single placement - send as regular place action
       const p = placements[0];
-      mp.dispatchAction({ type: 'place', x: p.x, y: p.y, tool: p.tool });
+      mp.dispatchAction({ type: 'place', x: p.x, y: p.y, tool: p.tool, ...(p.style ? { style: p.style } : {}) });
     } else {
       // Multiple placements - send as batch
       mp.dispatchAction({ type: 'placeBatch', placements });
@@ -218,14 +218,14 @@ export function useMultiplayerSync() {
       return;
     }
     
-    game.setPlaceCallback(({ x, y, tool }: { x: number; y: number; tool: Tool }) => {
+    game.setPlaceCallback(({ x, y, tool, style }: { x: number; y: number; tool: Tool; style?: string }) => {
       if (tool === 'bulldoze') {
         // Bulldoze is sent immediately (not batched)
         flushPlacements(); // Flush any pending placements first
         multiplayer.dispatchAction({ type: 'bulldoze', x, y });
       } else if (tool !== 'select') {
         // Add to batch
-        placementBufferRef.current.push({ x, y, tool });
+        placementBufferRef.current.push({ x, y, tool, style });
         
         // Force flush if batch is large
         if (placementBufferRef.current.length >= BATCH_MAX_SIZE) {
@@ -306,11 +306,11 @@ export function useMultiplayerSync() {
 
   // Helper to broadcast a placement action
   // Uses object parameter to prevent accidental coordinate swapping
-  const broadcastPlace = useCallback(({ x, y, tool }: { x: number; y: number; tool: Tool }) => {
+  const broadcastPlace = useCallback(({ x, y, tool, style }: { x: number; y: number; tool: Tool; style?: string }) => {
     if (tool === 'bulldoze') {
       broadcastAction({ type: 'bulldoze', x, y });
     } else if (tool !== 'select') {
-      broadcastAction({ type: 'place', x, y, tool });
+      broadcastAction({ type: 'place', x, y, tool, ...(style ? { style } : {}) });
     }
   }, [broadcastAction]);
 

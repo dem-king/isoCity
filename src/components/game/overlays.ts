@@ -85,15 +85,45 @@ export const OVERLAY_CONFIG: Record<OverlayMode, OverlayConfig> = {
     activeColor: 'bg-yellow-500',
     hoverColor: 'hover:bg-yellow-600',
   },
+  traffic: {
+    label: '拥堵',
+    title: '交通拥堵（flow / capacity 与 BPR 速度）',
+    activeColor: 'bg-rose-500',
+    hoverColor: 'hover:bg-rose-600',
+  },
+  landValue: {
+    label: '地价',
+    title: '地价分布（可达性/环境/噪声）',
+    activeColor: 'bg-emerald-500',
+    hoverColor: 'hover:bg-emerald-600',
+  },
+  noise: {
+    label: '噪声',
+    title: '噪声场（交通与工业噪声源）',
+    activeColor: 'bg-orange-500',
+    hoverColor: 'hover:bg-orange-600',
+  },
+  accessibility: {
+    label: '可达',
+    title: '可达性（就业/商业/学校/站点/公园）',
+    activeColor: 'bg-sky-500',
+    hoverColor: 'hover:bg-sky-600',
+  },
 };
 
 /** Map of building tools to their corresponding overlay mode */
 export const TOOL_TO_OVERLAY_MAP: Record<string, OverlayMode> = {
   power_plant: 'power',
+  nuclear_plant: 'power',
+  green_energy_plant: 'power',
   water_tower: 'water',
+  water_treatment: 'water',
+  water_recycling: 'water',
+  desalination_plant: 'water',
   fire_station: 'fire',
   police_station: 'police',
   hospital: 'health',
+  sewage_treatment: 'health',
   school: 'education',
   university: 'education',
   subway_station: 'subway',
@@ -179,6 +209,43 @@ export function getOverlayFillStyle(
       if (!needsCoverage) return NO_OVERLAY;
       return coverage.education > 0 ? NO_OVERLAY : UNCOVERED_WARNING;
 
+    case 'traffic': {
+      // 只有道路/桥显示拥堵着色：绿 -> 黄 -> 红
+      const isRoadTile = isRoadType(tile.building.type) || tile.building.type === 'bridge';
+      if (!isRoadTile) return NO_OVERLAY;
+      const ratio = Math.max(0, Math.min(1, (tile.traffic ?? 0) / 1.2));
+      const r = Math.round(34 + ratio * 205);
+      const g = Math.round(197 - ratio * 130);
+      const b = Math.round(94 - ratio * 60);
+      return `rgba(${r}, ${g}, ${b}, 0.72)`;
+    }
+
+    case 'landValue': {
+      if (tile.building.type === 'water') return NO_OVERLAY;
+      const t = Math.max(0, Math.min(1, ((tile.landValue ?? 50) - 10) / 90));
+      // 低地价冷色（蓝灰） → 高地价暖金色
+      const r = Math.round(70 + t * 180);
+      const g = Math.round(110 + t * 110);
+      const b = Math.round(190 - t * 140);
+      return `rgba(${r}, ${g}, ${b}, 0.55)`;
+    }
+
+    case 'noise': {
+      if (tile.building.type === 'water') return NO_OVERLAY;
+      const n = Math.max(0, Math.min(100, tile.sim?.noise ?? 0));
+      if (n < 4) return NO_OVERLAY;
+      const t = n / 100;
+      return `rgba(${Math.round(250)}, ${Math.round(204 - t * 150)}, ${Math.round(21)}, ${(0.12 + t * 0.55).toFixed(3)})`;
+    }
+
+    case 'accessibility': {
+      if (tile.building.type === 'water') return NO_OVERLAY;
+      const a = Math.max(0, Math.min(100, tile.sim?.accessibility ?? 0));
+      if (a < 1) return NO_OVERLAY;
+      const t = a / 100;
+      return `rgba(56, 189, 248, ${(0.08 + t * 0.62).toFixed(3)})`;
+    }
+
     case 'subway':
       // Underground view overlay - keep existing behavior
       return tile.hasSubway
@@ -201,7 +268,8 @@ export function getOverlayForTool(tool: string): OverlayMode {
 
 /** List of all overlay modes (for iteration) */
 export const OVERLAY_MODES: OverlayMode[] = [
-  'none', 'power', 'water', 'fire', 'police', 'health', 'education', 'subway'
+  'none', 'power', 'water', 'fire', 'police', 'health', 'education', 'subway',
+  'traffic', 'landValue', 'noise', 'accessibility',
 ];
 
 // ============================================================================
@@ -211,13 +279,17 @@ export const OVERLAY_MODES: OverlayMode[] = [
 /** Map overlay modes to their corresponding service building types */
 export const OVERLAY_TO_BUILDING_TYPES: Record<OverlayMode, string[]> = {
   none: [],
-  power: ['power_plant'],
-  water: ['water_tower'],
+  power: ['power_plant', 'nuclear_plant', 'green_energy_plant'],
+  water: ['water_tower', 'water_treatment', 'water_recycling', 'desalination_plant'],
   fire: ['fire_station'],
   police: ['police_station'],
-  health: ['hospital'],
+  health: ['hospital', 'sewage_treatment'],
   education: ['school', 'university'],
   subway: ['subway_station'],
+  traffic: [],
+  landValue: [],
+  noise: [],
+  accessibility: [],
 };
 
 /** Overlay circle stroke colors (light/visible colors) */
@@ -230,6 +302,10 @@ export const OVERLAY_CIRCLE_COLORS: Record<OverlayMode, string> = {
   health: 'rgba(134, 239, 172, 0.8)',  // Light green
   education: 'rgba(196, 181, 253, 0.8)', // Light purple
   subway: 'rgba(253, 224, 71, 0.8)',   // Yellow
+  traffic: 'transparent',
+  landValue: 'transparent',
+  noise: 'transparent',
+  accessibility: 'transparent',
 };
 
 /** Building highlight glow colors */
@@ -242,6 +318,10 @@ export const OVERLAY_HIGHLIGHT_COLORS: Record<OverlayMode, string> = {
   health: 'rgba(34, 197, 94, 1)',      // Green
   education: 'rgba(168, 85, 247, 1)',  // Purple
   subway: 'rgba(234, 179, 8, 1)',      // Yellow
+  traffic: 'transparent',
+  landValue: 'transparent',
+  noise: 'transparent',
+  accessibility: 'transparent',
 };
 
 /** Overlay circle fill colors (subtle, for area visibility) */
@@ -254,4 +334,8 @@ export const OVERLAY_CIRCLE_FILL_COLORS: Record<OverlayMode, string> = {
   health: 'rgba(134, 239, 172, 0.12)',
   education: 'rgba(196, 181, 253, 0.12)',
   subway: 'rgba(253, 224, 71, 0.12)',
+  traffic: 'transparent',
+  landValue: 'transparent',
+  noise: 'transparent',
+  accessibility: 'transparent',
 };

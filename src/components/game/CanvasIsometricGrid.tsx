@@ -6,7 +6,7 @@ import { useGame } from '@/context/GameContext';
 import { TOOL_INFO, Tile, Building, BuildingType, AdjacentCity, Tool } from '@/types/game';
 import { getBuildingSize, requiresWaterAdjacency, getWaterAdjacency } from '@/lib/simulation';
 import { FireIcon, SafetyIcon } from '@/components/ui/Icons';
-import { getActiveSpritePack } from '@/lib/renderConfig';
+import { BUILDING_STYLES, getBuildingStylePack, getDefaultBuildingStylePack, getAllBuildingStyleSheetPaths } from '@/lib/renderConfig';
 import { selectSpriteSource, hasBuildingSprite, calculateSpriteCoords, calculateSpriteScale, calculateSpriteOffsets } from '@/components/game/buildingSprite';
 
 // Import shadcn components
@@ -85,6 +85,7 @@ import { SERVICE_CONFIG, SERVICE_RANGE_INCREASE_PER_LEVEL } from '@/lib/simulati
 import { drawPlaceholderBuilding } from '@/components/game/placeholders';
 import { loadImage, loadSpriteImage, onImageLoaded, getCachedImage } from '@/components/game/imageLoader';
 import { TileInfoPanel } from '@/components/game/panels';
+import { buildingName, zoneName } from '@/lib/zh';
 import {
   findMarinasAndPiers,
   findAdjacentWaterTile,
@@ -93,6 +94,7 @@ import {
 } from '@/components/game/gridFinders';
 import { drawAirplanes as drawAirplanesUtil, drawHelicopters as drawHelicoptersUtil, drawSeaplanes as drawSeaplanesUtil } from '@/components/game/drawAircraft';
 import { useVehicleSystems, VehicleSystemRefs, VehicleSystemState } from '@/components/game/vehicleSystems';
+import { useNonMotorizedSystem, NonMotorizedSystemRefs, NonMotorizedSystemState, NonMotorizedVehicle } from '@/components/game/nonMotorizedSystem';
 import { useBuildingHelpers } from '@/components/game/buildingHelpers';
 import { useAircraftSystems, AircraftSystemRefs, AircraftSystemState } from '@/components/game/aircraftSystems';
 import { useBargeSystem, BargeSystemRefs, BargeSystemState } from '@/components/game/bargeSystem';
@@ -191,8 +193,11 @@ function buildStraightPath(start: RoadPathPoint, end: RoadPathPoint, axis: 'h' |
 }
 
 // Canvas-based Isometric Grid - HIGH PERFORMANCE
+/** 外部（Home 键）请求复位视角时派发的全局事件 */
+export const RESET_VIEW_EVENT = 'isocity:reset-view';
+
 export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile, isMobile = false, navigationTarget, onNavigationComplete, onViewportChange, onBargeDelivery, viewRotation = 0, onRotateView, onCancel }: CanvasIsometricGridProps) {
-  const { state, latestStateRef, placeAtTile, finishTrackDrag, connectToCity, checkAndDiscoverCities, currentSpritePack, visualHour, setSpeed } = useGame();
+  const { state, latestStateRef, placeAtTile, finishTrackDrag, connectToCity, checkAndDiscoverCities, currentStyle, visualHour, setTool, blueprintStamp, stampBlueprintAt, beginUndoTransaction, endUndoTransaction, addNotification } = useGame();
   const { grid: worldGrid, gridSize, selectedTool, speed, adjacentCities, waterBodies, gameVersion } = state;
 
   // Keep the module-level rotation state in sync BEFORE anything below runs
@@ -222,22 +227,43 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const [offset, setOffset] = useState({ x: isMobile ? 200 : 620, y: isMobile ? 100 : 160 });
   const [isDragging, setIsDragging] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
-  const [isWheelZooming, setIsWheelZooming] = useState(false); // State to trigger re-render when wheel zooming stops
   const isPanningRef = useRef(false); // Ref for animation loop to check panning state
   const isPinchZoomingRef = useRef(false); // Ref for animation loop to check pinch zoom state
-  const isWheelZoomingRef = useRef(false); // Ref for animation loop to check desktop wheel zoom state
-  const wheelZoomTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // Timeout to detect end of wheel zoom
+  const isWheelZoomingRef = useRef(false); // Kept for lighting system compatibility; wheel zoom no longer blanks lighting
   const zoomRef = useRef(isMobile ? 0.6 : 1); // Ref for animation loop to check zoom level
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const panCandidateRef = useRef<{ startX: number; startY: number; gridX: number; gridY: number } | null>(null);
-  const rotateDragRef = useRef<{ lastX: number } | null>(null); // Right-button drag rotates the view
-  // 右键按下记录：未发生拖动时，松开视为“取消当前工具”
-  const rightClickRef = useRef<{ x: number; y: number; rotated: boolean } | null>(null);
-  // 空格键：轻按 = 暂停/继续；按住 + 左键拖动 = 平移视角
-  const spaceHeldRef = useRef(false);
-  const spacePanUsedRef = useRef(false);
-  const [isSpaceHeld, setIsSpaceHeld] = useState(false);
+  // 右键拖动：平移视角；未拖动直接松开 = 取消当前工具；Shift+右键拖动 = 旋转视角
+  const rightDragRef = useRef<{
+    startX: number;
+    startY: number;
+    dragStartX: number;
+    dragStartY: number;
+    mode: 'pending' | 'pan' | 'rotate';
+    lastRotateX: number;
+    rotated: boolean;
+  } | null>(null);
+  // 滚轮缩放平滑动画：每帧向目标缩放值插值，并让鼠标下的世界坐标保持不动
+  const wheelZoomRef = useRef<{
+    currentZoom: number;
+    currentOffset: { x: number; y: number };
+    targetZoom: number;
+    anchorWorldX: number;
+    anchorWorldY: number;
+    mouseX: number;
+    mouseY: number;
+    rafId: number | null;
+  } | null>(null);
   const [hoveredTile, setHoveredTile] = useState<{ x: number; y: number } | null>(null);
+  // 悬停已有建筑 300ms 后显示的信息卡（仅选择模式）
+  const [hoveredBuilding, setHoveredBuilding] = useState<{
+    x: number;
+    y: number;
+    type: BuildingType;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  const pointerClientRef = useRef({ x: 0, y: 0 });
   const [hoveredIncident, setHoveredIncident] = useState<{
     x: number;
     y: number;
@@ -326,6 +352,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const cloudsRef = useRef<Cloud[]>([]);
   const cloudIdRef = useRef(0);
   const cloudSpawnTimerRef = useRef(0);
+
+  // Non-motorized vehicle system refs (bicycles & e-bikes)
+  const nonMotorizedVehiclesRef = useRef<NonMotorizedVehicle[]>([]);
+  const nonMotorizedIdRef = useRef(0);
+  const nonMotorizedSpawnTimerRef = useRef(0);
 
   // Traffic light system timer (cumulative time for cycling through states)
   const trafficLightTimerRef = useRef(0);
@@ -457,6 +488,27 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     drawEmergencyVehicles,
     drawIncidentIndicators,
   } = useVehicleSystems(vehicleSystemRefs, vehicleSystemState);
+
+  // Non-motorized system (bicycles & e-bikes on bike lanes, slow streets and road shoulders)
+  const nonMotorizedSystemRefs: NonMotorizedSystemRefs = {
+    vehiclesRef: nonMotorizedVehiclesRef,
+    idRef: nonMotorizedIdRef,
+    spawnTimerRef: nonMotorizedSpawnTimerRef,
+    trafficLightTimerRef,
+    trainsRef,
+  };
+  const nonMotorizedSystemState: NonMotorizedSystemState = {
+    worldStateRef,
+    gridVersionRef,
+    state: {
+      stats: { population: state.stats.population },
+    },
+    isMobile,
+  };
+  const { updateNonMotorizedVehicles, drawNonMotorizedVehicles } = useNonMotorizedSystem(
+    nonMotorizedSystemRefs,
+    nonMotorizedSystemState
+  );
 
   // Use extracted aircraft systems
   const aircraftSystemRefs: AircraftSystemRefs = {
@@ -637,6 +689,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     pedestriansRef.current = [];
     pedestrianIdRef.current = 0;
     pedestrianSpawnTimerRef.current = 0;
+
+    // Clear non-motorized vehicles
+    nonMotorizedVehiclesRef.current = [];
+    nonMotorizedIdRef.current = 0;
+    nonMotorizedSpawnTimerRef.current = 0;
     
     // Clear aircraft
     airplanesRef.current = [];
@@ -765,14 +822,6 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright'].includes(key)) {
         pressed.add(key);
         e.preventDefault();
-      } else if (e.code === 'Space' || key === ' ') {
-        // 阻止页面滚动 / 触发聚焦按钮，空格由游戏接管
-        e.preventDefault();
-        if (!e.repeat) {
-          spaceHeldRef.current = true;
-          spacePanUsedRef.current = false;
-          setIsSpaceHeld(true);
-        }
       } else if (key === '+' || key === '=' || key === '-' || key === '_') {
         e.preventDefault();
         zoomByFactor(key === '+' || key === '=' ? 1.2 : 1 / 1.2);
@@ -782,31 +831,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     const handleKeyUp = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       pressed.delete(key);
-
-      if (e.code === 'Space' || key === ' ') {
-        if (!spaceHeldRef.current) return;
-        e.preventDefault();
-        spaceHeldRef.current = false;
-        setIsSpaceHeld(false);
-        // 弹窗打开时只重置状态，不切换暂停
-        if (isDialogOpen()) return;
-        // 轻按空格（未用于拖动平移）=> 暂停 / 继续
-        if (!spacePanUsedRef.current) {
-          const currentSpeed = latestStateRef.current?.speed ?? 0;
-          setSpeed(currentSpeed === 0 ? 1 : 0);
-        }
-        spacePanUsedRef.current = false;
-      }
     };
 
     // 窗口失焦时清空按键状态，避免按键“卡住”
     const handleBlur = () => {
       pressed.clear();
-      if (spaceHeldRef.current) {
-        spaceHeldRef.current = false;
-        spacePanUsedRef.current = false;
-        setIsSpaceHeld(false);
-      }
     };
 
     let animationFrameId = 0;
@@ -857,7 +886,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       cancelAnimationFrame(animationFrameId);
       pressed.clear();
     };
-  }, [setSpeed, latestStateRef]);
+  }, []);
 
   // Find marinas and piers (uses imported utility)
   const findMarinasAndPiersCallback = useCallback(() => {
@@ -1048,71 +1077,44 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     return unsubscribe;
   }, []);
   
-  // Load sprite sheets on mount and when sprite pack changes
-  // This now runs in background - rendering starts immediately with placeholders
+  // 预加载所有风格的精灵图：每栋建筑都可能使用任意风格，
+  // 所以原版主表与其余风格/专用图集都要在后台加载完（渐进加载，不阻塞首帧）。
   useEffect(() => {
-    // Load images progressively - each will trigger a re-render when ready
-    // Priority: main sprite sheet first, then water, then secondary sheets
-    
-    // High priority - main sprite sheet
-    loadSpriteImage(currentSpritePack.src, true).catch(console.error);
-    
-    // High priority - water texture
+    const basePack = getDefaultBuildingStylePack();
+    // 高优先级：原版主表 + 当前画笔风格主表 + 水面
+    loadSpriteImage(basePack.src, true).catch(console.error);
+    if (currentStyle.src !== basePack.src) {
+      loadSpriteImage(currentStyle.src, true).catch(console.error);
+    }
     loadImage(WATER_ASSET_PATH).catch(console.error);
-    
-    // Medium priority - load secondary sheets after a small delay
-    // This allows the main content to render first
+
     const loadSecondarySheets = () => {
-      if (currentSpritePack.constructionSrc) {
-        loadSpriteImage(currentSpritePack.constructionSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.abandonedSrc) {
-        loadSpriteImage(currentSpritePack.abandonedSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.denseSrc) {
-        loadSpriteImage(currentSpritePack.denseSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.parksSrc) {
-        loadSpriteImage(currentSpritePack.parksSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.parksConstructionSrc) {
-        loadSpriteImage(currentSpritePack.parksConstructionSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.farmsSrc) {
-        loadSpriteImage(currentSpritePack.farmsSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.shopsSrc) {
-        loadSpriteImage(currentSpritePack.shopsSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.stationsSrc) {
-        loadSpriteImage(currentSpritePack.stationsSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.modernSrc) {
-        loadSpriteImage(currentSpritePack.modernSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.servicesSrc) {
-        loadSpriteImage(currentSpritePack.servicesSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.infrastructureSrc) {
-        loadSpriteImage(currentSpritePack.infrastructureSrc, true).catch(console.error);
-      }
-      if (currentSpritePack.mansionsSrc) {
-        loadSpriteImage(currentSpritePack.mansionsSrc, true).catch(console.error);
-      }
-      // 附加精灵表（装饰元素）
-      if (currentSpritePack.extraSheets) {
-        for (const sheet of currentSpritePack.extraSheets) {
-          loadSpriteImage(sheet.src, true).catch(console.error);
+      const priority = new Set<string>([basePack.src, currentStyle.src]);
+      // 先加载所有风格的主表，再加载施工/废弃/高密/公园/服务/装饰等专用表
+      const orderedStyles = [
+        ...BUILDING_STYLES.filter((pack) => pack.id === currentStyle.id),
+        ...BUILDING_STYLES.filter((pack) => pack.id !== currentStyle.id),
+      ];
+      for (const pack of orderedStyles) {
+        const candidate = pack.src;
+        if (!priority.has(candidate)) {
+          priority.add(candidate);
+          loadSpriteImage(candidate, true).catch(console.error);
         }
       }
-      // Load airplane sprite sheet (always loaded, not dependent on sprite pack)
+      for (const path of getAllBuildingStyleSheetPaths()) {
+        if (priority.has(path)) continue;
+        priority.add(path);
+        loadSpriteImage(path, true).catch(console.error);
+      }
+      // Load airplane sprite sheet (always loaded, not dependent on sprite style)
       loadSpriteImage(AIRPLANE_SPRITE_SRC, false).catch(console.error);
     };
-    
-    // Load secondary sheets after 50ms to prioritize first paint
-    const timer = setTimeout(loadSecondarySheets, 50);
+
+    // 次要图集稍后加载，优先保证主画面首帧
+    const timer = setTimeout(loadSecondarySheets, 120);
     return () => clearTimeout(timer);
-  }, [currentSpritePack]);
+  }, [currentStyle]);
   
   // Building helper functions moved to buildingHelpers.ts
   
@@ -1595,7 +1597,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       
       // Check if this building type has a sprite anywhere in the active pack
       // (main sheet, parks, stations, services, infrastructure, variants, decor sheets)
-      const activePack = getActiveSpritePack();
+      // 每栋建筑按自己的风格包取图（缺省原版）
+      const activePack = getBuildingStylePack(tile.building.style);
       const hasTileSprite = hasBuildingSprite(buildingType, activePack);
       
       if (hasTileSprite) {
@@ -2016,11 +2019,15 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         // For other overlays, show buildings only
         const showOverlay =
           overlayMode !== 'none' &&
-          (overlayMode === 'subway' 
+          (overlayMode === 'subway'
             ? tile.building.type !== 'water'  // For subway mode, show all non-water tiles
-            : (tile.building.type !== 'grass' &&
-               tile.building.type !== 'water' &&
-               !isRoadType(tile.building.type)));
+            : overlayMode === 'traffic'
+              ? (isRoadType(tile.building.type) || tile.building.type === 'bridge')
+              : overlayMode === 'landValue' || overlayMode === 'noise' || overlayMode === 'accessibility'
+                ? tile.building.type !== 'water'
+                : (tile.building.type !== 'grass' &&
+                   tile.building.type !== 'water' &&
+                   !isRoadType(tile.building.type)));
         if (showOverlay) {
           overlayQueue.push({ screenX, screenY, tile });
         }
@@ -2331,7 +2338,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         }
         
         // Draw service radius circles and building highlights for the active overlay
-        if (overlayMode !== 'none' && overlayMode !== 'subway') {
+        if (overlayMode !== 'none' && overlayMode !== 'subway' && OVERLAY_TO_BUILDING_TYPES[overlayMode].length > 0) {
           const serviceBuildingTypes = OVERLAY_TO_BUILDING_TYPES[overlayMode];
           const circleColor = OVERLAY_CIRCLE_COLORS[overlayMode];
           const circleFillColor = OVERLAY_CIRCLE_FILL_COLORS[overlayMode];
@@ -2457,7 +2464,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       }
     };
   // PERF: hoveredTile and selectedTile removed from deps - now rendered on separate hover canvas layer
-  }, [worldGrid, viewGrid, viewRotation, gridSize, offset, zoom, overlayMode, imagesLoaded, imageLoadVersion, canvasSize, dragStartTile, dragEndTile, state.services, currentSpritePack, waterBodies, getTileMetadata, getViewBuildingSizeBound, showsDragGrid, isMobile, visualHour]);
+  }, [worldGrid, viewGrid, viewRotation, gridSize, offset, zoom, overlayMode, imagesLoaded, imageLoadVersion, canvasSize, dragStartTile, dragEndTile, state.services, currentStyle, waterBodies, getTileMetadata, getViewBuildingSizeBound, showsDragGrid, isMobile, visualHour]);
   
   // PERF: Lightweight hover/selection overlay - renders ONLY tile highlights
   // This runs frequently (on mouse move) but is extremely fast since it only draws simple shapes
@@ -2514,26 +2521,193 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       ctx.stroke();
     };
     
-    // Draw hovered tile highlight (with multi-tile preview for buildings)
+    // Draw hovered tile highlight + building ghost preview
     if (hoveredTile && hoveredTile.x >= 0 && hoveredTile.x < gridSize && hoveredTile.y >= 0 && hoveredTile.y < gridSize) {
       // Check if selectedTool is a building type (not a non-building tool)
       const nonBuildingTools: Tool[] = ['select', 'bulldoze', 'rail', 'subway', 'tree', 'zone_residential', 'zone_commercial', 'zone_industrial', 'zone_dezone', 'zone_water', 'zone_land'];
       const isBuildingTool = selectedTool && !isRoadTool(selectedTool) && !nonBuildingTools.includes(selectedTool);
-      
+
       if (isBuildingTool) {
-        // Get building size and draw preview for all tiles in footprint
         const buildingType = selectedTool as BuildingType;
         const buildingSize = getBuildingSize(buildingType);
-        
-        // Draw highlight for each tile in the building footprint
+        const toolCost = TOOL_INFO[selectedTool]?.cost ?? 0;
+        const affordable = toolCost <= 0 || state.stats.money >= toolCost;
+
+        // 近似合法性：footprint 全在地图内，且不是水面 / 已有建筑 / 多格建筑占位格
+        let footprintValid = affordable;
+        const isSingleTileBuilding = buildingSize.width === 1 && buildingSize.height === 1;
+        for (let dx = 0; dx < buildingSize.width; dx++) {
+          for (let dy = 0; dy < buildingSize.height; dy++) {
+            const tx = hoveredTile.x + dx;
+            const ty = hoveredTile.y + dy;
+            const tile = worldGrid[ty]?.[tx];
+            if (!tile) {
+              footprintValid = false;
+              continue;
+            }
+            const t = tile.building.type;
+            const isOpen = isSingleTileBuilding
+              ? t === 'grass' || t === 'tree' || t === 'rail' || isRoadType(t)
+              : t === 'grass' || t === 'tree';
+            if (!isOpen) footprintValid = false;
+          }
+        }
+
+        const fillColor = footprintValid ? 'rgba(34, 197, 94, 0.32)' : 'rgba(239, 68, 68, 0.32)';
+        const strokeColor = footprintValid ? '#22c55e' : '#ef4444';
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
         for (let dx = 0; dx < buildingSize.width; dx++) {
           for (let dy = 0; dy < buildingSize.height; dy++) {
             const tx = hoveredTile.x + dx;
             const ty = hoveredTile.y + dy;
             if (tx >= 0 && tx < gridSize && ty >= 0 && ty < gridSize) {
               const { screenX, screenY } = gridToScreen(tx, ty, 0, 0);
-              drawHighlight(screenX, screenY, undefined, undefined, tx, ty);
+              drawHighlight(screenX, screenY, fillColor, strokeColor, tx, ty);
+              minX = Math.min(minX, screenX);
+              maxX = Math.max(maxX, screenX + TILE_WIDTH);
+              minY = Math.min(minY, screenY);
+              maxY = Math.max(maxY, screenY + TILE_HEIGHT);
             }
+          }
+        }
+
+        // 真实建筑精灵半透明预览（精灵图还没加载出来时退回等距体块示意）
+        const drawGhostSprite = (): boolean => {
+          const activePack = currentStyle;
+          if (!hasBuildingSprite(buildingType, activePack)) return false;
+          const viewPos = worldToView(hoveredTile.x, hoveredTile.y, gridSize, viewRotation);
+          const ghostBuilding = {
+            type: buildingType,
+            level: 1,
+            constructionProgress: 100,
+            style: currentStyle.id,
+          } as unknown as Building;
+          const sourceInfo = selectSpriteSource(buildingType, ghostBuilding, viewPos.x, viewPos.y, activePack);
+          const sheet = getCachedImage(sourceInfo.source, true) || getCachedImage(sourceInfo.source);
+          if (!sheet) return false;
+          const sheetW = sheet.naturalWidth || sheet.width;
+          const sheetH = sheet.naturalHeight || sheet.height;
+          const coords = calculateSpriteCoords(buildingType, sourceInfo, sheetW, sheetH, activePack);
+          if (!coords) return false;
+          const scaleMultiplier = calculateSpriteScale(buildingType, sourceInfo, ghostBuilding, activePack);
+          const offsets = calculateSpriteOffsets(buildingType, sourceInfo, ghostBuilding, activePack);
+          const viewSize = getViewBuildingSize(buildingType, viewRotation);
+          const isMulti = viewSize.width > 1 || viewSize.height > 1;
+          const origin = gridToScreen(hoveredTile.x, hoveredTile.y, 0, 0);
+          let drawPosX = origin.screenX;
+          let drawPosY = origin.screenY;
+          if (isMulti) {
+            const frontX = viewSize.width - 1;
+            const frontY = viewSize.height - 1;
+            drawPosX += (frontX - frontY) * (TILE_WIDTH / 2);
+            drawPosY += (frontX + frontY) * (TILE_HEIGHT / 2);
+          }
+          const destWidth = TILE_WIDTH * 1.2 * scaleMultiplier;
+          const destHeight = destWidth * (coords.sh / coords.sw);
+          const drawX = drawPosX + TILE_WIDTH / 2 - destWidth / 2 + offsets.horizontal * TILE_WIDTH;
+          let verticalPush = isMulti
+            ? (viewSize.width + viewSize.height - 2) * TILE_HEIGHT * 0.25
+            : destHeight * 0.15;
+          verticalPush += offsets.vertical * TILE_HEIGHT;
+          const drawY = drawPosY + TILE_HEIGHT - destHeight + verticalPush;
+          ctx.save();
+          ctx.globalAlpha = footprintValid ? 0.62 : 0.28;
+          ctx.drawImage(
+            sheet,
+            coords.sx, coords.sy, coords.sw, coords.sh,
+            Math.round(drawX), Math.round(drawY),
+            Math.round(destWidth), Math.round(destHeight)
+          );
+          ctx.restore();
+          return true;
+        };
+        const spriteDrawn = Number.isFinite(minX) ? drawGhostSprite() : false;
+
+        // 等距"体块"幽灵预览（精灵图不可用时的占位）+ 费用气泡
+        if (Number.isFinite(minX)) {
+          const cx = (minX + maxX) / 2;
+          const cy = (minY + maxY) / 2;
+          const halfW = (maxX - minX) / 2;
+          const halfH = (maxY - minY) / 2;
+          const prismH = 16 + 8 * Math.max(buildingSize.width, buildingSize.height);
+
+          if (!spriteDrawn) {
+          ctx.save();
+          // 左侧面
+          ctx.beginPath();
+          ctx.moveTo(cx - halfW, cy - prismH);
+          ctx.lineTo(cx, cy + halfH - prismH);
+          ctx.lineTo(cx, cy + halfH);
+          ctx.lineTo(cx - halfW, cy);
+          ctx.closePath();
+          ctx.fillStyle = footprintValid ? 'rgba(56, 189, 148, 0.26)' : 'rgba(239, 68, 68, 0.24)';
+          ctx.fill();
+          // 右侧面
+          ctx.beginPath();
+          ctx.moveTo(cx, cy + halfH - prismH);
+          ctx.lineTo(cx + halfW, cy - prismH);
+          ctx.lineTo(cx + halfW, cy);
+          ctx.lineTo(cx, cy + halfH);
+          ctx.closePath();
+          ctx.fillStyle = footprintValid ? 'rgba(56, 189, 148, 0.16)' : 'rgba(239, 68, 68, 0.15)';
+          ctx.fill();
+          // 顶面
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - halfH - prismH);
+          ctx.lineTo(cx + halfW, cy - prismH);
+          ctx.lineTo(cx, cy + halfH - prismH);
+          ctx.lineTo(cx - halfW, cy - prismH);
+          ctx.closePath();
+          ctx.fillStyle = footprintValid ? 'rgba(255, 255, 255, 0.30)' : 'rgba(248, 113, 113, 0.30)';
+          ctx.fill();
+          ctx.strokeStyle = footprintValid ? 'rgba(255, 255, 255, 0.85)' : 'rgba(254, 202, 202, 0.9)';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          // 底部两条棱线
+          ctx.beginPath();
+          ctx.moveTo(cx - halfW, cy - halfH);
+          ctx.lineTo(cx, cy + halfH);
+          ctx.lineTo(cx + halfW, cy - halfH);
+          ctx.stroke();
+          ctx.restore();
+          }
+
+          // 费用气泡（屏幕像素坐标绘制，避免随缩放变小）
+          const label = !affordable ? '资金不足' : toolCost > 0 ? `-$${toolCost.toLocaleString()}` : '';
+          if (label) {
+            ctx.save();
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const bubbleX = offset.x + cx * zoom;
+            const bubbleY = offset.y + (cy - halfH - prismH) * zoom - 10;
+            ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+            const textW = ctx.measureText(label).width;
+            const bw = textW + 14;
+            const bh = 20;
+            const bx = bubbleX - bw / 2;
+            const by = bubbleY - bh;
+            ctx.fillStyle = footprintValid && affordable ? 'rgba(6, 78, 59, 0.94)' : 'rgba(127, 29, 29, 0.94)';
+            ctx.beginPath();
+            const r = 6;
+            ctx.moveTo(bx + r, by);
+            ctx.lineTo(bx + bw - r, by);
+            ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
+            ctx.lineTo(bx + bw, by + bh - r);
+            ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
+            ctx.lineTo(bx + r, by + bh);
+            ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
+            ctx.lineTo(bx, by + r);
+            ctx.quadraticCurveTo(bx, by, bx + r, by);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, bubbleX, by + bh / 2 + 0.5);
+            ctx.restore();
           }
         }
       } else {
@@ -2666,7 +2840,26 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }, [hoveredTile, selectedTile, selectedTool, offset, zoom, gridSize, worldGrid, isDragging, dragStartTile, dragEndTile, roadDrawDirection, viewRotation]);
+  }, [hoveredTile, selectedTile, selectedTool, offset, zoom, gridSize, worldGrid, isDragging, dragStartTile, dragEndTile, roadDrawDirection, viewRotation, state.stats.money, currentStyle, imageLoadVersion]);
+
+  // 悬停已有建筑 300ms 后显示轻量信息卡（仅选择模式、非拖动时）
+  useEffect(() => {
+    if (isMobile || selectedTool !== 'select' || !hoveredTile || isDragging || isPanning) return;
+    const tile = worldGrid[hoveredTile.y]?.[hoveredTile.x];
+    const type = tile?.building.type;
+    if (!tile || !type) return;
+    if (type === 'grass' || type === 'water' || type === 'empty' || type === 'tree' || type === 'rail' || isRoadType(type)) return;
+    const timer = window.setTimeout(() => {
+      setHoveredBuilding({
+        x: hoveredTile.x,
+        y: hoveredTile.y,
+        type,
+        screenX: pointerClientRef.current.x,
+        screenY: pointerClientRef.current.y,
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [hoveredTile, selectedTool, worldGrid, isDragging, isPanning, isMobile]);
   
   // Animate decorative car traffic AND emergency vehicles on top of the base canvas
   useEffect(() => {
@@ -2716,6 +2909,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         updateCrimeIncidents(delta); // Update/decay crime incidents
         updateEmergencyVehicles(delta); // Update emergency vehicles!
         updatePedestrians(delta); // Update pedestrians (zoom-gated)
+        updateNonMotorizedVehicles(delta); // Update bicycles & e-bikes
         updateAirplanes(delta); // Update airplanes (airport required)
         updateHelicopters(delta); // Update helicopters (hospital/airport required)
         updateSeaplanes(delta); // Update seaplanes (bay/large water required)
@@ -2773,6 +2967,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         clearAirCanvas();
       } else {
         drawCars(ctx);
+        drawNonMotorizedVehicles(ctx); // Draw bicycles & e-bikes (below buildings, alongside cars)
         drawBuses(ctx);
         if (!skipSmallElements) {
           drawBoats(ctx); // Draw boats on water (skip when panning zoomed out on desktop)
@@ -2805,7 +3000,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     animationFrameId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animationFrameId);
   // PERF: Removed grid, gridSize, speed from deps - they're accessed via worldStateRef to avoid restarting animation on every tick
-  }, [canvasSize.width, canvasSize.height, updateCars, updateBuses, drawCars, drawBuses, spawnCrimeIncidents, updateCrimeIncidents, updateEmergencyVehicles, drawEmergencyVehicles, updatePedestrians, drawPedestrians, drawRecreationPedestrians, updateAirplanes, drawAirplanes, updateHelicopters, drawHelicopters, updateSeaplanes, drawSeaplanes, updateBoats, drawBoats, updateBarges, drawBarges, updateTrains, drawTrainsCallback, drawIncidentIndicators, updateFireworks, drawFireworks, updateSmog, drawSmog, updateClouds, drawClouds, visualHour, isMobile]);
+  }, [canvasSize.width, canvasSize.height, updateCars, updateBuses, drawCars, drawBuses, spawnCrimeIncidents, updateCrimeIncidents, updateEmergencyVehicles, drawEmergencyVehicles, updatePedestrians, drawPedestrians, drawRecreationPedestrians, updateNonMotorizedVehicles, drawNonMotorizedVehicles, updateAirplanes, drawAirplanes, updateHelicopters, drawHelicopters, updateSeaplanes, drawSeaplanes, updateBoats, drawBoats, updateBarges, drawBarges, updateTrains, drawTrainsCallback, drawIncidentIndicators, updateFireworks, drawFireworks, updateSmog, drawSmog, updateClouds, drawClouds, visualHour, isMobile]);
   
   // Day/Night cycle lighting rendering - extracted to useLightingSystem hook
   useLightingSystem({
@@ -2821,24 +3016,27 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     isPinchZoomingRef,
     isWheelZoomingRef,
     isPanning,
-    isWheelZooming,
+    isWheelZooming: false,
     viewRotation,
   });
   
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     if (e.button === 2) {
-      // Right-button drag rotates the camera view (one 90° step per swipe);
-      // a right click without dragging cancels the current tool.
-      rightClickRef.current = { x: e.clientX, y: e.clientY, rotated: false };
-      rotateDragRef.current = { lastX: e.clientX };
+      // 右键：拖动 = 平移视角；Shift+右键拖动 = 旋转视角；未拖动直接松开 = 取消当前工具
+      rightDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        dragStartX: e.clientX - offset.x,
+        dragStartY: e.clientY - offset.y,
+        mode: e.shiftKey ? 'rotate' : 'pending',
+        lastRotateX: e.clientX,
+        rotated: false,
+      };
       e.preventDefault();
       return;
     }
-    if (e.button === 1 || (e.button === 0 && (e.altKey || spaceHeldRef.current))) {
-      // 中键 / Alt+左键 / 空格+左键：拖动平移视角
-      if (spaceHeldRef.current) {
-        spacePanUsedRef.current = true;
-      }
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      // 中键 / Alt+左键：拖动平移视角
       setIsPanning(true);
       setDragStart({ x: e.clientX - offset.x, y: e.clientY - offset.y });
       panCandidateRef.current = null;
@@ -2861,6 +3059,15 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           return;
         }
 
+        if (blueprintStamp) {
+          // 蓝图印章模式：点击地块作为蓝图左上角
+          const res = stampBlueprintAt(blueprintStamp, gridX, gridY);
+          if (!res.ok) {
+            addNotification('无法放置蓝图', res.reason ?? '目标区域被占用', 'blueprint');
+          }
+          return;
+        }
+
         if (selectedTool === 'select') {
           const tile = worldGrid[gridY]?.[gridX];
           const isOpenTile = tile?.building.type === 'empty' ||
@@ -2880,12 +3087,15 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           }
         } else if (showsDragGrid) {
           panCandidateRef.current = null;
+          beginUndoTransaction('划定分区');
           // Start drag rectangle selection for zoning tools
           setDragStartTile({ x: gridX, y: gridY });
           setDragEndTile({ x: gridX, y: gridY });
           setIsDragging(true);
         } else if (supportsDragPlace) {
           panCandidateRef.current = null;
+          // 整次拖动（含连续笔刷）合并为一步撤销
+          beginUndoTransaction('城市编辑');
           // For roads, bulldoze, and other tools, start drag-to-place
           setDragStartTile({ x: gridX, y: gridY });
           setDragEndTile({ x: gridX, y: gridY });
@@ -2902,7 +3112,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         }
       }
     }
-  }, [offset, gridSize, selectedTool, placeAtTile, zoom, showsDragGrid, supportsDragPlace, setSelectedTile, findBuildingOrigin, worldGrid]);
+  }, [offset, gridSize, selectedTool, placeAtTile, zoom, showsDragGrid, supportsDragPlace, setSelectedTile, findBuildingOrigin, worldGrid, blueprintStamp, stampBlueprintAt, beginUndoTransaction, addNotification]);
   
   // Calculate camera bounds based on grid size
   const getMapBounds = useCallback((currentZoom: number, canvasW: number, canvasH: number) => {
@@ -2960,15 +3170,38 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   }, [navigationTarget, zoom, canvasSize.width, canvasSize.height, getMapBounds, onNavigationComplete]);
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    if (rotateDragRef.current) {
-      const ROTATE_DRAG_STEP = 56; // px of horizontal drag per 90° step
-      const dx = e.clientX - rotateDragRef.current.lastX;
-      if (Math.abs(dx) >= ROTATE_DRAG_STEP) {
-        // Drag the ground to the right -> city spins clockwise (view steps +1)
-        onRotateView?.(dx > 0 ? 1 : -1);
-        rotateDragRef.current.lastX = e.clientX;
-        if (rightClickRef.current) {
-          rightClickRef.current.rotated = true;
+    pointerClientRef.current = { x: e.clientX, y: e.clientY };
+    const rightDrag = rightDragRef.current;
+    if (rightDrag) {
+      // 按住 Shift 右键：旋转视角（每 56px 一步 90°）
+      if (rightDrag.mode === 'pending' && e.shiftKey) {
+        rightDrag.mode = 'rotate';
+        rightDrag.lastRotateX = e.clientX;
+      }
+      if (rightDrag.mode === 'pending') {
+        const movedX = e.clientX - rightDrag.startX;
+        const movedY = e.clientY - rightDrag.startY;
+        if (movedX * movedX + movedY * movedY >= PAN_DRAG_THRESHOLD * PAN_DRAG_THRESHOLD) {
+          rightDrag.mode = 'pan';
+          setIsPanning(true);
+        }
+      }
+      if (rightDrag.mode === 'pan') {
+        const newOffset = {
+          x: e.clientX - rightDrag.dragStartX,
+          y: e.clientY - rightDrag.dragStartY,
+        };
+        setOffset(clampOffset(newOffset, zoom));
+        return;
+      }
+      if (rightDrag.mode === 'rotate') {
+        const ROTATE_DRAG_STEP = 56; // px of horizontal drag per 90° step
+        const dx = e.clientX - rightDrag.lastRotateX;
+        if (Math.abs(dx) >= ROTATE_DRAG_STEP) {
+          // Drag the ground to the right -> city spins clockwise (view steps +1)
+          onRotateView?.(dx > 0 ? 1 : -1);
+          rightDrag.lastRotateX = e.clientX;
+          rightDrag.rotated = true;
         }
       }
       return;
@@ -3089,19 +3322,22 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   }, [isPanning, dragStart, offset, zoom, gridSize, isDragging, showsDragGrid, dragStartTile, selectedTool, supportsDragPlace, placeAtTile, clampOffset, worldGrid, onRotateView, roadDrawDirection]);
   
   const handleMouseUp = useCallback((e?: React.MouseEvent) => {
-    // 右键单击（未拖动旋转视角）=> 取消当前工具 / 关闭覆盖层 / 取消选中
-    if (rightClickRef.current) {
-      const info = rightClickRef.current;
-      rightClickRef.current = null;
-      if (!info.rotated && e) {
-        const dx = e.clientX - info.x;
-        const dy = e.clientY - info.y;
-        if (dx * dx + dy * dy <= 36) {
+    // 右键：拖动过（平移 / 旋转）就只结束拖动；没拖动直接松开 = 取消当前工具 / 关闭覆盖层 / 取消选中
+    const rightDrag = rightDragRef.current;
+    if (rightDrag) {
+      rightDragRef.current = null;
+      panCandidateRef.current = null;
+      const wasDragging = rightDrag.mode === 'pan' || rightDrag.rotated;
+      if (!wasDragging && e) {
+        const dx = e.clientX - rightDrag.startX;
+        const dy = e.clientY - rightDrag.startY;
+        if (dx * dx + dy * dy <= PAN_DRAG_THRESHOLD * PAN_DRAG_THRESHOLD) {
           onCancel?.();
         }
       }
+      setIsPanning(false);
+      return;
     }
-    rotateDragRef.current = null;
     if (panCandidateRef.current && !isPanning && selectedTool === 'select') {
       const { gridX, gridY } = panCandidateRef.current;
       panCandidateRef.current = null;
@@ -3160,6 +3396,16 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       }
     }
     
+    // 提交本次拖拽/点击的撤销事务（若期间没有任何实际改动则自动丢弃）
+    endUndoTransaction();
+
+    // Shift 单击：单次放置后自动回到选择工具
+    const isSingleTileClick = dragStartTile && dragEndTile &&
+      dragStartTile.x === dragEndTile.x && dragStartTile.y === dragEndTile.y;
+    if (e?.shiftKey && selectedTool !== 'select' && isSingleTileClick) {
+      setTool('select');
+    }
+
     // Clear drag state
     setIsDragging(false);
     setDragStartTile(null);
@@ -3172,56 +3418,106 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     if (!containerRef.current) {
       setHoveredTile(null);
     }
-  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, worldGrid, gridSize, onCancel]);
+  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, worldGrid, gridSize, onCancel, endUndoTransaction, setTool]);
   
   const handleWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
-    
+
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    
+
     // Mouse position relative to canvas (in screen pixels)
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
-    
-    // Calculate new zoom with proportional scaling for smoother feel
-    // Use smaller base delta (0.05) and scale by current zoom for consistent feel at all levels
-    const baseZoomDelta = 0.05;
-    const scaledDelta = baseZoomDelta * Math.max(0.5, zoom); // Scale with zoom, min 0.5x
-    const zoomDelta = e.deltaY > 0 ? -scaledDelta : scaledDelta;
-    const newZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom + zoomDelta));
-    
-    if (newZoom === zoom) return;
-    
-    // PERF: Track wheel zooming state to disable lights during zoom (like mobile pinch zoom)
-    if (!isWheelZoomingRef.current) {
-      isWheelZoomingRef.current = true;
-      setIsWheelZooming(true);
+
+    // deltaMode 归一化：0=像素，1=行，2=页；触控板捏合（ctrlKey）给更大的缩放系数
+    const rawDelta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    const intensity = e.ctrlKey ? 0.012 : 0.0016;
+
+    let anim = wheelZoomRef.current;
+    if (!anim) {
+      anim = {
+        currentZoom: zoom,
+        currentOffset: offset,
+        targetZoom: zoom,
+        anchorWorldX: 0,
+        anchorWorldY: 0,
+        mouseX,
+        mouseY,
+        rafId: null,
+      };
+      wheelZoomRef.current = anim;
     }
-    if (wheelZoomTimeoutRef.current) {
-      clearTimeout(wheelZoomTimeoutRef.current);
+
+    // 始终以"当前动画位置"为基准，重新锚定鼠标下方的世界坐标
+    anim.anchorWorldX = (mouseX - anim.currentOffset.x) / anim.currentZoom;
+    anim.anchorWorldY = (mouseY - anim.currentOffset.y) / anim.currentZoom;
+    anim.mouseX = mouseX;
+    anim.mouseY = mouseY;
+    anim.targetZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, anim.targetZoom * Math.exp(-rawDelta * intensity)));
+
+    if (anim.rafId !== null) return;
+    if (Math.abs(anim.targetZoom - anim.currentZoom) < 0.001) {
+      wheelZoomRef.current = null;
+      return;
     }
-    wheelZoomTimeoutRef.current = setTimeout(() => {
-      isWheelZoomingRef.current = false;
-      setIsWheelZooming(false); // Trigger re-render to restore lights
-    }, 150); // Wait 150ms after last wheel event to consider zooming complete
-    
-    // World position under the mouse before zoom
-    // screen = world * zoom + offset → world = (screen - offset) / zoom
-    const worldX = (mouseX - offset.x) / zoom;
-    const worldY = (mouseY - offset.y) / zoom;
-    
-    // After zoom, keep the same world position under the mouse
-    // mouseX = worldX * newZoom + newOffset.x → newOffset.x = mouseX - worldX * newZoom
-    const newOffsetX = mouseX - worldX * newZoom;
-    const newOffsetY = mouseY - worldY * newZoom;
-    
-    // Clamp to map bounds
-    const clampedOffset = clampOffset({ x: newOffsetX, y: newOffsetY }, newZoom);
-    
-    setOffset(clampedOffset);
-    setZoom(newZoom);
+
+    const step = () => {
+      const state = wheelZoomRef.current;
+      if (!state) return;
+      const nextZoomRaw = state.currentZoom + (state.targetZoom - state.currentZoom) * 0.3;
+      const done = Math.abs(state.targetZoom - nextZoomRaw) < 0.0015;
+      const nextZoom = done ? state.targetZoom : nextZoomRaw;
+      const nextOffset = clampOffset({
+        x: state.mouseX - state.anchorWorldX * nextZoom,
+        y: state.mouseY - state.anchorWorldY * nextZoom,
+      }, nextZoom);
+      state.currentZoom = nextZoom;
+      state.currentOffset = nextOffset;
+      setZoom(nextZoom);
+      setOffset(nextOffset);
+      if (done) {
+        state.rafId = null;
+        wheelZoomRef.current = null;
+      } else {
+        state.rafId = requestAnimationFrame(step);
+      }
+    };
+    anim.rafId = requestAnimationFrame(step);
   }, [zoom, offset, clampOffset]);
+
+  // 卸载时取消未完成的缩放动画
+  useEffect(() => {
+    return () => {
+      const anim = wheelZoomRef.current;
+      if (anim?.rafId != null) cancelAnimationFrame(anim.rafId);
+      wheelZoomRef.current = null;
+    };
+  }, []);
+
+  // Home 键 / 外部请求：视角复位（缩放 1x、地图居中）
+  useEffect(() => {
+    const handleResetView = () => {
+      const n = worldStateRef.current.gridSize || gridSize;
+      const centerTile = Math.floor(n / 2);
+      const { screenX, screenY } = gridToScreen(centerTile, centerTile, 0, 0);
+      const targetZoom = 1;
+      const centered = {
+        x: canvasSize.width / 2 - (screenX + TILE_WIDTH / 2) * targetZoom,
+        y: canvasSize.height / 2 - (screenY + TILE_HEIGHT / 2) * targetZoom,
+      };
+      const anim = wheelZoomRef.current;
+      if (anim?.rafId != null) cancelAnimationFrame(anim.rafId);
+      wheelZoomRef.current = null;
+      setZoom(targetZoom);
+      setOffset(clampOffset(centered, targetZoom));
+      // 视角跳变后旧的悬停位置已失效，避免残留幽灵/信息卡
+      setHoveredTile(null);
+      setHoveredBuilding(null);
+    };
+    window.addEventListener(RESET_VIEW_EVENT, handleResetView);
+    return () => window.removeEventListener(RESET_VIEW_EVENT, handleResetView);
+  }, [gridSize, canvasSize.width, canvasSize.height, clampOffset]);
 
   // Touch handlers for mobile
   const getTouchDistance = useCallback((touch1: React.Touch, touch2: React.Touch) => {
@@ -3325,7 +3621,12 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
             const { gridX, gridY } = screenToGridElevated(mouseX, mouseY, offset.x / zoom, offset.y / zoom);
 
             if (gridX >= 0 && gridX < gridSize && gridY >= 0 && gridY < gridSize) {
-              if (selectedTool === 'select') {
+              if (blueprintStamp) {
+                const res = stampBlueprintAt(blueprintStamp, gridX, gridY);
+                if (!res.ok) {
+                  addNotification('无法放置蓝图', res.reason ?? '目标区域被占用', 'blueprint');
+                }
+              } else if (selectedTool === 'select') {
                 const origin = findBuildingOrigin(gridX, gridY);
                 if (origin) {
                   setSelectedTile({ x: origin.originX, y: origin.originY });
@@ -3356,7 +3657,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       initialPinchDistanceRef.current = null;
       lastTouchCenterRef.current = null;
     }
-  }, [zoom, offset, gridSize, selectedTool, placeAtTile, setSelectedTile, findBuildingOrigin]);
+  }, [zoom, offset, gridSize, selectedTool, placeAtTile, setSelectedTile, findBuildingOrigin, blueprintStamp, stampBlueprintAt, addNotification]);
   
   return (
     <div
@@ -3365,18 +3666,15 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       style={{ 
         cursor: isPanning
           ? 'grabbing'
-          : isSpaceHeld
-            ? 'grab'
-            : isDragging || selectedTool !== 'select'
-              ? 'crosshair'
-              : 'default',
+          : isDragging || selectedTool !== 'select'
+            ? 'crosshair'
+            : 'default',
       }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={() => {
-        rightClickRef.current = null;
-        rotateDragRef.current = null;
+        rightDragRef.current = null;
         setHoveredTile(null);
         setHoveredIncident(null);
         handleMouseUp();
@@ -3521,7 +3819,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         const toolName = m(TOOL_INFO[selectedTool].name);
 
         return (
-          <div className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 px-3 py-1.5 rounded-md text-xs shadow-sm ${
+          <div className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-md text-xs shadow-sm ${
             isWaterfrontPlacementInvalid
               ? 'border bg-destructive/90 border-destructive-foreground/30 text-destructive-foreground'
               : 'border bg-card/90 border-border text-foreground'
@@ -3561,11 +3859,57 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
               )}
             </span>
             <span className="opacity-40">|</span>
-            <span className="opacity-70">右键 / Esc 取消</span>
+            <span className="opacity-70 hidden md:inline">右键单击取消 · Shift 单击单次放置</span>
+            <button
+              type="button"
+              onClick={() => onCancel?.()}
+              className="ml-1 rounded px-1.5 py-0.5 text-[11px] font-medium opacity-80 hover:opacity-100 hover:bg-foreground/10 transition-colors"
+              title="取消当前工具 (Esc)"
+            >
+              取消
+            </button>
           </div>
         );
       })()}
       
+      {/* 悬停建筑信息卡（选择模式，300ms 延迟） */}
+      {hoveredBuilding && hoveredTile && hoveredBuilding.x === hoveredTile.x && hoveredBuilding.y === hoveredTile.y &&
+        selectedTool === 'select' && !isDragging && !isPanning && (() => {
+          // 状态里的悬停建筑可能已被撤销/拆除/替换：以当前网格为准，避免显示过期卡片
+          const tile = worldGrid[hoveredBuilding.y]?.[hoveredBuilding.x];
+          if (!tile || tile.building.type !== hoveredBuilding.type) return null;
+          const info = TOOL_INFO[hoveredBuilding.type as Tool];
+          const size = getBuildingSize(hoveredBuilding.type);
+          const cardWidth = 216;
+          const pad = 16;
+          const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1920;
+          const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 1080;
+          const left = hoveredBuilding.screenX + pad + cardWidth > viewportWidth - pad
+            ? hoveredBuilding.screenX - cardWidth - pad
+            : hoveredBuilding.screenX + pad;
+          const top = Math.min(hoveredBuilding.screenY + 14, viewportHeight - 110);
+          return (
+            <div className="fixed pointer-events-none z-[95]" style={{ left, top }}>
+              <div className="w-[216px] rounded-lg border border-border bg-card/95 backdrop-blur-md px-3 py-2 shadow-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold text-foreground">{buildingName(hoveredBuilding.type)}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                    {hoveredBuilding.x}, {hoveredBuilding.y}
+                  </span>
+                </div>
+                {info?.description && (
+                  <p className="mt-1 text-[11px] leading-snug text-muted-foreground">{m(info.description)}</p>
+                )}
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground/80">
+                  <span>占地 {size.width}×{size.height}</span>
+                  {tile && tile.zone !== 'none' && <span>分区：{zoneName(tile.zone)}</span>}
+                  <span className="text-muted-foreground/60">左键查看详情</span>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Incident Tooltip - shows when hovering over fire or crime */}
       {hoveredIncident && (() => {
         // Calculate position to avoid overflow

@@ -8,6 +8,19 @@ import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
 import { ZoneType } from './zones';
 import { Stats, Budget, CityEconomy, HistoryPoint } from './economy';
 import { ServiceCoverage } from './services';
+import type {
+  DevApplication,
+  RealismMetrics,
+  RealismSettings,
+  RealismTelemetry,
+  ResidentSatisfaction,
+  RoadSegmentState,
+  ServiceNode,
+  TileSim,
+  Trip,
+  WorldClock,
+  YearbookEntry,
+} from './realism';
 
 export type Tool =
   | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'rail' | 'subway'
@@ -61,11 +74,11 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   bulldoze: { name: msg('Bulldoze'), cost: 10, description: msg('Remove buildings and zones') },
   road: { name: msg('Road'), cost: 25, description: msg('Connect your city') },
   road_oneway: { name: msg('单行道'), cost: 35, description: msg('单向通行的道路，再次点击可反向') },
-  pedestrian_path: { name: msg('步行街'), cost: 20, description: msg('只供行人通行的铺装步道') },
+  pedestrian_path: { name: msg('步行街'), cost: 20, description: msg('行人漫步与自行车慢行的铺装步道，禁止机动车与电动车') },
   highway: { name: msg('高速公路'), cost: 120, description: msg('双向四车道快速路，带中央隔离带') },
   avenue: { name: msg('林荫大道'), cost: 80, description: msg('中央带绿化隔离带的宽阔大道') },
-  bike_lane: { name: msg('自行车道'), cost: 30, description: msg('绿色专用自行车道，机动车不可通行') },
-  cobblestone_road: { name: msg('鹅卵石路'), cost: 50, description: msg('复古石板铺装路面，适合老城区') },
+  bike_lane: { name: msg('自行车道'), cost: 30, description: msg('绿色专用骑行道，自行车与电动车通行，机动车不可通行') },
+  cobblestone_road: { name: msg('鹅卵石路'), cost: 50, description: msg('复古石板慢行街，仅供行人和自行车、电动车通行，适合老城区') },
   dirt_road: { name: msg('泥土路'), cost: 10, description: msg('低成本土路，带车辙印记，可通行') },
   road_ramp: { name: msg('匝道'), cost: 40, description: msg('高速与普通道路之间的合流过渡路段') },
   rail: { name: msg('Rail'), cost: 40, description: msg('Build railway tracks') },
@@ -102,8 +115,8 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   park: { name: msg('Small Park'), cost: 150, description: msg('Boost happiness and land value (1x1)'), size: 1 },
   park_large: { name: msg('Large Park'), cost: 600, description: msg('Large park (3x3)'), size: 3 },
   tennis: { name: msg('Tennis Court'), cost: 200, description: msg('Recreation facility'), size: 1 },
-  power_plant: { name: msg('Power Plant'), cost: 3000, description: msg('Generate electricity (2x2)'), size: 2 },
-  water_tower: { name: msg('Water Tower'), cost: 1000, description: msg('Provide water'), size: 1 },
+  power_plant: { name: msg('Power Plant'), cost: 3000, description: msg('2x2 火力发电，供电半径 15 格，污染较高（维护 $150/月，计入电力预算）'), size: 2 },
+  water_tower: { name: msg('Water Tower'), cost: 1000, description: msg('1x1 水塔，供水半径 12 格，低成本基础供水（维护 $75/月，计入供水预算）'), size: 1 },
   subway_station: { name: msg('Subway Station'), cost: 750, description: msg('Access to subway network'), size: 1 },
   rail_station: { name: msg('Rail Station'), cost: 1000, description: msg('Passenger and freight station'), size: 2 },
   stadium: { name: msg('Stadium'), cost: 5000, description: msg('Boosts commercial demand (3x3)'), size: 3 },
@@ -143,18 +156,18 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   satellite_station: { name: msg('卫星站'), cost: 900, description: msg('1x1 卫星通信站'), size: 1 },
   research_lab: { name: msg('科研中心'), cost: 1800, description: msg('1x1 太阳能科研楼'), size: 1 },
   data_center: { name: msg('数据中心'), cost: 2600, description: msg('1x1 风光互补数据中心'), size: 1 },
-  nuclear_plant: { name: msg('核电站'), cost: 9000, description: msg('2x2 大型核电设施'), size: 2 },
+  nuclear_plant: { name: msg('核电站'), cost: 9000, description: msg('2x2 核电基地，超大供电半径 32 格，工业需求 +10（维护 $320/月）'), size: 2 },
   future_city: { name: msg('未来都市'), cost: 15000, description: msg('2x2 科幻城区'), size: 2 },
-  recycling_center: { name: msg('回收中心'), cost: 900, description: msg('1x1 资源回收站'), size: 1 },
-  logistics_center: { name: msg('物流中心'), cost: 1600, description: msg('1x1 太阳能物流园'), size: 1 },
+  recycling_center: { name: msg('回收中心'), cost: 900, description: msg('1x1 净化周边污染（半径 8 格），工业需求 +5，提升环境（维护 $50/月）'), size: 1 },
+  logistics_center: { name: msg('物流中心'), cost: 1600, description: msg('1x1 物流枢纽，提供岗位，商业需求 +12、工业需求 +16（需通水电满负荷运转）'), size: 1 },
   industrial_complex: { name: msg('工业园'), cost: 4000, description: msg('2x2 综合工业园区'), size: 2 },
   chemical_plant: { name: msg('化工厂'), cost: 4500, description: msg('2x2 化工炼制设施'), size: 2 },
   eco_factory: { name: msg('环保工厂'), cost: 3000, description: msg('2x2 绿色生态工厂'), size: 2 },
-  sewage_treatment: { name: msg('污水处理厂'), cost: 1200, description: msg('1x1 污水净化设施'), size: 1 },
-  water_treatment: { name: msg('净水厂'), cost: 1400, description: msg('1x1 自来水净化厂'), size: 1 },
-  water_recycling: { name: msg('中水厂'), cost: 1100, description: msg('1x1 中水回用设施'), size: 1 },
-  green_energy_plant: { name: msg('清洁能源厂'), cost: 2200, description: msg('1x1 综合清洁能源站'), size: 1 },
-  desalination_plant: { name: msg('海水淡化厂'), cost: 2500, description: msg('1x1 淡化与供水设施'), size: 1 },
+  sewage_treatment: { name: msg('污水处理厂'), cost: 1200, description: msg('1x1 强力净化周边污染（半径 9 格），提供半径 10 格环卫健康覆盖（维护 $60/月）'), size: 1 },
+  water_treatment: { name: msg('净水厂'), cost: 1400, description: msg('1x1 大型自来水净化厂，供水半径 16 格（维护 $95/月，计入供水预算）'), size: 1 },
+  water_recycling: { name: msg('中水厂'), cost: 1100, description: msg('1x1 中水回用，供水半径 10 格并净化周边污染（半径 6 格）（维护 $45/月）'), size: 1 },
+  green_energy_plant: { name: msg('清洁能源厂'), cost: 2200, description: msg('1x1 清洁发电，供电半径 11 格，净化空气并提升环境与地价（维护 $80/月）'), size: 1 },
+  desalination_plant: { name: msg('海水淡化厂'), cost: 2500, description: msg('1x1 超大供水半径 22 格，必须紧邻水域建造（维护 $140/月，计入供水预算）'), size: 1 },
   military_base: { name: msg('军事基地'), cost: 8000, description: msg('2x2 综合军事基地'), size: 2 },
   army_barracks: { name: msg('军营'), cost: 2500, description: msg('2x2 部队营区'), size: 2 },
   tank_factory: { name: msg('坦克工厂'), cost: 7000, description: msg('2x2 装甲车辆制造厂'), size: 2 },
@@ -180,6 +193,8 @@ export interface Tile {
   traffic: number;
   hasSubway: boolean;
   hasRailOverlay?: boolean;
+  /** 写实层逐地块指标（可达性/噪声/开发评分等），由 L2/L3 写入 */
+  sim?: TileSim;
 }
 
 export interface City {
@@ -242,12 +257,34 @@ export interface GameState {
   notifications: Notification[];
   advisorMessages: AdvisorMessage[];
   history: HistoryPoint[];
-  activePanel: 'none' | 'budget' | 'statistics' | 'advisors' | 'settings';
+  activePanel: 'none' | 'budget' | 'statistics' | 'advisors' | 'settings' | 'yearbook' | 'blueprint';
   disastersEnabled: boolean;
   adjacentCities: AdjacentCity[];
   waterBodies: WaterBody[];
   gameVersion: number;
   cities: City[];
+
+  // === 写实化改造字段（见 ISOCITY_REALISM_PLAN.md §2） ===
+  /** 统一时钟（由 tick 派生，同时持久化天气状态） */
+  clock: WorldClock;
+  /** 每个路段（车行道路/桥）的流量与速度状态 */
+  roadStates: Record<string, RoadSegmentState>;
+  /** 沿路等时圈服务节点 */
+  serviceNodes: ServiceNode[];
+  /** 当前出行实体（聚合人次） */
+  trips: Trip[];
+  /** 开发申请队列（L3 每日更新） */
+  devQueue: DevApplication[];
+  /** 空间化满意度（按居住地块） */
+  satisfaction: ResidentSatisfaction[];
+  /** 城市年鉴（每月一条） */
+  yearbook: YearbookEntry[];
+  /** 写实强度与单项开关 */
+  realism: RealismSettings;
+  /** 写实层聚合指标（供 UI/年鉴读取） */
+  realismMetrics: RealismMetrics;
+  /** 本地埋点计数（不上传） */
+  telemetry: RealismTelemetry;
 }
 
 export interface SavedCityMeta {

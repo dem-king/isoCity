@@ -7,7 +7,9 @@ import { Tool, TOOL_INFO } from '@/types/game';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { BuildingThumb } from '@/components/game/BuildingThumb';
+import { StylePicker } from '@/components/game/StylePicker';
 import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import type { OverlayMode } from '@/components/game/types';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 import {
   CloseIcon,
@@ -106,6 +108,14 @@ const CategoryIcons: Record<string, React.ReactNode> = {
     <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <path d="M12 2s6 7 6 11a6 6 0 01-12 0c0-4 6-11 6-11z" />
       <path d="M9 15a3 3 0 003 3" />
+    </svg>
+  ),
+  'DECOR_WATERFRONT': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M2 17c2-2 4-2 6 0s4 2 6 0 4-2 6 0 2 1.5 2 1.5" />
+      <path d="M4 13h16" />
+      <path d="M6 13V8M18 13V8" />
+      <path d="M10 13V6h4v7" />
     </svg>
   ),
   'DECOR_STREET': (
@@ -257,6 +267,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'COMMUNITY': msg('Community'),
   'SPECIAL': msg('Special'),
   'DECOR_WATER': msg('水景喷泉'),
+  'DECOR_WATERFRONT': msg('滨水设施'),
   'DECOR_STREET': msg('街道家具'),
   'DECOR_NATURE': msg('景观树木'),
   'DECOR_VENDOR': msg('小吃与摊位'),
@@ -295,22 +306,21 @@ const toolCategories = {
   'WATERFRONT': ['marina_docks_small', 'pier_large'] as Tool[],
   'COMMUNITY': ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[],
   'DECOR_WATER': getDecorToolsByCategory('water') as Tool[],
+  'DECOR_WATERFRONT': getDecorToolsByCategory('waterfront') as Tool[],
   'DECOR_STREET': getDecorToolsByCategory('street') as Tool[],
   'DECOR_NATURE': getDecorToolsByCategory('nature') as Tool[],
   'DECOR_VENDOR': getDecorToolsByCategory('vendor') as Tool[],
   'SPECIAL': ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
 };
 
-type OverlayMode = 'none' | 'power' | 'water' | 'fire' | 'police' | 'health' | 'education' | 'subway';
-
 interface MobileToolbarProps {
-  onOpenPanel: (panel: 'budget' | 'statistics' | 'advisors' | 'settings') => void;
+  onOpenPanel: (panel: 'budget' | 'statistics' | 'advisors' | 'settings' | 'yearbook' | 'blueprint') => void;
   overlayMode?: OverlayMode;
   setOverlayMode?: (mode: OverlayMode) => void;
 }
 
 export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMode }: MobileToolbarProps) {
-  const { state, setTool, expandCity, shrinkCity, currentSpritePack } = useGame();
+  const { state, setTool, expandCity, shrinkCity, currentStyle, setCurrentStyle } = useGame();
   const { selectedTool, stats } = state;
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
   const [showMenu, setShowMenu] = useState(false);
@@ -456,7 +466,7 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
               <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">
                 {m(msg('City Management'))}
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -485,11 +495,41 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
                   variant="ghost"
                   size="sm"
                   className="h-10 w-full text-xs"
+                  onClick={() => { onOpenPanel('yearbook'); setShowMenu(false); }}
+                >
+                  年鉴
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-10 w-full text-xs"
+                  onClick={() => { onOpenPanel('blueprint'); setShowMenu(false); }}
+                >
+                  蓝图
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-10 w-full text-xs"
                   onClick={() => { onOpenPanel('settings'); setShowMenu(false); }}
                 >
                   {m(UI_LABELS.settings)}
                 </Button>
               </div>
+            </div>
+
+            {/* 建筑风格：全部风格素材平铺，点选后新建筑使用该风格 */}
+            <div className="p-3 border-b border-border flex-shrink-0">
+              <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">
+                新建筑风格（可混搭）
+              </div>
+              <StylePicker
+                buildingType="house_medium"
+                selectedStyleId={currentStyle.id}
+                onSelect={setCurrentStyle}
+                columns={4}
+                size={34}
+              />
             </div>
 
             {/* Overlay Toggle Section */}
@@ -647,7 +687,7 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
                               disabled={!canAfford && info.cost > 0}
                               onClick={() => handleToolSelect(tool, true)}
                             >
-                              <BuildingThumb tool={tool} pack={currentSpritePack} size={32} />
+                              <BuildingThumb tool={tool} pack={currentStyle} size={32} />
                               <span className="flex-1 text-left">{m(info.name)}</span>
                               {info.cost > 0 && (
                                 <span className={`text-xs font-mono ${canAfford ? 'text-green-400' : 'text-red-400'}`}>

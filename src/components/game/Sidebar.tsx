@@ -5,9 +5,12 @@ import { msg, useMessages } from 'gt-next';
 import { useGame } from '@/context/GameContext';
 import { Tool, TOOL_INFO } from '@/types/game';
 import { SpritePack } from '@/lib/renderConfig';
-import { BuildingThumb } from '@/components/game/BuildingThumb';
+import { ToolThumb } from '@/components/game/ToolThumb';
+import { StylePicker } from '@/components/game/StylePicker';
 import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
+import { useRecentTools } from '@/lib/recentTools';
+import { useFavoriteTools, toggleFavoriteTool } from '@/lib/favoriteTools';
 
 // Translatable category labels
 const CATEGORY_LABELS: Record<string, unknown> = {
@@ -25,6 +28,9 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   military: msg('军事'),
   buildings: msg('建筑'),
   searchBuildings: msg('搜索建筑…'),
+  recent: msg('最近使用'),
+  favorites: msg('收藏'),
+  roads: msg('道路与轨道'),
   parks: msg('Parks'),
   sports: msg('Sports'),
   waterfront: msg('Waterfront'),
@@ -32,6 +38,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   utilities: msg('Utilities'),
   special: msg('Special'),
   decorWater: msg('水景喷泉'),
+  decorWaterfront: msg('滨水设施'),
   decorStreet: msg('街道家具'),
   decorNature: msg('景观树木'),
   decorVendor: msg('小吃与摊位'),
@@ -43,19 +50,23 @@ const UI_LABELS = {
   statistics: msg('Statistics'),
   advisors: msg('Advisors'),
   settings: msg('Settings'),
+  yearbook: msg('年鉴'),
+  blueprint: msg('蓝图'),
 };
 import {
   BudgetIcon,
   ChartIcon,
   AdvisorIcon,
   SettingsIcon,
+  TrophyIcon,
+  MuseumIcon,
 } from '@/components/ui/Icons';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { openCommandMenu } from '@/components/ui/CommandMenu';
 import { TOOL_HOTKEYS } from '@/components/game/keyboardShortcuts';
 import { openShortcutsHelp } from '@/components/game/ShortcutsHelp';
-import { Users, Keyboard, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Users, Keyboard, PanelLeftClose, PanelLeftOpen, Star } from 'lucide-react';
 import { ShareModal } from '@/components/multiplayer/ShareModal';
 import { useMultiplayerOptional } from '@/context/MultiplayerContext';
 import {
@@ -67,390 +78,200 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 
-// Hover Submenu Component for collapsible tool categories
-// Implements triangle-rule safe zone for forgiving cursor navigation
-const HoverSubmenu = React.memo(function HoverSubmenu({
+/** 键盘聚焦建筑搜索框的全局事件名（Game 层按 G 时派发） */
+export const FOCUS_BUILD_SEARCH_EVENT = 'isocity:focus-build-search';
+
+// ============================================================================
+// Click-to-expand accordion section (replaces hover flyouts)
+// ============================================================================
+const AccordionSection = React.memo(function AccordionSection({
+  id,
   label,
+  count,
+  isOpen,
+  onToggle,
+  children,
+}: {
+  id: string;
+  label: unknown;
+  count?: number;
+  isOpen: boolean;
+  onToggle: (id: string) => void;
+  children: React.ReactNode;
+}) {
+  const m = useMessages();
+
+  return (
+    <div data-accordion-id={id}>
+      <button
+        type="button"
+        onClick={() => onToggle(id)}
+        aria-expanded={isOpen}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-sm transition-colors duration-150 ${
+          isOpen
+            ? 'bg-muted/70 text-sidebar-foreground'
+            : 'text-muted-foreground hover:bg-muted/40 hover:text-sidebar-foreground'
+        }`}
+      >
+        <span className="font-medium truncate">{m(label as Parameters<typeof m>[0])}</span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {typeof count === 'number' && (
+            <span className="text-[10px] font-mono opacity-50">{count}</span>
+          )}
+          <svg
+            className={`w-3.5 h-3.5 opacity-60 transition-transform duration-150 ${isOpen ? 'rotate-90' : ''}`}
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+          </svg>
+        </span>
+      </button>
+      {isOpen && <div className="pt-1 pb-1.5">{children}</div>}
+    </div>
+  );
+});
+
+// ============================================================================
+// Building card grid (2 columns) - direct selection, no hover menus
+// ============================================================================
+const BuildingCardGrid = React.memo(function BuildingCardGrid({
   tools,
   selectedTool,
   money,
   pack,
   onSelectTool,
-  forceOpenUpward = false,
+  favorites,
+  onToggleFavorite,
 }: {
-  label: unknown; // Message object from msg() for translation
   tools: Tool[];
   selectedTool: Tool;
   money: number;
   pack: SpritePack;
   onSelectTool: (tool: Tool) => void;
-  forceOpenUpward?: boolean;
+  favorites?: Tool[];
+  onToggleFavorite?: (tool: Tool) => void;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0, buttonHeight: 0, openUpward: false });
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const submenuRef = useRef<HTMLDivElement>(null);
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const lastMousePos = useRef<{ x: number; y: number } | null>(null);
   const m = useMessages();
-  
-  const hasSelectedTool = tools.includes(selectedTool);
-  const SUBMENU_GAP = 12; // Gap between sidebar and submenu
-  const SUBMENU_MAX_HEIGHT = 360; // Approximate max height of submenu
-  
-  const clearCloseTimeout = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-  }, []);
-  
-  const handleMouseEnter = useCallback(() => {
-    clearCloseTimeout();
-    // Calculate position based on button location
-    if (buttonRef.current) {
-      const rect = buttonRef.current.getBoundingClientRect();
-      const viewportHeight = window.innerHeight;
-      
-      // Check if opening downward would overflow the screen
-      const spaceBelow = viewportHeight - rect.top;
-      const openUpward = forceOpenUpward || (spaceBelow < SUBMENU_MAX_HEIGHT && rect.top > SUBMENU_MAX_HEIGHT);
-      
-      setMenuPosition({
-        top: openUpward ? rect.bottom : rect.top,
-        left: rect.right + SUBMENU_GAP,
-        buttonHeight: rect.height,
-        openUpward,
-      });
-    }
-    setIsOpen(true);
-  }, [clearCloseTimeout, forceOpenUpward]);
-  
-  // Triangle rule: Check if cursor is moving toward the submenu
-  const isMovingTowardSubmenu = useCallback((e: React.MouseEvent) => {
-    if (!lastMousePos.current || !submenuRef.current) return false;
-    
-    const submenuRect = submenuRef.current.getBoundingClientRect();
-    const currentX = e.clientX;
-    const currentY = e.clientY;
-    const lastX = lastMousePos.current.x;
-    const lastY = lastMousePos.current.y;
-    
-    // Check if moving rightward (toward submenu)
-    const movingRight = currentX > lastX;
-    
-    // Check if cursor is within vertical bounds of submenu (with generous padding)
-    const padding = 50;
-    const withinVerticalBounds = 
-      currentY >= submenuRect.top - padding && 
-      currentY <= submenuRect.bottom + padding;
-    
-    return movingRight && withinVerticalBounds;
-  }, []);
-  
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    lastMousePos.current = { x: e.clientX, y: e.clientY };
-  }, []);
-  
-  const handleMouseLeave = useCallback((e: React.MouseEvent) => {
-    // If moving toward submenu, use a longer delay
-    const delay = isMovingTowardSubmenu(e) ? 300 : 100;
-    
-    clearCloseTimeout();
-    timeoutRef.current = setTimeout(() => {
-      setIsOpen(false);
-    }, delay);
-  }, [clearCloseTimeout, isMovingTowardSubmenu]);
-  
-  const handleSubmenuEnter = useCallback(() => {
-    clearCloseTimeout();
-  }, [clearCloseTimeout]);
-  
-  const handleSubmenuLeave = useCallback(() => {
-    clearCloseTimeout();
-    timeoutRef.current = setTimeout(() => {
-      setIsOpen(false);
-    }, 100);
-  }, [clearCloseTimeout]);
-  
-  // Clean up timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-    };
-  }, []);
-  
+
   return (
-    <div 
-      className="relative"
-      onMouseEnter={handleMouseEnter}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-    >
-      {/* Category Header Button */}
-      <Button
-        ref={buttonRef}
-        variant={hasSelectedTool ? 'default' : 'ghost'}
-        className={`w-full justify-between gap-2 px-3 py-2.5 h-auto text-sm group transition-all duration-200 ${
-          hasSelectedTool ? 'bg-primary text-primary-foreground' : ''
-        } ${isOpen ? 'bg-muted/80' : ''}`}
-      >
-        <span className="font-medium">{m(label as Parameters<typeof m>[0])}</span>
-        <svg 
-          className={`w-4 h-4 transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}
-          fill="none" 
-          viewBox="0 0 24 24" 
-          stroke="currentColor"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-        </svg>
-      </Button>
-      
-      {/* Invisible bridge/safe-zone between button and submenu for triangle rule */}
-      {isOpen && (
-        <div
-          className="fixed"
-          style={{
-            top: `${menuPosition.top}px`,
-            left: `${menuPosition.left - SUBMENU_GAP}px`,
-            width: `${SUBMENU_GAP + 8}px`, // Overlap slightly with submenu
-            height: `${Math.max(menuPosition.buttonHeight, 200)}px`, // Tall enough to cover path
-            zIndex: 9998,
-          }}
-          onMouseEnter={handleSubmenuEnter}
-          onMouseLeave={handleSubmenuLeave}
-        />
-      )}
-      
-      {/* Flyout Submenu - uses fixed positioning to escape all parent containers */}
-      {isOpen && (
-        <div 
-          ref={submenuRef}
-          className="fixed w-64 bg-sidebar backdrop-blur-sm border border-sidebar-border rounded-md shadow-xl overflow-hidden animate-submenu-in"
-          style={{ 
-            boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.1)',
-            zIndex: 9999,
-            ...(menuPosition.openUpward 
-              ? { bottom: `${window.innerHeight - menuPosition.top}px` }
-              : { top: `${menuPosition.top}px` }),
-            left: `${menuPosition.left}px`,
-          }}
-          onMouseEnter={handleSubmenuEnter}
-          onMouseLeave={handleSubmenuLeave}
-        >
-          <div className="px-3 py-2 border-b border-sidebar-border/50 bg-muted/30">
-            <span className="text-[10px] font-bold tracking-widest text-muted-foreground uppercase">
-              {m(label as Parameters<typeof m>[0])} · {tools.length}
-            </span>
+    <div className="grid grid-cols-2 gap-1 px-1">
+      {tools.map((tool) => {
+        const info = TOOL_INFO[tool];
+        if (!info) return null;
+        const isSelected = selectedTool === tool;
+        const canAfford = money >= info.cost;
+        const disabled = !canAfford && info.cost > 0;
+        const priceLabel = info.cost > 0 ? `$${info.cost.toLocaleString()}` : '免费';
+        const hotkey = TOOL_HOTKEYS[tool];
+        const isFavorite = favorites?.includes(tool) ?? false;
+
+        return (
+          <div key={tool} className="relative">
+            <button
+              type="button"
+              onClick={() => onSelectTool(tool)}
+              disabled={disabled}
+              title={`${m(info.description)} · ${priceLabel}${hotkey ? ` · 快捷键：${hotkey}` : ''}${disabled ? ' · 资金不足' : ''}`}
+              className={`flex w-full flex-col items-center gap-0.5 rounded-md border px-1.5 py-1.5 text-center transition-colors duration-100 ${
+                isSelected
+                  ? 'border-primary bg-primary/15 text-sidebar-foreground'
+                  : 'border-transparent bg-muted/25 text-sidebar-foreground hover:bg-muted/60'
+              } ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+            >
+              <ToolThumb tool={tool} pack={pack} size={34} />
+              <span className="w-full truncate text-[11px] leading-tight">{m(info.name)}</span>
+              <span
+                className={`text-[10px] font-mono leading-none ${
+                  disabled ? 'text-red-400' : 'text-muted-foreground'
+                }`}
+              >
+                {priceLabel}
+              </span>
+            </button>
+            {hotkey && (
+              <kbd className="pointer-events-none absolute left-1 top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded border border-sidebar-border bg-muted/70 px-1 font-mono text-[9px] text-muted-foreground">
+                {hotkey}
+              </kbd>
+            )}
+            {onToggleFavorite && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFavorite(tool);
+                }}
+                title={isFavorite ? '取消收藏' : '收藏'}
+                aria-label={isFavorite ? '取消收藏' : '收藏'}
+                aria-pressed={isFavorite}
+                className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded text-muted-foreground/50 hover:bg-muted/70 hover:text-amber-400 transition-colors"
+              >
+                <Star className={`h-3 w-3 ${isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+              </button>
+            )}
           </div>
-          <div className="p-1.5 flex flex-col gap-0.5 max-h-[60vh] overflow-y-auto">
-            {tools.map(tool => {
-              const info = TOOL_INFO[tool];
-              if (!info) return null;
-              const isSelected = selectedTool === tool;
-              const canAfford = money >= info.cost;
-              
-              return (
-                <Button
-                  key={tool}
-                  onClick={() => onSelectTool(tool)}
-                  disabled={!canAfford && info.cost > 0}
-                  variant={isSelected ? 'default' : 'ghost'}
-                  className={`w-full justify-start gap-2 px-3 py-2 h-auto text-sm transition-all duration-150 ${
-                    isSelected ? 'bg-primary text-primary-foreground shadow-sm' : 'hover:bg-muted/60'
-                  }`}
-                  title={`${m(info.description)} - 费用：$${info.cost.toLocaleString()}`}
-                >
-                  <BuildingThumb tool={tool} pack={pack} size={32} />
-                  <span className="flex-1 text-left truncate">{m(info.name)}</span>
-                  <span className={`text-xs ${isSelected ? 'opacity-80' : 'opacity-50'}`}>${info.cost.toLocaleString()}</span>
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        );
+      })}
     </div>
   );
 });
 
-// Action Submenu Component for executing actions (like expand/shrink city)
-const ActionSubmenu = React.memo(function ActionSubmenu({
-  label,
-  actions,
+// ============================================================================
+// Recent tools strip (small icon buttons)
+// ============================================================================
+const RecentToolsStrip = React.memo(function RecentToolsStrip({
+  tools,
+  selectedTool,
+  money,
+  pack,
+  onSelectTool,
 }: {
-  label: unknown;
-  actions: { key: string; name: unknown; description: string; onClick: () => void }[];
+  tools: Tool[];
+  selectedTool: Tool;
+  money: number;
+  pack: SpritePack;
+  onSelectTool: (tool: Tool) => void;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0, buttonHeight: 0, openUpward: false });
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const submenuRef = useRef<HTMLDivElement>(null);
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const lastMousePos = useRef<{ x: number; y: number } | null>(null);
   const m = useMessages();
-  
-  const SUBMENU_GAP = 12;
-  const SUBMENU_MAX_HEIGHT = 360;
-  
-  const clearCloseTimeout = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-  }, []);
-  
-  const handleMouseEnter = useCallback(() => {
-    clearCloseTimeout();
-    if (buttonRef.current) {
-      const rect = buttonRef.current.getBoundingClientRect();
-      const viewportHeight = window.innerHeight;
-      const spaceBelow = viewportHeight - rect.top;
-      const openUpward = spaceBelow < SUBMENU_MAX_HEIGHT && rect.top > SUBMENU_MAX_HEIGHT;
-      
-      setMenuPosition({
-        top: openUpward ? rect.bottom : rect.top,
-        left: rect.right + SUBMENU_GAP,
-        buttonHeight: rect.height,
-        openUpward,
-      });
-    }
-    setIsOpen(true);
-  }, [clearCloseTimeout]);
-  
-  const isMovingTowardSubmenu = useCallback((e: React.MouseEvent) => {
-    if (!lastMousePos.current || !submenuRef.current) return false;
-    
-    const submenuRect = submenuRef.current.getBoundingClientRect();
-    const currentX = e.clientX;
-    const currentY = e.clientY;
-    const lastX = lastMousePos.current.x;
-    
-    const movingRight = currentX > lastX;
-    const padding = 50;
-    const withinVerticalBounds = 
-      currentY >= submenuRect.top - padding && 
-      currentY <= submenuRect.bottom + padding;
-    
-    return movingRight && withinVerticalBounds;
-  }, []);
-  
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    lastMousePos.current = { x: e.clientX, y: e.clientY };
-  }, []);
-  
-  const handleMouseLeave = useCallback((e: React.MouseEvent) => {
-    const delay = isMovingTowardSubmenu(e) ? 300 : 100;
-    clearCloseTimeout();
-    timeoutRef.current = setTimeout(() => {
-      setIsOpen(false);
-    }, delay);
-  }, [clearCloseTimeout, isMovingTowardSubmenu]);
-  
-  const handleSubmenuEnter = useCallback(() => {
-    clearCloseTimeout();
-  }, [clearCloseTimeout]);
-  
-  const handleSubmenuLeave = useCallback(() => {
-    clearCloseTimeout();
-    timeoutRef.current = setTimeout(() => {
-      setIsOpen(false);
-    }, 100);
-  }, [clearCloseTimeout]);
-  
-  useEffect(() => {
-    return () => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-    };
-  }, []);
-  
+  if (tools.length === 0) return null;
+
   return (
-    <div 
-      className="relative"
-      onMouseEnter={handleMouseEnter}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-    >
-      <Button
-        ref={buttonRef}
-        variant="ghost"
-        className={`w-full justify-between gap-2 px-3 py-2.5 h-auto text-sm group transition-all duration-200 ${isOpen ? 'bg-muted/80' : ''}`}
-      >
-        <span className="font-medium">{m(label as Parameters<typeof m>[0])}</span>
-        <svg 
-          className={`w-4 h-4 transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}
-          fill="none" 
-          viewBox="0 0 24 24" 
-          stroke="currentColor"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-        </svg>
-      </Button>
-      
-      {isOpen && (
-        <div
-          className="fixed"
-          style={{
-            top: `${menuPosition.top}px`,
-            left: `${menuPosition.left - SUBMENU_GAP}px`,
-            width: `${SUBMENU_GAP + 8}px`,
-            height: `${Math.max(menuPosition.buttonHeight, 200)}px`,
-            zIndex: 9998,
-          }}
-          onMouseEnter={handleSubmenuEnter}
-          onMouseLeave={handleSubmenuLeave}
-        />
-      )}
-      
-      {isOpen && (
-        <div 
-          ref={submenuRef}
-          className="fixed w-64 bg-sidebar backdrop-blur-sm border border-sidebar-border rounded-md shadow-xl overflow-hidden animate-submenu-in"
-          style={{ 
-            boxShadow: '0 8px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.1)',
-            zIndex: 9999,
-            ...(menuPosition.openUpward 
-              ? { bottom: `${window.innerHeight - menuPosition.top}px` }
-              : { top: `${menuPosition.top}px` }),
-            left: `${menuPosition.left}px`,
-          }}
-          onMouseEnter={handleSubmenuEnter}
-          onMouseLeave={handleSubmenuLeave}
-        >
-          <div className="px-3 py-2 border-b border-sidebar-border/50 bg-muted/30">
-            <span className="text-[10px] font-bold tracking-widest text-muted-foreground uppercase">{m(label as Parameters<typeof m>[0])}</span>
-          </div>
-          <div className="p-1.5 flex flex-col gap-0.5 max-h-48 overflow-y-auto">
-            {actions.map(action => (
-              <Button
-                key={action.key}
-                onClick={action.onClick}
-                variant="ghost"
-                className="w-full justify-start gap-2 px-3 py-2 h-auto text-sm transition-all duration-150 hover:bg-muted/60"
-                title={action.description}
-              >
-                <span className="flex-1 text-left truncate">{m(action.name as Parameters<typeof m>[0])}</span>
-              </Button>
-            ))}
-          </div>
-        </div>
-      )}
+    <div className="grid grid-cols-4 gap-1">
+      {tools.slice(0, 8).map((tool) => {
+        const info = TOOL_INFO[tool];
+        if (!info) return null;
+        const isSelected = selectedTool === tool;
+        const disabled = info.cost > 0 && money < info.cost;
+        return (
+          <button
+            key={tool}
+            type="button"
+            onClick={() => onSelectTool(tool)}
+            disabled={disabled}
+            title={`${m(info.name)} · $${info.cost}`}
+            className={`flex items-center justify-center rounded-md border py-1 transition-colors duration-100 ${
+              isSelected
+                ? 'border-primary bg-primary/15'
+                : 'border-transparent bg-muted/25 hover:bg-muted/60'
+            } ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+          >
+            <ToolThumb tool={tool} pack={pack} size={26} />
+          </button>
+        );
+      })}
     </div>
   );
 });
 
 // Exit confirmation dialog component
-function ExitDialog({ 
-  open, 
-  onOpenChange, 
-  onSaveAndExit, 
-  onExitWithoutSaving 
-}: { 
-  open: boolean; 
+function ExitDialog({
+  open,
+  onOpenChange,
+  onSaveAndExit,
+  onExitWithoutSaving,
+}: {
+  open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaveAndExit: () => void;
   onExitWithoutSaving: () => void;
@@ -494,14 +315,18 @@ export const Sidebar = React.memo(function Sidebar({
   collapsed?: boolean;
   onToggleCollapse?: () => void;
 }) {
-  const { state, setTool, setActivePanel, saveCity, expandCity, shrinkCity, currentSpritePack } = useGame();
+  const { state, setTool, setActivePanel, saveCity, expandCity, shrinkCity, currentStyle, setCurrentStyle } = useGame();
   const { selectedTool, stats, activePanel } = state;
   const [showExitDialog, setShowExitDialog] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [toolSearch, setToolSearch] = useState('');
+  const [openCategory, setOpenCategory] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const multiplayer = useMultiplayerOptional();
   const hasShownShareModalRef = useRef(false);
-  
+  const recentTools = useRecentTools();
+  const favorites = useFavoriteTools();
+
   // Auto-show share modal when first connecting as host (not guest)
   // Guests have initialState set (received from host), hosts don't
   useEffect(() => {
@@ -514,32 +339,64 @@ export const Sidebar = React.memo(function Sidebar({
       return () => window.clearTimeout(timer);
     }
   }, [multiplayer?.connectionState, multiplayer?.roomCode, multiplayer?.initialState]);
+
+  // G 键：聚焦建筑搜索框
+  useEffect(() => {
+    const handleFocusSearch = () => {
+      if (collapsed) return;
+      searchInputRef.current?.scrollIntoView({ block: 'center' });
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    };
+    window.addEventListener(FOCUS_BUILD_SEARCH_EVENT, handleFocusSearch);
+    return () => window.removeEventListener(FOCUS_BUILD_SEARCH_EVENT, handleFocusSearch);
+  }, [collapsed]);
+
   const m = useMessages();
-  
+
   const handleSaveAndExit = useCallback(() => {
     saveCity();
     setShowExitDialog(false);
     onExit?.();
   }, [saveCity, onExit]);
-  
+
   const handleExitWithoutSaving = useCallback(() => {
     setShowExitDialog(false);
     onExit?.();
   }, [onExit]);
-  
+
+  const toggleCategory = useCallback((id: string) => {
+    const next = openCategory === id ? null : id;
+    setOpenCategory(next);
+    if (next) {
+      // 展开后如果内容超出侧栏可视区，把它滚进视野，避免"点了没反应"的错觉
+      window.setTimeout(() => {
+        document
+          .querySelector(`[data-accordion-id="${next}"]`)
+          ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }, 40);
+    }
+  }, [openCategory]);
+
   // Direct tool categories (shown inline)
   const directCategories = useMemo(() => ({
-    'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'subway'] as Tool[],
+    'TOOLS': ['select', 'bulldoze'] as Tool[],
     'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   }), []);
-  
+
+  // 道路与轨道收进一个手风琴，缩短首屏；1/2/3 等快捷键仍然有效
+  const roadTools = useMemo(
+    () => [...ROAD_TOOL_ORDER, 'rail', 'subway'] as Tool[],
+    []
+  );
+
   // Zoning submenu (shown under ZONES section, before BUILDINGS)
   const zoningSubmenu = useMemo(() => ({
     key: 'zoning',
     label: CATEGORY_LABELS.zoning,
-    tools: ['zone_dezone', 'zone_water', 'zone_land'] as Tool[]
+    tools: ['zone_dezone', 'zone_water', 'zone_land'] as Tool[],
   }), []);
-  
+
   // Expand City submenu (shown under TOOLS section)
   const expandCityActions = useMemo(() => [
     {
@@ -555,8 +412,8 @@ export const Sidebar = React.memo(function Sidebar({
       onClick: shrinkCity,
     },
   ], [expandCity, shrinkCity]);
-  
-  // Submenu categories (hover to expand) - includes all new assets from main
+
+  // Submenu categories (click to expand accordion)
   const submenuCategories = useMemo(() => [
     {
       key: 'residential',
@@ -583,29 +440,29 @@ export const Sidebar = React.memo(function Sidebar({
       label: CATEGORY_LABELS.military,
       tools: ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'] as Tool[]
     },
-    { 
-      key: 'services', 
-      label: CATEGORY_LABELS.services, 
+    {
+      key: 'services',
+      label: CATEGORY_LABELS.services,
       tools: ['police_station', 'fire_station', 'hospital', 'school', 'university'] as Tool[]
     },
-    { 
-      key: 'parks', 
-      label: CATEGORY_LABELS.parks, 
+    {
+      key: 'parks',
+      label: CATEGORY_LABELS.parks,
       tools: ['tree', 'park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead'] as Tool[]
     },
-    { 
-      key: 'sports', 
-      label: CATEGORY_LABELS.sports, 
+    {
+      key: 'sports',
+      label: CATEGORY_LABELS.sports,
       tools: ['basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field'] as Tool[]
     },
-    { 
-      key: 'waterfront', 
-      label: CATEGORY_LABELS.waterfront, 
+    {
+      key: 'waterfront',
+      label: CATEGORY_LABELS.waterfront,
       tools: ['marina_docks_small', 'pier_large'] as Tool[]
     },
-    { 
-      key: 'community', 
-      label: CATEGORY_LABELS.community, 
+    {
+      key: 'community',
+      label: CATEGORY_LABELS.community,
       tools: ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[]
     },
     // 可放置装饰元素（复用 coaster 精灵素材）
@@ -613,6 +470,11 @@ export const Sidebar = React.memo(function Sidebar({
       key: 'decor_water',
       label: CATEGORY_LABELS.decorWater,
       tools: getDecorToolsByCategory('water') as Tool[],
+    },
+    {
+      key: 'decor_waterfront',
+      label: CATEGORY_LABELS.decorWaterfront,
+      tools: getDecorToolsByCategory('waterfront') as Tool[],
     },
     {
       key: 'decor_street',
@@ -629,44 +491,107 @@ export const Sidebar = React.memo(function Sidebar({
       label: CATEGORY_LABELS.decorVendor,
       tools: getDecorToolsByCategory('vendor') as Tool[],
     },
-    { 
-      key: 'utilities', 
-      label: CATEGORY_LABELS.utilities, 
+    {
+      key: 'utilities',
+      label: CATEGORY_LABELS.utilities,
       tools: ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
-      forceOpenUpward: true
     },
-    { 
-      key: 'special', 
-      label: CATEGORY_LABELS.special, 
+    {
+      key: 'special',
+      label: CATEGORY_LABELS.special,
       tools: ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
-      forceOpenUpward: true
     },
   ], []);
 
-  // Filter building categories by name / description / category label.
-  const filteredSubmenuCategories = useMemo(() => {
-    const query = toolSearch.trim().toLowerCase();
-    if (!query) return submenuCategories;
+  // 分类展开时，数字键 1-9 直接选第 N 个卡片（捕获阶段拦截，避免被全局 1/2/3 道路快捷键抢走）
+  useEffect(() => {
+    if (!openCategory) return;
+    const handleNumberKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (document.querySelector('[role="dialog"][data-state="open"]')) return;
+      if (!/^[1-9]$/.test(e.key)) return;
+      const category = submenuCategories.find((c) => c.key === openCategory);
+      const tools = category?.tools
+        ?? (openCategory === 'roads'
+          ? roadTools
+          : openCategory === 'zoning'
+            ? zoningSubmenu.tools
+            : undefined);
+      const tool = tools?.[Number(e.key) - 1];
+      if (!tool) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const info = TOOL_INFO[tool];
+      if (!info || (info.cost > 0 && stats.money < info.cost)) return;
+      setTool(tool);
+    };
+    window.addEventListener('keydown', handleNumberKey, true);
+    return () => window.removeEventListener('keydown', handleNumberKey, true);
+  }, [openCategory, submenuCategories, roadTools, zoningSubmenu, stats.money, setTool]);
 
-    return submenuCategories
-      .map(category => {
-        const categoryMatch = String(m(category.label as Parameters<typeof m>[0])).toLowerCase().includes(query);
-        const tools = categoryMatch ? category.tools : category.tools.filter(tool => {
-          const info = TOOL_INFO[tool];
-          if (!info) return false;
-          return tool.toLowerCase().includes(query) ||
-            String(m(info.name)).toLowerCase().includes(query) ||
-            String(m(info.description)).toLowerCase().includes(query);
-        });
-        return { ...category, tools };
-      })
-      .filter(category => category.tools.length > 0);
+  // 搜索结果：直接平铺，不再依赖展开分类
+  const searchResults = useMemo(() => {
+    const query = toolSearch.trim().toLowerCase();
+    if (!query) return [];
+    const seen = new Set<Tool>();
+    const results: Tool[] = [];
+    for (const category of submenuCategories) {
+      const categoryLabel = String(m(category.label as Parameters<typeof m>[0])).toLowerCase();
+      const categoryMatch = categoryLabel.includes(query);
+      for (const tool of category.tools) {
+        if (seen.has(tool)) continue;
+        const info = TOOL_INFO[tool];
+        if (!info) continue;
+        const hit = categoryMatch ||
+          tool.toLowerCase().includes(query) ||
+          String(m(info.name)).toLowerCase().includes(query) ||
+          String(m(info.description)).toLowerCase().includes(query);
+        if (hit) {
+          seen.add(tool);
+          results.push(tool);
+        }
+      }
+    }
+    return results;
   }, [submenuCategories, toolSearch, m]);
+
+  const isSearching = toolSearch.trim().length > 0;
+
+  const handleSearchKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' && searchResults.length > 0) {
+      const first = searchResults[0];
+      const info = TOOL_INFO[first];
+      if (info && (info.cost <= 0 || stats.money >= info.cost)) {
+        event.preventDefault();
+        setTool(first);
+        // 选完把焦点还给画布，后续单键快捷键（空格 / O / M ...）才能生效
+        searchInputRef.current?.blur();
+      }
+    } else if (/^[1-9]$/.test(event.key) && searchResults.length > 0) {
+      const tool = searchResults[Number(event.key) - 1];
+      const info = tool ? TOOL_INFO[tool] : null;
+      if (tool && info && (info.cost <= 0 || stats.money >= info.cost)) {
+        event.preventDefault();
+        setTool(tool);
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      if (toolSearch) {
+        setToolSearch('');
+      } else {
+        searchInputRef.current?.blur();
+      }
+    }
+  }, [searchResults, stats.money, setTool, toolSearch]);
 
   const panelButtons = [
     { panel: 'budget' as const, icon: <BudgetIcon size={16} />, labelKey: 'budget' as const },
     { panel: 'statistics' as const, icon: <ChartIcon size={16} />, labelKey: 'statistics' as const },
     { panel: 'advisors' as const, icon: <AdvisorIcon size={16} />, labelKey: 'advisors' as const },
+    { panel: 'yearbook' as const, icon: <TrophyIcon size={16} />, labelKey: 'yearbook' as const },
+    { panel: 'blueprint' as const, icon: <MuseumIcon size={16} />, labelKey: 'blueprint' as const },
     { panel: 'settings' as const, icon: <SettingsIcon size={16} />, labelKey: 'settings' as const },
   ];
 
@@ -714,7 +639,7 @@ export const Sidebar = React.memo(function Sidebar({
       </div>
     );
   }
-  
+
   return (
     <div className="w-56 bg-sidebar border-r border-sidebar-border flex flex-col h-screen fixed left-0 top-0 z-40">
       <div className="px-2.5 py-4 border-b border-sidebar-border">
@@ -728,10 +653,10 @@ export const Sidebar = React.memo(function Sidebar({
               title="搜索 (Ctrl+K)"
               className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
             >
-              <svg 
-                className="w-3.5 h-3.5" 
-                fill="none" 
-                viewBox="0 0 24 24" 
+              <svg
+                className="w-3.5 h-3.5"
+                fill="none"
+                viewBox="0 0 24 24"
                 stroke="currentColor"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -766,10 +691,10 @@ export const Sidebar = React.memo(function Sidebar({
                 title="退出到主菜单"
                 className="h-6 w-6 text-muted-foreground hover:text-sidebar-foreground"
               >
-                <svg 
-                  className="w-3.5 h-3.5 -scale-x-100" 
-                  fill="none" 
-                  viewBox="0 0 24 24" 
+                <svg
+                  className="w-3.5 h-3.5 -scale-x-100"
+                  fill="none"
+                  viewBox="0 0 24 24"
                   stroke="currentColor"
                 >
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
@@ -788,8 +713,24 @@ export const Sidebar = React.memo(function Sidebar({
           </div>
         </div>
       </div>
-      
+
       <ScrollArea className="flex-1 py-2">
+        {/* 建筑风格：全部风格素材平铺展示，点选后新建筑使用该风格 */}
+        <div className="px-2 pb-2">
+          <div className="px-2 pb-1.5 text-[10px] font-bold tracking-widest text-muted-foreground">新建筑风格（可混搭）</div>
+          <StylePicker
+            buildingType="house_medium"
+            selectedStyleId={currentStyle.id}
+            onSelect={setCurrentStyle}
+            columns={4}
+            size={30}
+          />
+          <p className="px-2 pt-1.5 text-[10px] leading-snug text-muted-foreground/70">
+            选好风格放新建筑，已有建筑保持自己的风格；点地图上的建筑可单栋换风格，不同风格可同时存在
+          </p>
+        </div>
+        <div className="mx-4 mb-2 h-px bg-sidebar-border/50" />
+
         {/* Direct categories (TOOLS, ZONES) */}
         {Object.entries(directCategories).map(([category, tools]) => (
           <div key={category} className="mb-1">
@@ -807,7 +748,7 @@ export const Sidebar = React.memo(function Sidebar({
                 const isSelected = selectedTool === tool;
                 const canAfford = stats.money >= info.cost;
                 const hotkey = TOOL_HOTKEYS[tool];
-                
+
                 return (
                   <Button
                     key={tool}
@@ -835,69 +776,182 @@ export const Sidebar = React.memo(function Sidebar({
                   </Button>
                 );
               })}
-              {/* Expand City submenu - appears after TOOLS category */}
+
+              {/* 道路与轨道 accordion - appears after TOOLS category */}
               {category === 'TOOLS' && (
-                <ActionSubmenu
-                  key="expandCity"
-                  label={CATEGORY_LABELS.expandCity}
-                  actions={expandCityActions}
-                />
+                <AccordionSection
+                  id="roads"
+                  label={CATEGORY_LABELS.roads}
+                  count={roadTools.length}
+                  isOpen={openCategory === 'roads'}
+                  onToggle={toggleCategory}
+                >
+                  <BuildingCardGrid
+                    tools={roadTools}
+                    selectedTool={selectedTool}
+                    money={stats.money}
+                    pack={currentStyle}
+                    onSelectTool={setTool}
+                    favorites={favorites}
+                    onToggleFavorite={toggleFavoriteTool}
+                  />
+                </AccordionSection>
               )}
-              {/* Zoning submenu - appears after ZONES category */}
+
+              {/* Expand City accordion - appears after TOOLS category */}
+              {category === 'TOOLS' && (
+                <AccordionSection
+                  id="expandCity"
+                  label={CATEGORY_LABELS.expandCity}
+                  isOpen={openCategory === 'expandCity'}
+                  onToggle={toggleCategory}
+                >
+                  <div className="px-1 flex flex-col gap-0.5">
+                    {expandCityActions.map(action => (
+                      <button
+                        key={action.key}
+                        type="button"
+                        onClick={action.onClick}
+                        title={action.description}
+                        className="w-full rounded-md px-2 py-1.5 text-left text-xs text-sidebar-foreground hover:bg-muted/60 transition-colors"
+                      >
+                        <span className="block font-medium">{m(action.name)}</span>
+                        <span className="block text-[10px] text-muted-foreground">{action.description}</span>
+                      </button>
+                    ))}
+                  </div>
+                </AccordionSection>
+              )}
+
+              {/* Zoning accordion - appears after ZONES category */}
               {category === 'ZONES' && (
-                <HoverSubmenu
-                  key={zoningSubmenu.key}
+                <AccordionSection
+                  id={zoningSubmenu.key}
                   label={zoningSubmenu.label}
-                  tools={zoningSubmenu.tools}
-                  selectedTool={selectedTool}
-                  money={stats.money}
-                  pack={currentSpritePack}
-                  onSelectTool={setTool}
-                />
+                  count={zoningSubmenu.tools.length}
+                  isOpen={openCategory === zoningSubmenu.key}
+                  onToggle={toggleCategory}
+                >
+                  <BuildingCardGrid
+                    tools={zoningSubmenu.tools}
+                    selectedTool={selectedTool}
+                    money={stats.money}
+                    pack={currentStyle}
+                    onSelectTool={setTool}
+                    favorites={favorites}
+                    onToggleFavorite={toggleFavoriteTool}
+                  />
+                </AccordionSection>
               )}
             </div>
           </div>
         ))}
-        
+
         {/* Separator */}
         <div className="mx-4 my-2 h-px bg-sidebar-border/50" />
-        
+
         {/* Buildings header + search */}
         <div className="px-4 py-2 text-[10px] font-bold tracking-widest text-muted-foreground">
           {m(CATEGORY_LABELS.buildings as Parameters<typeof m>[0])}
         </div>
         <div className="px-3 pb-2">
           <input
+            ref={searchInputRef}
             type="search"
             value={toolSearch}
             onChange={(event) => setToolSearch(event.target.value)}
+            onKeyDown={handleSearchKeyDown}
             placeholder={String(m(CATEGORY_LABELS.searchBuildings as Parameters<typeof m>[0]))}
             className="h-8 w-full rounded-md border border-sidebar-border bg-muted/30 px-2 text-xs text-sidebar-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
           />
+          <div className="mt-1 text-[10px] text-muted-foreground/70">
+            按 <kbd className="rounded border border-sidebar-border bg-muted/60 px-1 font-mono">Ctrl+K</kbd> 全局搜索 · <kbd className="rounded border border-sidebar-border bg-muted/60 px-1 font-mono">G</kbd> 聚焦搜索
+          </div>
         </div>
-        
-        {/* Submenu categories */}
-        <div className="px-2 flex flex-col gap-0.5">
-          {filteredSubmenuCategories.map(({ key, label, tools, forceOpenUpward }) => (
-            <HoverSubmenu
-              key={key}
-              label={label}
-              tools={tools}
+
+        {/* 收藏 */}
+        {!isSearching && favorites.length > 0 && (
+          <div className="px-3 pb-2">
+            <div className="mb-1 text-[10px] font-bold tracking-widest text-muted-foreground">
+              {m(CATEGORY_LABELS.favorites as Parameters<typeof m>[0])}
+            </div>
+            <RecentToolsStrip
+              tools={favorites}
               selectedTool={selectedTool}
               money={stats.money}
-              pack={currentSpritePack}
+              pack={currentStyle}
               onSelectTool={setTool}
-              forceOpenUpward={forceOpenUpward}
             />
-          ))}
-          {filteredSubmenuCategories.length === 0 && (
-            <div className="px-3 py-4 text-center text-xs text-muted-foreground">没有匹配的建筑</div>
-          )}
-        </div>
+          </div>
+        )}
+
+        {/* 最近使用 */}
+        {!isSearching && recentTools.length > 0 && (
+          <div className="px-3 pb-2">
+            <div className="mb-1 text-[10px] font-bold tracking-widest text-muted-foreground">
+              {m(CATEGORY_LABELS.recent as Parameters<typeof m>[0])}
+            </div>
+            <RecentToolsStrip
+              tools={recentTools}
+              selectedTool={selectedTool}
+              money={stats.money}
+              pack={currentStyle}
+              onSelectTool={setTool}
+            />
+          </div>
+        )}
+
+        {/* 搜索结果直接平铺 */}
+        {isSearching ? (
+          <div className="px-2 pb-2">
+            {searchResults.length > 0 ? (
+              <>
+                <div className="px-2 pb-1 text-[10px] text-muted-foreground">
+                  找到 {searchResults.length} 个建筑 · Enter 选择第一个
+                </div>
+                <BuildingCardGrid
+                  tools={searchResults}
+                  selectedTool={selectedTool}
+                  money={stats.money}
+                  pack={currentStyle}
+                  onSelectTool={setTool}
+                  favorites={favorites}
+                  onToggleFavorite={toggleFavoriteTool}
+                />
+              </>
+            ) : (
+              <div className="px-3 py-4 text-center text-xs text-muted-foreground">没有匹配的建筑</div>
+            )}
+          </div>
+        ) : (
+          /* 分类手风琴：点击展开，一次只开一个 */
+          <div className="px-2 flex flex-col gap-0.5">
+            {submenuCategories.map(({ key, label, tools }) => (
+              <AccordionSection
+                key={key}
+                id={key}
+                label={label}
+                count={tools.length}
+                isOpen={openCategory === key}
+                onToggle={toggleCategory}
+              >
+                <BuildingCardGrid
+                  tools={tools}
+                  selectedTool={selectedTool}
+                  money={stats.money}
+                  pack={currentStyle}
+                  onSelectTool={setTool}
+                  favorites={favorites}
+                  onToggleFavorite={toggleFavoriteTool}
+                />
+              </AccordionSection>
+            ))}
+          </div>
+        )}
       </ScrollArea>
-      
+
       <div className="border-t border-sidebar-border p-2">
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-3 gap-1">
           {panelButtons.map(({ panel, icon, labelKey }) => (
             <Button
               key={panel}
@@ -913,14 +967,14 @@ export const Sidebar = React.memo(function Sidebar({
           ))}
         </div>
       </div>
-      
+
       <ExitDialog
         open={showExitDialog}
         onOpenChange={setShowExitDialog}
         onSaveAndExit={handleSaveAndExit}
         onExitWithoutSaving={handleExitWithoutSaving}
       />
-      
+
       {multiplayer && (
         <ShareModal
           open={showShareModal}

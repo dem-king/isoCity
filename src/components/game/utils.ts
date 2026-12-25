@@ -2,7 +2,14 @@ import { Tile } from '@/types/game';
 import { CarDirection, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { OPPOSITE_DIRECTION } from './constants';
 import { getViewRotation, getRotationGridSize, viewToWorld } from './viewRotation';
-import { isCarRoadType, isRoadType } from '@/lib/roadTypes';
+import {
+  isCarRoadType,
+  isRoadType,
+  isBikeAllowedType,
+  isEBikeAllowedType,
+  isPedestrianWalkableType,
+  isSlowRoadType,
+} from '@/lib/roadTypes';
 
 // PERF: Pre-allocated typed arrays for BFS pathfinding to reduce GC pressure
 // Max path length of 2048 nodes should be sufficient for most city sizes
@@ -21,8 +28,10 @@ export function getOppositeDirection(direction: CarDirection): CarDirection {
 // Check if a tile is a road or road bridge (vehicles can traverse both)
 // Rail bridges are NOT valid for cars
 export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number, y: number, includePedestrian = false): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
-  const tile = gridData[y][x];
+  const tile = gridData[y]?.[x];
+  if (!tile?.building) return false;
   const type = tile.building.type;
   // Road bridges are valid, rail bridges are not
   if (type === 'bridge') {
@@ -424,6 +433,274 @@ function findPathOnRoadsLegacy(
   }
   
   return null;
+}
+
+// ============================================================================
+// 分出行模式的通行与寻路（行人 / 自行车 / 电动车）
+// 与上方机动车寻路解耦：汽车、公交、警车继续走 includePedestrian=false 的原接口。
+// ============================================================================
+
+export type PathMode = 'pedestrian' | 'bicycle' | 'ebike';
+
+export function isTraversableTileForMode(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  mode: PathMode
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
+  // 网格与 gridSize 可能短暂不同步（如换档/扩图瞬间），这里做空值兜底避免抛异常
+  const tile = gridData[y]?.[x];
+  if (!tile?.building) return false;
+  const type = tile.building.type;
+  if (type === 'bridge') {
+    return tile.building.bridgeTrackType !== 'rail';
+  }
+  if (mode === 'pedestrian') return isPedestrianWalkableType(type);
+  if (mode === 'bicycle') return isBikeAllowedType(type);
+  return isEBikeAllowedType(type);
+}
+
+/** 判断能否以 direction 方向进入目标格（考虑桥梁轴向与单行道顺行） */
+export function canEnterTileForMode(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  direction: CarDirection,
+  mode: PathMode
+): boolean {
+  if (!isTraversableTileForMode(gridData, gridSizeValue, x, y, mode)) return false;
+  const tile = gridData[y]?.[x];
+  if (!tile?.building) return false;
+  if (tile.building.type === 'bridge') {
+    const orientation = tile.building.bridgeOrientation;
+    if (orientation === 'ns') return direction === 'north' || direction === 'south';
+    if (orientation === 'ew') return direction === 'east' || direction === 'west';
+    return true;
+  }
+  // 非机动车顺向驶入单行道（不逆行进入），行人不受单行道限制
+  if (tile.building.type === 'road_oneway' && mode !== 'pedestrian') {
+    return direction === getOneWayDirection(gridData, gridSizeValue, x, y);
+  }
+  return true;
+}
+
+export function getDirectionOptionsForMode(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  mode: PathMode
+): CarDirection[] {
+  const options: CarDirection[] = [];
+  const candidates: { dir: CarDirection; nx: number; ny: number }[] = [
+    { dir: 'north', nx: x - 1, ny: y },
+    { dir: 'east', nx: x, ny: y - 1 },
+    { dir: 'south', nx: x + 1, ny: y },
+    { dir: 'west', nx: x, ny: y + 1 },
+  ];
+  for (const { dir, nx, ny } of candidates) {
+    if (canEnterTileForMode(gridData, gridSizeValue, nx, ny, dir, mode)) {
+      options.push(dir);
+    }
+  }
+
+  // 当前格在桥上时只允许沿桥轴向行驶，禁止从桥身横向拐入两侧道路
+  const selfTile = gridData[y]?.[x];
+  if (selfTile?.building.type === 'bridge') {
+    const orientation = selfTile.building.bridgeOrientation;
+    if (orientation === 'ns') return options.filter(d => d === 'north' || d === 'south');
+    if (orientation === 'ew') return options.filter(d => d === 'east' || d === 'west');
+  }
+  return options;
+}
+
+/** 查找离目标最近的可供指定模式通行的地块（起点本身合法时优先返回起点） */
+export function findNearestTileForMode(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  buildingX: number,
+  buildingY: number,
+  mode: PathMode,
+  maxDistance = 20
+): { x: number; y: number } | null {
+  if (!Number.isFinite(buildingX) || !Number.isFinite(buildingY)) return null;
+  if (buildingX < 0 || buildingY < 0 || buildingX >= gridSizeValue || buildingY >= gridSizeValue) return null;
+  if (isTraversableTileForMode(gridData, gridSizeValue, buildingX, buildingY, mode)) {
+    return { x: buildingX, y: buildingY };
+  }
+
+  const queue: { x: number; y: number; dist: number }[] = [{ x: buildingX, y: buildingY, dist: 0 }];
+  const visited = new Set<number>([buildingY * gridSizeValue + buildingX]);
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur.dist >= maxDistance) break;
+    for (let d = 0; d < 8; d++) {
+      const nx = cur.x + ADJ_DX[d];
+      const ny = cur.y + ADJ_DY[d];
+      if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
+      const key = ny * gridSizeValue + nx;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      if (isTraversableTileForMode(gridData, gridSizeValue, nx, ny, mode)) {
+        return { x: nx, y: ny };
+      }
+      queue.push({ x: nx, y: ny, dist: cur.dist + 1 });
+    }
+  }
+  return null;
+}
+
+/** 寻路权重：数值越小越受该出行模式偏爱（慢行道权重低于机动车道） */
+function getStepCostForMode(type: string, mode: PathMode): number {
+  if (mode === 'pedestrian') {
+    if (type === 'pedestrian_path') return 6;
+    if (type === 'bike_lane') return 7;
+    if (type === 'cobblestone_road') return 8;
+    return 10;
+  }
+  // 自行车 / 电动车：自行车道是绝对主场，其次鹅卵石慢行街
+  if (type === 'bike_lane') return 5;
+  if (type === 'cobblestone_road') return 8;
+  if (mode === 'bicycle' && type === 'pedestrian_path') return 11;
+  if (type === 'dirt_road') return 13;
+  if (isSlowRoadType(type)) return 8;
+  return 10;
+}
+
+/**
+ * 分模式加权最短路（Dijkstra + 二叉最小堆）。
+ * 只在实体出生 / 重新规划目的地时调用（非逐帧），网格 2048 节点上限内开销极小。
+ */
+export function findPathForMode(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  startX: number,
+  startY: number,
+  targetX: number,
+  targetY: number,
+  mode: PathMode
+): { x: number; y: number }[] | null {
+  const targetRoad = findNearestTileForMode(gridData, gridSizeValue, targetX, targetY, mode);
+  if (!targetRoad) return null;
+  const startRoad = findNearestTileForMode(gridData, gridSizeValue, startX, startY, mode);
+  if (!startRoad) return null;
+  if (startRoad.x === targetRoad.x && startRoad.y === targetRoad.y) {
+    return [{ x: startRoad.x, y: startRoad.y }];
+  }
+
+  const MAX_NODES = 2048;
+  const bestCost = new Map<number, number>();
+  const parent = new Map<number, number>();
+  const closed = new Set<number>();
+
+  // 二叉最小堆：heapCost[n] / heapIdx[n] 表示第 n 个堆条目（两个数组同步维护）
+  const heapCost: number[] = [];
+  const heapIdx: number[] = [];
+  const heapPush = (cost: number, nodeIdx: number) => {
+    let i = heapCost.length;
+    heapCost.push(cost);
+    heapIdx.push(nodeIdx);
+    // 上浮：父节点条目下标为 (i - 1) >> 1
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heapCost[p] <= cost) break;
+      heapCost[i] = heapCost[p];
+      heapIdx[i] = heapIdx[p];
+      i = p;
+    }
+    heapCost[i] = cost;
+    heapIdx[i] = nodeIdx;
+  };
+  const heapPop = (): { cost: number; nodeIdx: number } | null => {
+    const n = heapCost.length;
+    if (n === 0) return null;
+    const topCost = heapCost[0];
+    const topIdx = heapIdx[0];
+    const lastPos = n - 1;
+    const lastCost = heapCost[lastPos];
+    const lastIdx = heapIdx[lastPos];
+    heapCost.length = lastPos;
+    heapIdx.length = lastPos;
+    if (lastPos > 0) {
+      // 下沉：在 [0, lastPos) 内为末尾条目寻找位置
+      let i = 0;
+      const half = lastPos >> 1;
+      while (i < half) {
+        let child = i * 2 + 1;
+        const right = child + 1;
+        if (right < lastPos && heapCost[right] < heapCost[child]) child = right;
+        if (lastCost <= heapCost[child]) break;
+        heapCost[i] = heapCost[child];
+        heapIdx[i] = heapIdx[child];
+        i = child;
+      }
+      heapCost[i] = lastCost;
+      heapIdx[i] = lastIdx;
+    }
+    return { cost: topCost, nodeIdx: topIdx };
+  };
+
+  const startIdx = startRoad.y * gridSizeValue + startRoad.x;
+  const targetIdx = targetRoad.y * gridSizeValue + targetRoad.x;
+  bestCost.set(startIdx, 0);
+  heapPush(0, startIdx);
+
+  const DX = [-1, 1, 0, 0];
+  const DY = [0, 0, -1, 1];
+  const DIRS: CarDirection[] = ['north', 'south', 'east', 'west'];
+  let found = false;
+  let expanded = 0;
+
+  while (expanded < MAX_NODES) {
+    const node = heapPop();
+    if (!node) break;
+    const { cost, nodeIdx } = node;
+    if (!Number.isFinite(nodeIdx) || !Number.isFinite(cost)) continue;
+    if (closed.has(nodeIdx)) continue;
+    closed.add(nodeIdx);
+    expanded++;
+
+    if (nodeIdx === targetIdx) {
+      found = true;
+      break;
+    }
+
+    const cx = nodeIdx % gridSizeValue;
+    const cy = Math.floor(nodeIdx / gridSizeValue);
+    for (let d = 0; d < 4; d++) {
+      const nx = cx + DX[d];
+      const ny = cy + DY[d];
+      if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
+      const dir = DIRS[d];
+      if (!canEnterTileForMode(gridData, gridSizeValue, nx, ny, dir, mode)) continue;
+
+      const nIdx = ny * gridSizeValue + nx;
+      if (closed.has(nIdx)) continue;
+      const stepCost = getStepCostForMode(gridData[ny]?.[nx]?.building.type ?? 'grass', mode);
+      const nextCost = cost + stepCost;
+      const prevBest = bestCost.get(nIdx);
+      if (prevBest === undefined || nextCost < prevBest) {
+        bestCost.set(nIdx, nextCost);
+        parent.set(nIdx, nodeIdx);
+        heapPush(nextCost, nIdx);
+      }
+    }
+  }
+
+  if (!found) return null;
+
+  const path: { x: number; y: number }[] = [];
+  let cur: number | undefined = targetIdx;
+  while (cur !== undefined) {
+    path.push({ x: cur % gridSizeValue, y: Math.floor(cur / gridSizeValue) });
+    cur = parent.get(cur);
+  }
+  return path.reverse();
 }
 
 // Get direction from current tile to next tile

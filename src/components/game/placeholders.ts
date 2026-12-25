@@ -60,6 +60,7 @@ export const PLACEHOLDER_COLORS: Record<string, PlaceholderColor> = {
 // 装饰元素占位色（按类别区分，精灵图加载前短暂显示）
 const DECOR_PLACEHOLDER_COLORS: Record<DecorCategory, PlaceholderColor> = {
   water: { top: '#7dd3fc', left: '#38bdf8', right: '#bae6fd', height: 0.3 },
+  waterfront: { top: '#99d5d0', left: '#4fa3a5', right: '#c7ebe6', height: 0.4 },
   street: { top: '#d6d3d1', left: '#a8a29e', right: '#e7e5e4', height: 0.45 },
   nature: { top: '#86efac', left: '#4ade80', right: '#bbf7d0', height: 0.7 },
   vendor: { top: '#fdba74', left: '#fb923c', right: '#fed7aa', height: 0.5 },

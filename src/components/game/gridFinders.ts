@@ -14,6 +14,7 @@ import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 // 可作为休闲目的地的装饰元素（水景与景观树木）
 const DECOR_RECREATION_TYPES: BuildingType[] = [
   ...getDecorToolsByCategory('water'),
+  ...getDecorToolsByCategory('waterfront'),
   ...getDecorToolsByCategory('nature'),
 ];
 

@@ -1,0 +1,192 @@
+/**
+ * IsoCity 写实化模拟类型（见 ISOCITY_REALISM_PLAN.md §2）
+ *
+ * 时间基准：1 tick = 15 分钟（TICK_MINUTES），96 tick = 1 日，2880 tick = 1 月（30 日），
+ * 34560 tick = 1 年（360 日）。GameState.tick 是累计 tick，是唯一权威时间。
+ */
+
+import type { BuildingType } from './buildings';
+import type { ZoneType } from './zones';
+
+export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
+export type Weather = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'heatwave';
+export type TripMode = 'walk' | 'bike' | 'transit' | 'car';
+export type DestType = 'job' | 'shop' | 'school' | 'park' | 'home';
+export type ServiceNodeType = 'police' | 'fire' | 'health' | 'education' | 'power' | 'water';
+export type RealismIntensity = 'casual' | 'realistic' | 'hardcore';
+
+export interface TileCoord {
+  x: number;
+  y: number;
+}
+
+export interface WorldClock {
+  /** 累计 tick，1 tick = 15 分钟（唯一权威时间） */
+  tick: number;
+  /** 0..23，派生，不单独存档 */
+  hour: number;
+  /** 0/15/30/45，派生 */
+  minute: 0 | 15 | 30 | 45;
+  /** 0 = 周一 … 6 = 周日 */
+  dayOfWeek: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+  season: Season;
+  isHoliday: boolean;
+  weather: Weather;
+  /** 0..1 天气强度 */
+  weatherIntensity: number;
+}
+
+export interface RoadSegmentState {
+  /** 本 tick 等效车辆数 */
+  flow: number;
+  /** q_cap，由道路等级给出 */
+  capacity: number;
+  /** 本 tick 实际速度（格/tick） */
+  speed: number;
+  /** v_free，由道路等级给出（已含天气修正） */
+  freeSpeed: number;
+  /** 0..100 */
+  noise: number;
+}
+
+export interface ServiceNode {
+  x: number;
+  y: number;
+  type: ServiceNodeType;
+  /** 服务容量（人·日） */
+  capacity: number;
+  /** 当前等时圈内服务人口 */
+  load: number;
+  /** tileKey -> 通行时间(min)，按路权计算（运行时 Map，可重建） */
+  etaCache?: Map<string, number>;
+  /** 缓存失效标记 tick */
+  validUntilTick: number;
+  /** 负载率 η = min(1, capacity / max(1, load)) */
+  eta?: number;
+  level?: number;
+  id?: string;
+}
+
+export interface Trip {
+  id: number;
+  originX: number;
+  originY: number;
+  destX: number;
+  destY: number;
+  destType: DestType;
+  mode: TripMode;
+  departTick: number;
+  /** 自驾路径（地块坐标序列） */
+  path?: TileCoord[];
+  /** 已推进的路径进度（单位：格，浮点） */
+  pathIndex?: number;
+  /** 聚合人次（成群建模，减少实体数量） */
+  weight?: number;
+  /** 非自驾/固定时长出行的到达 tick */
+  arriveTick?: number;
+}
+
+export interface TileSim {
+  /** 可达性 0..100 */
+  accessibility: number;
+  /** 地价 10..100 */
+  landValue: number;
+  /** 噪声 0..100 */
+  noise: number;
+  /** 污染（沿用 Tile.pollution 的副本） */
+  pollution: number;
+  /** 预期开发收益，供开发队列排序 */
+  developScore: number;
+}
+
+export interface DevApplication {
+  tileX: number;
+  tileY: number;
+  zone: ZoneType;
+  building: BuildingType;
+  score: number;
+  status: 'queued' | 'approved' | 'rejected' | 'built';
+  rejectReason?: string;
+}
+
+export interface ResidentSatisfaction {
+  tileKey: string;
+  population: number;
+  commuteMin: number;
+  serviceScore: number;
+  envScore: number;
+  housingScore: number;
+  /** 0..100 */
+  score: number;
+}
+
+export interface YearbookEntry {
+  year: number;
+  month: number;
+  avgCommuteMin: number;
+  airQuality: number;
+  incidents: number;
+  avgResponseMin: number;
+  inMigration: number;
+  outMigration: number;
+  population: number;
+  /** 可选扩展：当月峰值拥堵与满意度，供年鉴图表展示 */
+  peakCongestion?: number;
+  satisfaction?: number;
+  powerRatio?: number;
+  waterRatio?: number;
+}
+
+export interface RealismFeatureSwitches {
+  /** L1 交通（OD/模式分担/BPR 拥堵反馈） */
+  traffic: boolean;
+  /** L2 沿路等时圈与容量 */
+  services: boolean;
+  /** L2 环境（噪声/风场扩散） */
+  environment: boolean;
+  /** L3 可达性/地价 */
+  landValue: boolean;
+  /** L3 开发申请队列（替代随机增长） */
+  development: boolean;
+  /** L3 空间化满意度 */
+  satisfaction: boolean;
+  /** L2 水电总量供需与轮流限电 */
+  utilities: boolean;
+  /** 天气对速度/需求的影响 */
+  weather: boolean;
+}
+
+export interface RealismSettings {
+  intensity: RealismIntensity;
+  features: RealismFeatureSwitches;
+}
+
+export interface RealismMetrics {
+  avgCommuteMin: number;
+  peakCongestion: number;
+  avgAccessibility: number;
+  avgNoise: number;
+  powerRatio: number;
+  waterRatio: number;
+  lastTripCount: number;
+  /** 当月统计（用于年鉴） */
+  monthIncidents: number;
+  monthResponseMinutes: number;
+  monthResponseCount: number;
+  lastMonthPopulation: number;
+  monthInMigration: number;
+  monthOutMigration: number;
+}
+
+/** 本地标注埋点计数器（不上传，仅本地观察） */
+export interface RealismTelemetry {
+  trip_generated: number;
+  road_congestion_peak: number;
+  dev_approved: number;
+  dev_rejected: number;
+  service_overload: number;
+  incident_response_time: number;
+  power_shortage: number;
+  satisfaction_snapshot: number;
+  congestion_overflow: number;
+}

@@ -55,6 +55,8 @@ export interface Building {
   constructionProgress: number;
   abandoned: boolean;
   flipped?: boolean;
+  /** 建筑外观风格（renderConfig 风格包 id）；缺省为原版 */
+  style?: string;
   cityId?: string;
   bridgeType?: BridgeType;
   bridgeOrientation?: BridgeOrientation;
@@ -92,7 +94,7 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   bike_lane: { maxPop: 0, maxJobs: 0, pollution: -2, landValue: 4 },
   highway: { maxPop: 0, maxJobs: 0, pollution: 8, landValue: -4 },
   avenue: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 5 },
-  cobblestone_road: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 6 },
+  cobblestone_road: { maxPop: 0, maxJobs: 0, pollution: -1, landValue: 6 },
   dirt_road: { maxPop: 0, maxJobs: 0, pollution: 3, landValue: -2 },
   road_ramp: { maxPop: 0, maxJobs: 0, pollution: 4, landValue: -1 },
   bridge: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 5 },

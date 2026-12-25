@@ -20,7 +20,7 @@ export function BudgetPanel() {
   const { budget, stats } = state;
   const m = useMessages();
   
-  const zhName: Record<string, string> = { police: '治安', fire: '消防', health: '医疗', education: '教育', transportation: '交通', parks: '公园', power: '电力', water: '供水' };
+  const zhName: Record<string, string> = { police: '治安', fire: '消防', health: '医疗', education: '教育', transportation: '交通', parks: '公园环卫', power: '电力', water: '供水' };
   const categories = [
     { key: 'police', ...budget.police, name: zhName.police },
     { key: 'fire', ...budget.fire, name: zhName.fire },

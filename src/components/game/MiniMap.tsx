@@ -96,9 +96,9 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
           else if (tile.zone === 'commercial') color = '#1d4ed8';
           else if (tile.zone === 'industrial' && buildingType !== 'grass') color = '#f59e0b';
           else if (tile.zone === 'industrial') color = '#b45309';
+          else if (buildingType === 'power_plant' || buildingType === 'nuclear_plant' || buildingType === 'green_energy_plant') color = '#f97316';
+          else if (buildingType === 'water_tower' || buildingType === 'water_treatment' || buildingType === 'water_recycling' || buildingType === 'desalination_plant') color = '#06b6d4';
           else if (serviceBuildings.has(buildingType)) color = '#c084fc';
-          else if (buildingType === 'power_plant') color = '#f97316';
-          else if (buildingType === 'water_tower') color = '#06b6d4';
           else if (parkBuildings.has(buildingType)) color = '#84cc16';
           
           ctx.fillStyle = color;

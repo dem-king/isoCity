@@ -16,8 +16,8 @@ interface BaseAction {
 
 // Game actions that get synced via Supabase Realtime
 export type GameAction =
-  | (BaseAction & { type: 'place'; x: number; y: number; tool: MultiplayerTool })
-  | (BaseAction & { type: 'placeBatch'; placements: Array<{ x: number; y: number; tool: MultiplayerTool }> })
+  | (BaseAction & { type: 'place'; x: number; y: number; tool: MultiplayerTool; style?: string })
+  | (BaseAction & { type: 'placeBatch'; placements: Array<{ x: number; y: number; tool: MultiplayerTool; style?: string }> })
   | (BaseAction & { type: 'bulldoze'; x: number; y: number })
   | (BaseAction & { type: 'setTaxRate'; rate: number })
   | (BaseAction & { type: 'setBudget'; key: keyof Budget; funding: number })
@@ -32,8 +32,8 @@ export type GameAction =
   | (BaseAction & { type: 'tick'; tickData: TickData });
 
 // Action input types (without timestamp and playerId, which are added automatically)
-export type PlaceAction = { type: 'place'; x: number; y: number; tool: MultiplayerTool };
-export type PlaceBatchAction = { type: 'placeBatch'; placements: Array<{ x: number; y: number; tool: MultiplayerTool }> };
+export type PlaceAction = { type: 'place'; x: number; y: number; tool: MultiplayerTool; style?: string };
+export type PlaceBatchAction = { type: 'placeBatch'; placements: Array<{ x: number; y: number; tool: MultiplayerTool; style?: string }> };
 export type BulldozeAction = { type: 'bulldoze'; x: number; y: number };
 export type SetTaxRateAction = { type: 'setTaxRate'; rate: number };
 export type SetBudgetAction = { type: 'setBudget'; key: keyof Budget; funding: number };
