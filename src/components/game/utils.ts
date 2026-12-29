@@ -10,6 +10,7 @@ import {
   isPedestrianWalkableType,
   isSlowRoadType,
 } from '@/lib/roadTypes';
+import { getGateAxis, isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
 
 // PERF: Pre-allocated typed arrays for BFS pathfinding to reduce GC pressure
 // Max path length of 2048 nodes should be sufficient for most city sizes
@@ -38,6 +39,7 @@ export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number,
     return tile.building.bridgeTrackType !== 'rail';
   }
   if (type === 'pedestrian_path') return includePedestrian;
+  if (isVehicleGateType(type)) return true;
   if (isCarRoadType(type)) return true;
   // 自行车道只供行人 / 骑行者使用，机动车不可通行
   return includePedestrian && isRoadType(type);
@@ -458,9 +460,9 @@ export function isTraversableTileForMode(
   if (type === 'bridge') {
     return tile.building.bridgeTrackType !== 'rail';
   }
-  if (mode === 'pedestrian') return isPedestrianWalkableType(type);
-  if (mode === 'bicycle') return isBikeAllowedType(type);
-  return isEBikeAllowedType(type);
+  if (mode === 'pedestrian') return isPedestrianWalkableType(type) || isPedestrianGateType(type);
+  if (mode === 'bicycle') return isBikeAllowedType(type) || isVehicleGateType(type);
+  return isEBikeAllowedType(type) || isVehicleGateType(type);
 }
 
 /** 判断能否以 direction 方向进入目标格（考虑桥梁轴向与单行道顺行） */
@@ -480,6 +482,13 @@ export function canEnterTileForMode(
     if (orientation === 'ns') return direction === 'north' || direction === 'south';
     if (orientation === 'ew') return direction === 'east' || direction === 'west';
     return true;
+  }
+  // 门道只沿自身通道轴向进出
+  if (isPedestrianGateType(tile.building.type)) {
+    const axis = getGateAxis(tile.building.orientation);
+    return axis === 'ns'
+      ? direction === 'north' || direction === 'south'
+      : direction === 'east' || direction === 'west';
   }
   // 非机动车顺向驶入单行道（不逆行进入），行人不受单行道限制
   if (tile.building.type === 'road_oneway' && mode !== 'pedestrian') {
@@ -508,12 +517,18 @@ export function getDirectionOptionsForMode(
     }
   }
 
-  // 当前格在桥上时只允许沿桥轴向行驶，禁止从桥身横向拐入两侧道路
+  // 当前格在桥上或门道上时只允许沿自身轴向行驶，禁止横向拐入两侧
   const selfTile = gridData[y]?.[x];
   if (selfTile?.building.type === 'bridge') {
     const orientation = selfTile.building.bridgeOrientation;
     if (orientation === 'ns') return options.filter(d => d === 'north' || d === 'south');
     if (orientation === 'ew') return options.filter(d => d === 'east' || d === 'west');
+  }
+  if (selfTile && isPedestrianGateType(selfTile.building.type)) {
+    const axis = getGateAxis(selfTile.building.orientation);
+    return options.filter(d =>
+      axis === 'ns' ? d === 'north' || d === 'south' : d === 'east' || d === 'west'
+    );
   }
   return options;
 }

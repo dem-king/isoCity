@@ -146,9 +146,21 @@ export function computeUrbanLayer(
   const accessibilities = new Float32Array(total);
   const developScores = new Float32Array(total);
   const floorCaps = new Float32Array(total);
-  const anchors = collectAccessibilityAnchors(grid, size);
   const tau = Math.max(1, config.accessibilityTau);
   const minPerTile = Math.max(0.1, config.minutesPerTileCar);
+  // 曼哈顿距离是整数，同类锚点共用一张衰减表。保留双精度和原来的累加顺序。
+  const decayByScale = new Map<number, Float64Array>();
+  const anchors = collectAccessibilityAnchors(grid, size).map(anchor => {
+    let decay = decayByScale.get(anchor.tauScale);
+    if (!decay) {
+      decay = new Float64Array(2 * size - 1);
+      for (let d = 0; d < decay.length; d++) {
+        decay[d] = Math.exp(-(d * minPerTile) / (tau * anchor.tauScale));
+      }
+      decayByScale.set(anchor.tauScale, decay);
+    }
+    return { ...anchor, decay };
+  });
 
   for (let y = 0; y < size; y++) {
     const row = grid[y];
@@ -172,12 +184,9 @@ export function computeUrbanLayer(
       for (let a = 0; a < anchors.length; a++) {
         const anchor = anchors[a];
         const dist = Math.abs(anchor.x - x) + Math.abs(anchor.y - y);
-        if (dist === 0) {
-          accessibilityRaw += anchor.weight;
-        } else {
-          const c = dist * minPerTile;
-          accessibilityRaw += anchor.weight * Math.exp(-c / (tau * anchor.tauScale));
-        }
+        accessibilityRaw += anchor.weight * anchor.decay[dist];
+        // 所有锚点的贡献均非负，达到上限后其余项不会改变结果。
+        if (accessibilityRaw >= 100) break;
       }
       const A = Math.max(0, Math.min(100, accessibilityRaw));
       accessibilities[flat] = A;

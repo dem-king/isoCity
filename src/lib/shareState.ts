@@ -45,9 +45,12 @@ const BUILDING_REVERSE: Record<number, BuildingType> = BUILDING_TYPES.reduce((ac
   return acc;
 }, {} as Record<number, BuildingType>);
 
-// Minified tile representation: [zone, buildingType, level, population, jobs, powered, watered, landValue, hasSubway, constructionProgress, abandoned, flipped, hasRailOverlay, styleIndex?]
+// Minified tile representation: [zone, buildingType, level, population, jobs, powered, watered, landValue, hasSubway, constructionProgress, abandoned, flipped, hasRailOverlay, styleIndex?, bridgeMeta?, orientation?]
 // styleIndex（v3 起，1 起始）对应 BUILDING_STYLE_IDS 下标 + 1；缺省/0 表示原版风格
-type MinTile = [number, number, number, number, number, number, number, number, number, number, number, number, number, number?];
+// bridgeMeta（可选，仅桥）: [orientation(0=ns,1=ew), variant, position(0=start,1=middle,2=end), index, span, trackType(0=road,1=rail), bridgeType(0=small,1=medium,2=large,3=suspension)]
+// orientation（可选，1=南北向，2=东西向，仅朝向敏感设施）
+type MinBridgeMeta = [number, number, number, number, number, number, number];
+type MinTile = [number, number, number, number, number, number, number, number, number, number, number, number, number, number?, MinBridgeMeta?, number?];
 // 写实层紧凑地块指标：[accessibility, noise, developScore]
 type MinTileSim = [number, number, number];
 
@@ -88,11 +91,28 @@ function minifyTile(tile: Tile): MinTile {
   ];
   // 建筑风格（v3）：原版不追加，保持默认城市体积不变
   const styleId = normalizeBuildingStyleId(tile.building.style);
-  if (styleId) {
-    const styleIndex = BUILDING_STYLE_IDS.indexOf(styleId);
-    if (styleIndex >= 0) {
-      result.push(styleIndex + 1);
-    }
+  const styleIndex = styleId ? BUILDING_STYLE_IDS.indexOf(styleId) : -1;
+
+  // 桥的轴测元数据（朝向 / 起止位置 / 序号 / 跨度 / 轨道类型）丢失后会被画成
+  // 默认南北向的断桥，必须随分享码一起保存。
+  if (tile.building.type === 'bridge' && tile.building.bridgeOrientation) {
+    result.push(styleIndex >= 0 ? styleIndex + 1 : 0);
+    result.push([
+      tile.building.bridgeOrientation === 'ew' ? 1 : 0,
+      tile.building.bridgeVariant ?? 0,
+      tile.building.bridgePosition === 'start' ? 0 : tile.building.bridgePosition === 'end' ? 2 : 1,
+      tile.building.bridgeIndex ?? 0,
+      tile.building.bridgeSpan ?? 1,
+      tile.building.bridgeTrackType === 'rail' ? 1 : 0,
+      BRIDGE_TYPE_CODES[tile.building.bridgeType ?? 'large'] ?? 2,
+    ]);
+  } else if (styleIndex >= 0) {
+    result.push(styleIndex + 1);
+  }
+  // 朝向敏感设施（小区大门/道闸等）的方向，1=南北向、2=东西向
+  if (tile.building.orientation !== undefined) {
+    while (result.length < 15) result.push(0);
+    result.push(tile.building.orientation + 1);
   }
   return result;
 }
@@ -120,6 +140,22 @@ function expandTile(min: MinTile, x: number, y: number): Tile {
       building.style = styleId;
     }
   }
+  // 朝向敏感设施的方向（1=南北向，2=东西向）
+  const orientationSlot = min[15];
+  if (orientationSlot === 1 || orientationSlot === 2) {
+    building.orientation = (orientationSlot - 1) as 0 | 1;
+  }
+  // 桥的轴测元数据（新分享码携带；旧分享码在 restoreLegacyBridges 中按邻居补全）
+  const bridgeMeta = min[14];
+  if (building.type === 'bridge' && Array.isArray(bridgeMeta)) {
+    building.bridgeOrientation = bridgeMeta[0] === 1 ? 'ew' : 'ns';
+    building.bridgeVariant = bridgeMeta[1] ?? 0;
+    building.bridgePosition = bridgeMeta[2] === 0 ? 'start' : bridgeMeta[2] === 2 ? 'end' : 'middle';
+    building.bridgeIndex = bridgeMeta[3] ?? 0;
+    building.bridgeSpan = bridgeMeta[4] ?? 1;
+    building.bridgeTrackType = bridgeMeta[5] === 1 ? 'rail' : 'road';
+    building.bridgeType = BRIDGE_TYPE_BY_CODE[bridgeMeta[6]] ?? (building.bridgeSpan <= 1 ? 'small' : building.bridgeSpan <= 5 ? 'large' : 'suspension');
+  }
 
   return {
     x,
@@ -133,6 +169,84 @@ function expandTile(min: MinTile, x: number, y: number): Tile {
     hasSubway: min[8] === 1,
     hasRailOverlay: min[12] === 1,
   };
+}
+
+const BRIDGE_TYPE_CODES: Record<string, number> = { small: 0, medium: 1, large: 2, suspension: 3 };
+const BRIDGE_TYPE_BY_CODE = ['small', 'medium', 'large', 'suspension'] as const;
+
+const BRIDGE_VARIANT_COUNT: Record<string, number> = { small: 3, medium: 3, large: 2, suspension: 2 };
+
+/**
+ * 旧分享码没有保存桥的轴测元数据（bridgeOrientation / bridgeSpan 等），读档后
+ * 所有桥都会退化成“默认南北向、单格跨度”的错误外观（与道路错位、悬索缺失）。
+ * 这里按相邻格把连续的桥面重新拼回一座完整的桥：判定走向、起止、序号、跨度、
+ * 桥型，以及跨河铁路桥的轨道类型。
+ */
+function restoreLegacyBridges(grid: Tile[][], gridSize: number): void {
+  const bridgeAt = (x: number, y: number): Building | null => {
+    if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return null;
+    const b = grid[y]?.[x]?.building;
+    return b?.type === 'bridge' ? b : null;
+  };
+  const isLegacy = (b: Building | null): boolean => !!b && !b.bridgeOrientation;
+  const visited = new Set<number>();
+
+  for (let y = 0; y < gridSize; y++) {
+    for (let x = 0; x < gridSize; x++) {
+      if (!isLegacy(bridgeAt(x, y)) || visited.has(y * gridSize + x)) continue;
+
+      // 连续同段桥格在两条轴上的长度，较长者即为桥的走向
+      const armLength = (dx: number, dy: number): number => {
+        let n = 0;
+        let cx = x + dx;
+        let cy = y + dy;
+        while (isLegacy(bridgeAt(cx, cy))) { n++; cx += dx; cy += dy; }
+        return n;
+      };
+      const xLen = 1 + armLength(-1, 0) + armLength(1, 0);
+      const yLen = 1 + armLength(0, -1) + armLength(0, 1);
+      const orientation: 'ns' | 'ew' = xLen >= yLen ? 'ns' : 'ew';
+      const dx = orientation === 'ns' ? 1 : 0;
+      const dy = orientation === 'ns' ? 0 : 1;
+
+      // 回到该段起点，沿轴向收集整段桥格（起点 = 视图/世界坐标较小的一端）
+      let sx = x;
+      let sy = y;
+      while (isLegacy(bridgeAt(sx - dx, sy - dy))) { sx -= dx; sy -= dy; }
+      const run: Array<{ x: number; y: number }> = [];
+      let cx = sx;
+      let cy = sy;
+      while (isLegacy(bridgeAt(cx, cy))) {
+        run.push({ x: cx, y: cy });
+        visited.add(cy * gridSize + cx);
+        cx += dx;
+        cy += dy;
+      }
+
+      const span = run.length;
+      const touchesRail = (px: number, py: number): boolean => {
+        if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
+        const t = grid[py]?.[px];
+        return !!t && (t.building.type === 'rail' || t.hasRailOverlay === true);
+      };
+      const trackType: 'road' | 'rail' =
+        touchesRail(sx - dx, sy - dy) && touchesRail(cx, cy) ? 'rail' : 'road';
+      const bridgeType = span === 1 ? 'small' : span <= 5 ? 'large' : 'suspension';
+      const variantSeed = (((run[0].x * 31 + run[0].y * 17) % 100) + 100) % 100;
+      const variant = variantSeed % (BRIDGE_VARIANT_COUNT[bridgeType] ?? 1);
+
+      run.forEach((pos, index) => {
+        const b = grid[pos.y][pos.x].building;
+        b.bridgeOrientation = orientation;
+        b.bridgeVariant = variant;
+        b.bridgePosition = span === 1 ? 'start' : index === 0 ? 'start' : index === span - 1 ? 'end' : 'middle';
+        b.bridgeIndex = index;
+        b.bridgeSpan = span;
+        b.bridgeTrackType = trackType;
+        b.bridgeType = bridgeType;
+      });
+    }
+  }
 }
 
 /**
@@ -221,6 +335,8 @@ export function decompressGameState(compressed: string): Partial<GameState> | nu
         return tile;
       })
     );
+    // 旧分享码缺少桥的轴测元数据，按邻居补全，避免桥画成错向的断桥
+    restoreLegacyBridges(grid, min.s);
 
     const intensity = min.v >= 2 && min.rs
       ? (min.rs.i === 0 ? 'casual' : min.rs.i === 2 ? 'hardcore' : 'realistic')

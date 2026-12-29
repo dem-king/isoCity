@@ -26,11 +26,13 @@ import {
 } from './trafficSystem';
 import { drawRoadSurfaceDetails, drawRoadStreetLamps, drawRoadGreenery, RoadAdjacency4 } from './roadDetail';
 import { BuildingType, Tile } from '@/types/game';
+import type { DecorOrientation } from '@/games/isocity/types/orientation';
 import { getRoadColors } from '@/lib/roadTheme';
 import {
   connectsToRoad,
   isCarRoadType,
   isRoadType,
+  ROAD_DIRECTION_OFFSETS,
   ROAD_TYPE_META,
   type RoadBuildingType,
   type RoadDirection,
@@ -59,6 +61,8 @@ export interface RoadDrawingOptions {
   trafficLightTimer: number;
   /** Optional: get the building type at a grid coordinate (for road compatibility checks) */
   getRoadTypeAt?: (gridX: number, gridY: number) => BuildingType | null;
+  /** Optional: get the orientation of an oriented gate at a grid coordinate */
+  getOrientationAt?: (gridX: number, gridY: number) => DecorOrientation | undefined;
 }
 
 // ============================================================================
@@ -208,7 +212,8 @@ function drawPedestrianPath(
   gridX: number,
   gridY: number,
   currentZoom: number,
-  getRoadTypeAt?: (gridX: number, gridY: number) => BuildingType | null
+  getRoadTypeAt?: (gridX: number, gridY: number) => BuildingType | null,
+  getOrientationAt?: (gridX: number, gridY: number) => DecorOrientation | undefined
 ): void {
   const w = TILE_WIDTH;
   const h = TILE_HEIGHT;
@@ -227,7 +232,7 @@ function drawPedestrianPath(
   // 步行街与任何道路相邻都兼容，但紧贴在平行道路旁边时不并入（避免每格都变成路口）
   const isConnected = (dir: RoadDirection): boolean => {
     if (!getRoadTypeAt) return false;
-    return connectsToRoad('pedestrian_path', gridX, gridY, dir, getRoadTypeAt);
+    return connectsToRoad('pedestrian_path', gridX, gridY, dir, getRoadTypeAt, getOrientationAt);
   };
   const north = isConnected('north');
   const east = isConnected('east');
@@ -453,6 +458,12 @@ function isOppositeHighwayArm(a: HighwayArmKey, b: HighwayArmKey): boolean {
   );
 }
 
+interface HighwayRampOpening {
+  orientation: 'ns' | 'ew';
+  /** 开口所在横向侧：+1 为 c>0 侧（ns 轴的 west 侧 / ew 轴的 south 侧），-1 为另一侧 */
+  side: 1 | -1;
+}
+
 interface HighwayDecorationOptions {
   ctx: CanvasRenderingContext2D;
   cx: number;
@@ -465,6 +476,10 @@ interface HighwayDecorationOptions {
   east: boolean;
   south: boolean;
   west: boolean;
+  /** 侧面接入的匝道开口（高速直行段） */
+  rampOpenings?: HighwayRampOpening[];
+  /** 端头接入的匝道方向：隔离带在端头前收口，让高速路面自然并入匝道喇叭口 */
+  endRampArms?: HighwayArmKey[];
 }
 
 /**
@@ -472,7 +487,7 @@ interface HighwayDecorationOptions {
  * 直道与弯道的车道宽度、隔离带、路缘线完全一致。
  */
 function drawHighwayDecorations(opts: HighwayDecorationOptions): void {
-  const { ctx, cx, cy, zoom, roadW, north, east, south, west } = opts;
+  const { ctx, cx, cy, zoom, roadW, north, east, south, west, rampOpenings, endRampArms } = opts;
   if (zoom < LANE_MARKINGS_MIN_ZOOM) return;
 
   const colors = getRoadColors();
@@ -526,32 +541,104 @@ function drawHighwayDecorations(opts: HighwayDecorationOptions): void {
       ctx.stroke();
     };
 
+    // 侧面匝道开口：对应半幅的路肩带与路缘线在开口处断开，让匝道喇叭口接进来
+    const spanOpenings = (rampOpenings ?? []).filter((o) => o.orientation === orientation);
+    const openingHalf = RAMP_SIDE_HALF;
+    const drawShoulderBand = (side: 1 | -1): void => {
+      const c0 = side === 1 ? half - shoulderW : -half;
+      const c1 = side === 1 ? half : -(half - shoulderW);
+      if (!spanOpenings.some((o) => o.side === side)) {
+        quad(aStart, aEnd, c0, c1);
+        ctx.fill();
+        return;
+      }
+      if (aStart < -openingHalf) {
+        quad(aStart, Math.min(aEnd, -openingHalf), c0, c1);
+        ctx.fill();
+      }
+      if (aEnd > openingHalf) {
+        quad(Math.max(aStart, openingHalf), aEnd, c0, c1);
+        ctx.fill();
+      }
+    };
+    const drawEdgeLine = (c: number): void => {
+      const side: 1 | -1 = c > 0 ? 1 : -1;
+      if (!spanOpenings.some((o) => o.side === side)) {
+        along(aStart, aEnd, c);
+        return;
+      }
+      // 开口两端的边线断口做斜切倒角，看起来像导流鼻端而不是被直直切断
+      const chamfer = 2.8;
+      const chamferEnd = (a: number, out: 1 | -1) => {
+        const p1 = pt(a, c);
+        const p2 = pt(a + out * chamfer, c - side * chamfer);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      };
+      if (aStart < -openingHalf) {
+        along(aStart, Math.min(aEnd, -openingHalf), c);
+        chamferEnd(-openingHalf, -1);
+      }
+      if (aEnd > openingHalf) {
+        along(Math.max(aStart, openingHalf), aEnd, c);
+        chamferEnd(openingHalf, 1);
+      }
+    };
+
     // 路肩浅色带（铺满两侧）
     ctx.fillStyle = SHOULDER_FILL;
-    quad(aStart, aEnd, -half, -(half - shoulderW));
-    ctx.fill();
-    quad(aStart, aEnd, half - shoulderW, half);
-    ctx.fill();
+    drawShoulderBand(-1);
+    drawShoulderBand(1);
 
-    // 中央混凝土隔离带
-    ctx.fillStyle = colors.MEDIAN_CONCRETE;
-    quad(aStart, aEnd, -medianHalf, medianHalf);
-    ctx.fill();
-    ctx.strokeStyle = MEDIAN_OUTLINE;
-    ctx.lineWidth = 0.5;
-    quad(aStart, aEnd, -medianHalf, medianHalf);
-    ctx.stroke();
-    ctx.strokeStyle = MEDIAN_HIGHLIGHT;
-    ctx.lineWidth = 0.5;
-    ctx.lineCap = 'butt';
-    along(aStart, aEnd, -medianHalf * 0.28);
+    // 中央混凝土隔离带（端头接匝道时提前收口，留出全宽路面并入匝道喇叭口）
+    let medStart = aStart;
+    let medEnd = aEnd;
+    const medianTrim = half * 0.42;
+    const trimLimit = ROAD_AXIS_HALF_LEN - medianTrim;
+    if (orientation === 'ns') {
+      if (endRampArms?.includes('north')) medStart = Math.max(medStart, -trimLimit);
+      if (endRampArms?.includes('south')) medEnd = Math.min(medEnd, trimLimit);
+    } else {
+      if (endRampArms?.includes('west')) medStart = Math.max(medStart, -trimLimit);
+      if (endRampArms?.includes('east')) medEnd = Math.min(medEnd, trimLimit);
+    }
+    if (medEnd > medStart) {
+      ctx.fillStyle = colors.MEDIAN_CONCRETE;
+      quad(medStart, medEnd, -medianHalf, medianHalf);
+      ctx.fill();
+      const roundEnds: number[] = [];
+      if (medStart > aStart + 0.01) roundEnds.push(medStart);
+      if (medEnd < aEnd - 0.01) roundEnds.push(medEnd);
+      for (const aEndPos of roundEnds) {
+        const p = pt(aEndPos, 0);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, medianHalf, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = MEDIAN_OUTLINE;
+      ctx.lineWidth = 0.5;
+      quad(medStart, medEnd, -medianHalf, medianHalf);
+      ctx.stroke();
+      for (const aEndPos of roundEnds) {
+        const p = pt(aEndPos, 0);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, medianHalf, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = MEDIAN_HIGHLIGHT;
+      ctx.lineWidth = 0.5;
+      ctx.lineCap = 'butt';
+      along(medStart, medEnd, -medianHalf * 0.28);
+    }
 
     // 两侧路缘白色实线
     ctx.strokeStyle = EDGE_LINE;
     ctx.lineWidth = 0.95;
     ctx.lineCap = 'butt';
-    along(aStart, aEnd, -edgeC);
-    along(aStart, aEnd, edgeC);
+    drawEdgeLine(-edgeC);
+    drawEdgeLine(edgeC);
 
     // 双向四车道：每侧一条虚线分隔
     const period = DASH_PATTERN[0] + DASH_PATTERN[1];
@@ -758,14 +845,12 @@ interface RoadDecorationOptions {
   east: boolean;
   south: boolean;
   west: boolean;
-  /** 匝道朝向高速一侧的轴向符号：+1 南/东，-1 北/西，0 未连接高速 */
-  rampHighwaySign: 1 | -1 | 0;
 }
 
 function drawRoadTypeDecorations(opts: RoadDecorationOptions): void {
   const {
     ctx, cx, cy, gridX, gridY, zoom, roadW, buildingType,
-    north, east, south, west, rampHighwaySign,
+    north, east, south, west,
   } = opts;
 
   if (zoom < LANE_MARKINGS_MIN_ZOOM) return;
@@ -1035,39 +1120,313 @@ function drawRoadTypeDecorations(opts: RoadDecorationOptions): void {
       ctx.stroke();
     }
     ctx.lineCap = 'butt';
-  } else if (buildingType === 'road_ramp') {
-    // 白色边线 + 中央合流虚线
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.lineWidth = 0.75;
-    along(aStart, aEnd, -(half - 0.7));
-    along(aStart, aEnd, half - 0.7);
+  }
 
-    ctx.setLineDash([2.5, 2.5]);
-    along(aStart, aEnd, 0);
-    ctx.setLineDash([]);
+  ctx.restore();
+}
 
-    // 合流箭头（指向高速一侧；无高速邻居时画双向）
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.lineWidth = 0.7;
-    const drawChevron = (a: number, dir: 1 | -1) => {
-      const tip = pt(a + dir * 2.2, 0);
-      const backA = pt(a, -half * 0.5);
-      const backB = pt(a, half * 0.5);
+// ============================================================================
+// 匝道绘制（高速出入口 / 合流过渡段）
+// ============================================================================
+
+/** 匝道路面全宽：约为高速全宽的一半，比普通道路宽（单向单车道 + 硬路肩） */
+const RAMP_WIDTH = TILE_WIDTH * ROAD_TYPE_META.road_ramp.laneWidthRatio;
+const RAMP_HALF = RAMP_WIDTH / 2;
+/** 匝道侧面接入高速时，在边缘展宽成喇叭口后的半宽（与高速侧边开口宽度一致） */
+const RAMP_SIDE_HALF = RAMP_HALF * 1.3;
+/** 普通道路半宽（匝道接入普通路 / 桥 / 门道时收窄到的宽度） */
+const NORMAL_ROAD_HALF = (TILE_WIDTH * ROAD_TYPE_META.road.laneWidthRatio) / 2;
+/** 高速公路半宽（匝道接在高速端头时展宽到高速全宽） */
+const HIGHWAY_HALF = (TILE_WIDTH * ROAD_TYPE_META.highway.laneWidthRatio) / 2;
+/** 匝道绘制向外延伸的长度（超出地块的部分由菱形裁剪裁掉，保证接缝处宽度到位） */
+const RAMP_REACH = ROAD_AXIS_HALF_LEN + 10;
+
+const RAMP_ASPHALT = '#3c4046';
+const HIGHWAY_ASPHALT = '#33363b';
+
+const RAMP_DIRECTIONS: RoadDirection[] = ['north', 'east', 'south', 'west'];
+
+type RampPortKind = 'highway-side' | 'highway-end' | 'ramp' | 'road';
+
+interface RampArmSpec {
+  dir: RoadDirection;
+  ux: number;
+  uy: number;
+  nx: number;
+  ny: number;
+  kind: RampPortKind;
+  /** 边界处端口半宽（居中） */
+  half: number;
+}
+
+/** 查询高速邻居的主轴（南北 / 东西），用于区分匝道接在端头还是侧面 */
+function getHighwayAxisAt(
+  hx: number,
+  hy: number,
+  getRoadTypeAt: (x: number, y: number) => BuildingType | null,
+  getOrientationAt?: (x: number, y: number) => DecorOrientation | undefined
+): 'ns' | 'ew' | null {
+  const connected = (dx: number, dy: number, dir: RoadDirection): boolean => {
+    const t = getRoadTypeAt(hx + dx, hy + dy);
+    if (!t || !(isRoadType(t) || t === 'bridge')) return false;
+    return connectsToRoad('highway', hx, hy, dir, getRoadTypeAt, getOrientationAt);
+  };
+  const ns = connected(-1, 0, 'north') || connected(1, 0, 'south');
+  const ew = connected(0, -1, 'east') || connected(0, 1, 'west');
+  if (ns && !ew) return 'ns';
+  if (ew && !ns) return 'ew';
+  return null;
+}
+
+/** 匝道沿臂方向的半宽：中心为匝道基础半宽，接近边界时平滑过渡到端口半宽 */
+function rampBandHalf(arm: RampArmSpec, a: number): number {
+  const t = Math.max(0, Math.min(1, a / ROAD_AXIS_HALF_LEN));
+  const s = t * t * (3 - 2 * t);
+  return RAMP_HALF + (arm.half - RAMP_HALF) * s;
+}
+
+/**
+ * 绘制一格匝道：
+ * - 路面比普通道路宽、比高速窄（单向单车道 + 硬路肩），不再画中央虚线和双向箭头；
+ * - 靠近高速端按接入方式渐变：端头接入展宽到高速全宽，侧面接入展宽成喇叭口并画导流斜纹；
+ * - 靠近普通道路端平滑收窄到普通路宽，与普通路自然衔接；
+ * - 直行段画单向导向箭头，指向高速一侧。
+ */
+function drawRampTile(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  gridX: number,
+  gridY: number,
+  zoom: number,
+  options: RoadDrawingOptions
+): void {
+  const { hasRoad, getRoadTypeAt, getOrientationAt } = options;
+  const w = TILE_WIDTH;
+  const h = TILE_HEIGHT;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  ctx.save();
+  clipToTileDiamond(ctx, x, y);
+
+  // 解析各方向连通臂及其端口宽度
+  const arms: RampArmSpec[] = [];
+  if (getRoadTypeAt) {
+    for (const dir of RAMP_DIRECTIONS) {
+      const off = ROAD_DIRECTION_OFFSETS[dir];
+      const nx = gridX + off.dx;
+      const ny = gridY + off.dy;
+      if (!hasRoad(nx, ny)) continue;
+      if (!connectsToRoad('road_ramp', gridX, gridY, dir, getRoadTypeAt, getOrientationAt)) continue;
+      const neighborType = getRoadTypeAt(nx, ny);
+      let kind: RampPortKind = 'road';
+      let half = NORMAL_ROAD_HALF;
+      if (neighborType === 'highway') {
+        const armOrientation: 'ns' | 'ew' = dir === 'north' || dir === 'south' ? 'ns' : 'ew';
+        const highwayAxis = getHighwayAxisAt(nx, ny, getRoadTypeAt, getOrientationAt);
+        if (highwayAxis === armOrientation) {
+          kind = 'highway-end';
+          half = HIGHWAY_HALF;
+        } else {
+          kind = 'highway-side';
+          half = RAMP_SIDE_HALF;
+        }
+      } else if (neighborType === 'road_ramp') {
+        kind = 'ramp';
+        half = RAMP_HALF;
+      }
+      const vec = getHighwayArmVector(dir as HighwayArmKey);
+      arms.push({ dir, ux: vec.ux, uy: vec.uy, nx: -vec.uy, ny: vec.ux, kind, half });
+    }
+  }
+
+  const pt = (arm: RampArmSpec, a: number, c: number) => ({
+    x: cx + arm.ux * a + arm.nx * c,
+    y: cy + arm.uy * a + arm.ny * c,
+  });
+
+  // 孤立匝道：一小段圆头沥青块
+  if (arms.length === 0) {
+    ctx.fillStyle = RAMP_ASPHALT;
+    ctx.beginPath();
+    ctx.arc(cx, cy, RAMP_HALF, 0, Math.PI * 2);
+    ctx.fill();
+    if (zoom >= LANE_MARKINGS_MIN_ZOOM) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.lineWidth = 0.95;
       ctx.beginPath();
-      ctx.moveTo(backA.x, backA.y);
-      ctx.lineTo(tip.x, tip.y);
-      ctx.lineTo(backB.x, backB.y);
+      ctx.arc(cx, cy, RAMP_HALF - 0.85, 0, Math.PI * 2);
       ctx.stroke();
-    };
-    const span = aEnd - aStart;
-    const a1 = aStart + span * 0.3;
-    const a2 = aStart + span * 0.7;
-    if (rampHighwaySign !== 0) {
-      drawChevron(a1, rampHighwaySign);
-      drawChevron(a2, rampHighwaySign);
+    }
+    ctx.restore();
+    return;
+  }
+
+  // ---- 路面：每条臂一条宽度渐变的带 + 中心圆角 ----
+  const BAND_STEPS = 16;
+  for (const arm of arms) {
+    ctx.beginPath();
+    for (let i = 0; i <= BAND_STEPS; i++) {
+      const a = (i / BAND_STEPS) * RAMP_REACH;
+      const p = pt(arm, a, rampBandHalf(arm, a));
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    for (let i = BAND_STEPS; i >= 0; i--) {
+      const a = (i / BAND_STEPS) * RAMP_REACH;
+      const p = pt(arm, a, -rampBandHalf(arm, a));
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
+
+    if (arm.kind === 'highway-side' || arm.kind === 'highway-end') {
+      // 靠近高速一侧渐变为高速深色沥青，让接缝处颜色连续
+      const p0 = pt(arm, 0, 0);
+      const p1 = pt(arm, ROAD_AXIS_HALF_LEN, 0);
+      const grad = ctx.createLinearGradient(p0.x, p0.y, p1.x, p1.y);
+      grad.addColorStop(0, RAMP_ASPHALT);
+      grad.addColorStop(0.5, '#393d43');
+      grad.addColorStop(1, HIGHWAY_ASPHALT);
+      ctx.fillStyle = grad;
     } else {
-      drawChevron(a1, 1);
-      drawChevron(a2, -1);
+      ctx.fillStyle = RAMP_ASPHALT;
+    }
+    ctx.fill();
+  }
+  ctx.fillStyle = RAMP_ASPHALT;
+  ctx.beginPath();
+  ctx.arc(cx, cy, RAMP_HALF, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (zoom >= LANE_MARKINGS_MIN_ZOOM) {
+    const inset = 0.85;
+
+    // ---- 两侧白色实线边线（随路面宽度渐变） ----
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+    ctx.lineWidth = 0.95;
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'round';
+    const EDGE_STEPS = 18;
+    for (const arm of arms) {
+      // 拐弯时边线从中心起笔，两条臂的边线在圆角处自然交汇；直行时连续贯通
+      const aStart = 0;
+      for (const side of [-1, 1] as const) {
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i <= EDGE_STEPS; i++) {
+          const a = (i / EDGE_STEPS) * RAMP_REACH;
+          if (a < aStart) continue;
+          const p = pt(arm, a, side * (rampBandHalf(arm, a) - inset));
+          if (!started) {
+            ctx.moveTo(p.x, p.y);
+            started = true;
+          } else {
+            ctx.lineTo(p.x, p.y);
+          }
+        }
+        ctx.stroke();
+      }
+    }
+
+    // ---- 导流带：端口展宽出来的三角区画斜纹 ----
+    for (const arm of arms) {
+      if (arm.half <= RAMP_HALF + 0.3) continue;
+      const goreStart = ROAD_AXIS_HALF_LEN * 0.42;
+      const GORE_STEPS = 14;
+      for (const side of [-1, 1] as const) {
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i <= GORE_STEPS; i++) {
+          const a = goreStart + ((RAMP_REACH - goreStart) * i) / GORE_STEPS;
+          const p = pt(arm, a, side * (rampBandHalf(arm, a) - inset));
+          if (!started) {
+            ctx.moveTo(p.x, p.y);
+            started = true;
+          } else {
+            ctx.lineTo(p.x, p.y);
+          }
+        }
+        const pBack = pt(arm, RAMP_REACH, side * (RAMP_HALF - inset));
+        ctx.lineTo(pBack.x, pBack.y);
+        const pStart = pt(arm, goreStart, side * (RAMP_HALF - inset));
+        ctx.lineTo(pStart.x, pStart.y);
+        ctx.closePath();
+
+        ctx.save();
+        ctx.clip();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+        ctx.lineWidth = 1.1;
+        ctx.lineCap = 'butt';
+        const stripeStep = 3.1;
+        const stripeCount = Math.ceil((RAMP_REACH - goreStart + 16) / stripeStep);
+        for (let k = -3; k <= stripeCount; k++) {
+          const a0 = goreStart + k * stripeStep;
+          const p1 = pt(arm, a0, side * (RAMP_HALF - 5));
+          const p2 = pt(arm, a0 + 13, side * (arm.half + 5));
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // 导流带与主车道之间的分界线（原路缘线的延续）
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+        ctx.lineWidth = 0.9;
+        const s1 = pt(arm, goreStart, side * (RAMP_HALF - inset));
+        const s2 = pt(arm, RAMP_REACH, side * (RAMP_HALF - inset));
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(s2.x, s2.y);
+        ctx.stroke();
+      }
+    }
+
+    // ---- 单向导向箭头（仅直行段） ----
+    if (zoom >= DIRECTION_ARROWS_MIN_ZOOM) {
+      const nsArms = arms.filter((a) => a.dir === 'north' || a.dir === 'south');
+      const ewArms = arms.filter((a) => a.dir === 'east' || a.dir === 'west');
+      let orientation: 'ns' | 'ew' | null = null;
+      if (nsArms.length === 2 && ewArms.length === 0) orientation = 'ns';
+      else if (ewArms.length === 2 && nsArms.length === 0) orientation = 'ew';
+      if (orientation) {
+        const axis = getRoadAxis(orientation);
+        const highwayArms = arms.filter((a) => a.kind === 'highway-side' || a.kind === 'highway-end');
+        // 只有一个高速端时，箭头统一指向高速（入口方向）；否则按正向
+        let flowDir: RoadDirection = orientation === 'ns' ? 'south' : 'east';
+        if (highwayArms.length === 1) flowDir = highwayArms[0].dir;
+        const positive = flowDir === 'south' || flowDir === 'east';
+        const sign = positive ? 1 : -1;
+        const hasHighwayAtPositive = highwayArms.some((a) => a.dir === 'south' || a.dir === 'east');
+        const hasHighwayAtNegative = highwayArms.some((a) => a.dir === 'north' || a.dir === 'west');
+        let positions: number[];
+        if (hasHighwayAtPositive && !hasHighwayAtNegative) {
+          // 导流带在正方向一侧，箭头放在另一半
+          positions = [-ROAD_AXIS_HALF_LEN * 0.55, -ROAD_AXIS_HALF_LEN * 0.1];
+        } else if (hasHighwayAtNegative && !hasHighwayAtPositive) {
+          positions = [ROAD_AXIS_HALF_LEN * 0.55, ROAD_AXIS_HALF_LEN * 0.1];
+        } else {
+          positions = [-ROAD_AXIS_HALF_LEN * 0.45, ROAD_AXIS_HALF_LEN * 0.45];
+        }
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.lineWidth = 1.25;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const wing = 3.3;
+        for (const aPos of positions) {
+          const baseA = aPos - sign * 1.1;
+          const tipA = aPos + sign * 2.4;
+          const tip = { x: cx + axis.ux * tipA, y: cy + axis.uy * tipA };
+          const b1 = { x: cx + axis.ux * baseA + axis.nx * wing, y: cy + axis.uy * baseA + axis.ny * wing };
+          const b2 = { x: cx + axis.ux * baseA - axis.nx * wing, y: cy + axis.uy * baseA - axis.ny * wing };
+          ctx.beginPath();
+          ctx.moveTo(b1.x, b1.y);
+          ctx.lineTo(tip.x, tip.y);
+          ctx.lineTo(b2.x, b2.y);
+          ctx.stroke();
+        }
+      }
     }
   }
 
@@ -1091,10 +1450,15 @@ export function drawRoad(
   options: RoadDrawingOptions,
   buildingType: BuildingType = 'road'
 ): void {
-  const { hasRoad, getMergeInfo, isMobile, isPanning, isPinchZooming, trafficLightTimer, getRoadTypeAt } = options;
+  const { hasRoad, getMergeInfo, isMobile, isPanning, isPinchZooming, trafficLightTimer, getRoadTypeAt, getOrientationAt } = options;
 
   if (buildingType === 'pedestrian_path') {
-    drawPedestrianPath(ctx, x, y, gridX, gridY, currentZoom, getRoadTypeAt);
+    drawPedestrianPath(ctx, x, y, gridX, gridY, currentZoom, getRoadTypeAt, getOrientationAt);
+    return;
+  }
+
+  if (buildingType === 'road_ramp') {
+    drawRampTile(ctx, x, y, gridX, gridY, currentZoom, options);
     return;
   }
 
@@ -1111,16 +1475,42 @@ export function drawRoad(
   const rawSouth = hasRoad(gridX + 1, gridY);  // bottom-right edge
   const rawWest = hasRoad(gridX, gridY + 1);   // bottom-left edge
 
+  // 高速不把侧面匝道当作普通路口方向：匝道由匝道地块自己绘制渐变接入段，
+  // 高速保持直行并在侧面开口（见 highwayRampOpenings）；
+  // 位于高速主轴延长线上的「端头匝道」则保留路面臂，与匝道全宽喇叭口衔接。
+  const isRampAt = (gx: number, gy: number): boolean =>
+    !!getRoadTypeAt && getRoadTypeAt(gx, gy) === 'road_ramp';
+  let highwayAxis: 'ns' | 'ew' | null = null;
+  if (buildingType === 'highway') {
+    const nsAny = rawNorth || rawSouth;
+    const ewAny = rawEast || rawWest;
+    if (nsAny && !ewAny) highwayAxis = 'ns';
+    else if (ewAny && !nsAny) highwayAxis = 'ew';
+  }
+  const isRampNeighbor = (gx: number, gy: number, dir: RoadDirection): boolean => {
+    if (buildingType !== 'highway' || !isRampAt(gx, gy)) return false;
+    const onAxis =
+      (highwayAxis === 'ns' && (dir === 'north' || dir === 'south')) ||
+      (highwayAxis === 'ew' && (dir === 'east' || dir === 'west'));
+    return !onAxis;
+  };
+
   // Check CONNECTED adjacency (真正接上的相邻道路 — 用于路面臂、路口几何)。
   // 两条路并排紧贴经过时不算接上（connectsToRoad 内部判定），
   // 只有收头、拐角或垂直穿越才算接入。
   let north = rawNorth, east = rawEast, south = rawSouth, west = rawWest;
   if (getRoadTypeAt) {
-    north = rawNorth && connectsToRoad(buildingType, gridX, gridY, 'north', getRoadTypeAt);
-    east = rawEast && connectsToRoad(buildingType, gridX, gridY, 'east', getRoadTypeAt);
-    south = rawSouth && connectsToRoad(buildingType, gridX, gridY, 'south', getRoadTypeAt);
-    west = rawWest && connectsToRoad(buildingType, gridX, gridY, 'west', getRoadTypeAt);
+    north = rawNorth && !isRampNeighbor(gridX - 1, gridY, 'north') && connectsToRoad(buildingType, gridX, gridY, 'north', getRoadTypeAt, getOrientationAt);
+    east = rawEast && !isRampNeighbor(gridX, gridY - 1, 'east') && connectsToRoad(buildingType, gridX, gridY, 'east', getRoadTypeAt, getOrientationAt);
+    south = rawSouth && !isRampNeighbor(gridX + 1, gridY, 'south') && connectsToRoad(buildingType, gridX, gridY, 'south', getRoadTypeAt, getOrientationAt);
+    west = rawWest && !isRampNeighbor(gridX, gridY + 1, 'west') && connectsToRoad(buildingType, gridX, gridY, 'west', getRoadTypeAt, getOrientationAt);
   }
+
+  // 人行道 / 路缘判定：匝道邻居同样视为有路，不在匝道口画人行道
+  const edgeNorth = north || isRampNeighbor(gridX - 1, gridY, 'north');
+  const edgeEast = east || isRampNeighbor(gridX, gridY - 1, 'east');
+  const edgeSouth = south || isRampNeighbor(gridX + 1, gridY, 'south');
+  const edgeWest = west || isRampNeighbor(gridX, gridY + 1, 'west');
 
   // Analyze if this road is part of a merged avenue/highway (CACHED for performance)
   const mergeInfo = getMergeInfo(gridX, gridY);
@@ -1135,12 +1525,13 @@ export function drawRoad(
   const isMotorConnectionAt = (gx: number, gy: number, dir: RoadDirection): boolean => {
     if (!getRoadTypeAt || !isMotorRoadAt(gx, gy)) return false;
     const t = getRoadTypeAt(gx, gy);
-    return !!t && connectsToRoad(t, gx, gy, dir, getRoadTypeAt);
+    if (t === 'road_ramp') return false; // 匝道口不算信号路口方向
+    return !!t && connectsToRoad(t, gx, gy, dir, getRoadTypeAt, getOrientationAt);
   };
-  const motorNorth = north && isMotorRoadAt(gridX - 1, gridY) && !partnerDirs.north;
-  const motorEast = east && isMotorRoadAt(gridX, gridY - 1) && !partnerDirs.east;
-  const motorSouth = south && isMotorRoadAt(gridX + 1, gridY) && !partnerDirs.south;
-  const motorWest = west && isMotorRoadAt(gridX, gridY + 1) && !partnerDirs.west;
+  const motorNorth = north && isMotorRoadAt(gridX - 1, gridY) && !isRampAt(gridX - 1, gridY) && !partnerDirs.north;
+  const motorEast = east && isMotorRoadAt(gridX, gridY - 1) && !isRampAt(gridX, gridY - 1) && !partnerDirs.east;
+  const motorSouth = south && isMotorRoadAt(gridX + 1, gridY) && !isRampAt(gridX + 1, gridY) && !partnerDirs.south;
+  const motorWest = west && isMotorRoadAt(gridX, gridY + 1) && !isRampAt(gridX, gridY + 1) && !partnerDirs.west;
   const isSignalizedIntersection =
     Number(motorNorth) + Number(motorEast) + Number(motorSouth) + Number(motorWest) >= 3;
   const isSignalizedIntersectionAt = (gx: number, gy: number): boolean => {
@@ -1280,17 +1671,17 @@ export function drawRoad(
   };
 
   // Draw sidewalks on edges without roads (only on outer edges for merged roads)
-  if (showSidewalks && !north && isOuterEdge('north')) {
-    drawSidewalkEdge(leftCorner.x, leftCorner.y, topCorner.x, topCorner.y, 0.707, 0.707, !west && isOuterEdge('west'), !east && isOuterEdge('east'));
+  if (showSidewalks && !edgeNorth && isOuterEdge('north')) {
+    drawSidewalkEdge(leftCorner.x, leftCorner.y, topCorner.x, topCorner.y, 0.707, 0.707, !edgeWest && isOuterEdge('west'), !edgeEast && isOuterEdge('east'));
   }
-  if (showSidewalks && !east && isOuterEdge('east')) {
-    drawSidewalkEdge(topCorner.x, topCorner.y, rightCorner.x, rightCorner.y, -0.707, 0.707, !north && isOuterEdge('north'), !south && isOuterEdge('south'));
+  if (showSidewalks && !edgeEast && isOuterEdge('east')) {
+    drawSidewalkEdge(topCorner.x, topCorner.y, rightCorner.x, rightCorner.y, -0.707, 0.707, !edgeNorth && isOuterEdge('north'), !edgeSouth && isOuterEdge('south'));
   }
-  if (showSidewalks && !south && isOuterEdge('south')) {
-    drawSidewalkEdge(rightCorner.x, rightCorner.y, bottomCorner.x, bottomCorner.y, -0.707, -0.707, !east && isOuterEdge('east'), !west && isOuterEdge('west'));
+  if (showSidewalks && !edgeSouth && isOuterEdge('south')) {
+    drawSidewalkEdge(rightCorner.x, rightCorner.y, bottomCorner.x, bottomCorner.y, -0.707, -0.707, !edgeEast && isOuterEdge('east'), !edgeWest && isOuterEdge('west'));
   }
-  if (showSidewalks && !west && isOuterEdge('west')) {
-    drawSidewalkEdge(bottomCorner.x, bottomCorner.y, leftCorner.x, leftCorner.y, 0.707, -0.707, !south && isOuterEdge('south'), !north && isOuterEdge('north'));
+  if (showSidewalks && !edgeWest && isOuterEdge('west')) {
+    drawSidewalkEdge(bottomCorner.x, bottomCorner.y, leftCorner.x, leftCorner.y, 0.707, -0.707, !edgeSouth && isOuterEdge('south'), !edgeNorth && isOuterEdge('north'));
   }
 
   // Corner sidewalk pieces
@@ -1310,7 +1701,7 @@ export function drawRoad(
   };
 
   // Draw corner pieces only for outer edges (when zoomed in enough)
-  if (showSidewalks && !north && !east && isOuterEdge('north') && isOuterEdge('east')) {
+  if (showSidewalks && !edgeNorth && !edgeEast && isOuterEdge('north') && isOuterEdge('east')) {
     const northInner = getShortenedInnerEndpoint(topCorner.x, topCorner.y, leftCorner.x, leftCorner.y, 0.707, 0.707);
     const eastInner = getShortenedInnerEndpoint(topCorner.x, topCorner.y, rightCorner.x, rightCorner.y, -0.707, 0.707);
     ctx.beginPath();
@@ -1320,7 +1711,7 @@ export function drawRoad(
     ctx.closePath();
     ctx.fill();
   }
-  if (showSidewalks && !east && !south && isOuterEdge('east') && isOuterEdge('south')) {
+  if (showSidewalks && !edgeEast && !edgeSouth && isOuterEdge('east') && isOuterEdge('south')) {
     const eastInner = getShortenedInnerEndpoint(rightCorner.x, rightCorner.y, topCorner.x, topCorner.y, -0.707, 0.707);
     const southInner = getShortenedInnerEndpoint(rightCorner.x, rightCorner.y, bottomCorner.x, bottomCorner.y, -0.707, -0.707);
     ctx.beginPath();
@@ -1330,7 +1721,7 @@ export function drawRoad(
     ctx.closePath();
     ctx.fill();
   }
-  if (showSidewalks && !south && !west && isOuterEdge('south') && isOuterEdge('west')) {
+  if (showSidewalks && !edgeSouth && !edgeWest && isOuterEdge('south') && isOuterEdge('west')) {
     const southInner = getShortenedInnerEndpoint(bottomCorner.x, bottomCorner.y, rightCorner.x, rightCorner.y, -0.707, -0.707);
     const westInner = getShortenedInnerEndpoint(bottomCorner.x, bottomCorner.y, leftCorner.x, leftCorner.y, 0.707, -0.707);
     ctx.beginPath();
@@ -1340,7 +1731,7 @@ export function drawRoad(
     ctx.closePath();
     ctx.fill();
   }
-  if (showSidewalks && !west && !north && isOuterEdge('west') && isOuterEdge('north')) {
+  if (showSidewalks && !edgeWest && !edgeNorth && isOuterEdge('west') && isOuterEdge('north')) {
     const westInner = getShortenedInnerEndpoint(leftCorner.x, leftCorner.y, bottomCorner.x, bottomCorner.y, 0.707, -0.707);
     const northInner = getShortenedInnerEndpoint(leftCorner.x, leftCorner.y, topCorner.x, topCorner.y, 0.707, 0.707);
     ctx.beginPath();
@@ -1372,32 +1763,37 @@ export function drawRoad(
     surfaceColor = getRoadColors().ASPHALT;
   }
 
-  // 匝道：朝向高速一侧渐变为高速深色沥青
-  let rampHighwaySign: 1 | -1 | 0 = 0;
-  let surfaceFill: string | CanvasGradient = surfaceColor;
-  if (buildingType === 'road_ramp' && getRoadTypeAt) {
-    const isHighwayNeighbor = (nx: number, ny: number): boolean =>
-      hasRoad(nx, ny) && getRoadTypeAt(nx, ny) === 'highway';
-    if (isHighwayNeighbor(gridX + 1, gridY) || isHighwayNeighbor(gridX, gridY - 1)) {
-      rampHighwaySign = 1;
-    } else if (isHighwayNeighbor(gridX - 1, gridY) || isHighwayNeighbor(gridX, gridY + 1)) {
-      rampHighwaySign = -1;
-    }
-    if (rampHighwaySign !== 0) {
-      const highwayEdge = rampHighwaySign === 1
-        ? (isHighwayNeighbor(gridX + 1, gridY) ? { x: southEdgeX, y: southEdgeY } : { x: eastEdgeX, y: eastEdgeY })
-        : (isHighwayNeighbor(gridX - 1, gridY) ? { x: northEdgeX, y: northEdgeY } : { x: westEdgeX, y: westEdgeY });
-      const grad = ctx.createLinearGradient(
-        highwayEdge.x, highwayEdge.y,
-        2 * cx - highwayEdge.x, 2 * cy - highwayEdge.y
-      );
-      grad.addColorStop(0, '#33363b');
-      grad.addColorStop(0.45, '#3e4146');
-      grad.addColorStop(1, getRoadColors().ASPHALT);
-      surfaceFill = grad;
+  ctx.fillStyle = surfaceColor;
+
+  // 端头接入的匝道（位于高速主轴延长线上）：隔离带在端头前收口
+  const highwayEndRamps: HighwayArmKey[] = [];
+  if (buildingType === 'highway' && getRoadTypeAt) {
+    const collectEndRamp = (dir: RoadDirection, gx: number, gy: number): void => {
+      if (isRampAt(gx, gy) && !isRampNeighbor(gx, gy, dir)) highwayEndRamps.push(dir as HighwayArmKey);
+    };
+    collectEndRamp('north', gridX - 1, gridY);
+    collectEndRamp('east', gridX, gridY - 1);
+    collectEndRamp('south', gridX + 1, gridY);
+    collectEndRamp('west', gridX, gridY + 1);
+  }
+
+  // 高速直行段侧面有匝道接入时，在对应半幅开口（边线 / 路肩断开，由匝道喇叭口接入）
+  const highwayRampOpenings: Array<{ orientation: 'ns' | 'ew'; side: 1 | -1 }> = [];
+  if (buildingType === 'highway' && getRoadTypeAt) {
+    const rampConnected = (dx: number, dy: number, dir: RoadDirection): boolean => {
+      const nx = gridX + dx;
+      const ny = gridY + dy;
+      if (!isRampNeighbor(nx, ny, dir)) return false;
+      return connectsToRoad('highway', gridX, gridY, dir, getRoadTypeAt, getOrientationAt);
+    };
+    if (north && south && !east && !west) {
+      if (rampConnected(0, 1, 'west')) highwayRampOpenings.push({ orientation: 'ns', side: 1 });
+      if (rampConnected(0, -1, 'east')) highwayRampOpenings.push({ orientation: 'ns', side: -1 });
+    } else if (east && west && !north && !south) {
+      if (rampConnected(1, 0, 'south')) highwayRampOpenings.push({ orientation: 'ew', side: 1 });
+      if (rampConnected(-1, 0, 'north')) highwayRampOpenings.push({ orientation: 'ew', side: -1 });
     }
   }
-  ctx.fillStyle = surfaceFill;
 
   // Draw road segments
   if (north) {
@@ -1485,6 +1881,8 @@ export function drawRoad(
       east: east && !partnerDirs.east,
       south: south && !partnerDirs.south,
       west: west && !partnerDirs.west,
+      rampOpenings: highwayRampOpenings,
+      endRampArms: highwayEndRamps,
     });
   } else if (buildingType !== 'road' && buildingType !== 'road_oneway') {
     drawRoadTypeDecorations({
@@ -1498,7 +1896,6 @@ export function drawRoad(
       east: east && !partnerDirs.east,
       south: south && !partnerDirs.south,
       west: west && !partnerDirs.west,
-      rampHighwaySign,
     });
   }
 

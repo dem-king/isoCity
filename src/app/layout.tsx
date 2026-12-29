@@ -3,6 +3,7 @@ import { Playfair_Display, DM_Sans } from 'next/font/google';
 import { Analytics } from '@vercel/analytics/next';
 import './globals.css';
 import { GTProvider } from "gt-next";
+import { SaveSyncProvider } from '@/components/SaveSyncProvider';
 
 const playfair = Playfair_Display({
   subsets: ['latin'],
@@ -83,7 +84,7 @@ export default async function RootLayout({ children }: {children: React.ReactNod
         type="image/webp" />
 
       </head>
-      <body className="bg-background text-foreground antialiased font-sans overflow-hidden"><GTProvider locale="zh">{children}<Analytics /></GTProvider></body>
+      <body className="bg-background text-foreground antialiased font-sans overflow-hidden"><GTProvider locale="zh"><SaveSyncProvider>{children}</SaveSyncProvider><Analytics /></GTProvider></body>
     </html>
   );
 }

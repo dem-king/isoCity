@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { BuildingType, Tool } from '@/types/game';
 import { SpritePack } from '@/lib/renderConfig';
-import { loadSpriteImage } from './imageLoader';
+import { loadSpriteImage, type SpriteSheet } from './imageLoader';
+import { getCellCalibration } from './spriteCalibration';
 import { isRoadTool, type RoadBuildingType } from '@/lib/roadTypes';
+import { isFenceType } from '@/games/isocity/types/decorations';
+import { FenceThumb } from './FenceThumb';
 
 /** 道路工具的等距缩略图（无精灵图，按类型绘制专属配色与标线） */
 const ROAD_GLYPH_PALETTE: Record<RoadBuildingType, { base: string; band: string }> = {
@@ -12,7 +15,7 @@ const ROAD_GLYPH_PALETTE: Record<RoadBuildingType, { base: string; band: string 
   road_oneway: { base: '#46484c', band: '#5a5d63' },
   highway: { base: '#2c2f34', band: '#4a4e55' },
   avenue: { base: '#474b50', band: '#5d636a' },
-  road_ramp: { base: '#3c3f44', band: '#565a61' },
+  road_ramp: { base: '#3c4046', band: '#565a61' },
   cobblestone_road: { base: '#56764d', band: '#a39a8b' },
   dirt_road: { base: '#56764d', band: '#a0865f' },
   bike_lane: { base: '#56764d', band: '#3f8a63' },
@@ -51,8 +54,10 @@ function RoadToolGlyph({ tool, size }: { tool: RoadBuildingType; size: number })
       )}
       {tool === 'road_ramp' && (
         <>
-          <line x1="9" y1="16" x2="27" y2="16" stroke="rgba(255,255,255,0.7)" strokeWidth="0.8" strokeDasharray="2 2" />
-          <path d="M15 14.4 L18.5 16 L15 17.6 M20 14.4 L23.5 16 L20 17.6" fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
+          {/* 单向匝道：两侧白实线边线 + 同向导向箭头（不再画中央虚线 / 双向箭头） */}
+          <line x1="9" y1="13.9" x2="27" y2="13.9" stroke="rgba(255,255,255,0.72)" strokeWidth="0.7" />
+          <line x1="9" y1="18.1" x2="27" y2="18.1" stroke="rgba(255,255,255,0.72)" strokeWidth="0.7" />
+          <path d="M14 14.5 L17 16 L14 17.5 M19.5 14.5 L22.5 16 L19.5 17.5" fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
         </>
       )}
       {tool === 'cobblestone_road' && (
@@ -91,6 +96,12 @@ interface ThumbSource {
   rows: number;
   col: number;
   row: number;
+  /** 附加精灵表（装饰素材）单元格：可按内容包围盒自动取景居中 */
+  extra?: {
+    insetRatio?: number;
+    cropTop?: number;
+    cropBottom?: number;
+  };
 }
 
 /**
@@ -129,12 +140,18 @@ function resolveThumbSource(tool: Tool, pack: SpritePack): ThumbSource | null {
     for (const sheet of pack.extraSheets) {
       const cell = sheet.buildings[type];
       if (cell) {
+        const crop = sheet.crops?.[type];
         return {
           src: sheet.src,
           cols: sheet.cols,
           rows: sheet.rows,
           col: cell.col,
           row: cell.row,
+          extra: {
+            insetRatio: sheet.insetRatio ?? 0,
+            cropTop: crop?.top ?? 0,
+            cropBottom: crop?.bottom ?? 0,
+          },
         };
       }
     }
@@ -160,6 +177,88 @@ function resolveThumbSource(tool: Tool, pack: SpritePack): ThumbSource | null {
  * Uses the same red-background filtering as the game canvas so the icon
  * looks exactly like the building placed on the map.
  */
+const SpriteBuildingThumb = React.memo(function SpriteBuildingThumb({
+  tool,
+  pack,
+  size = 36,
+}: {
+  tool: Tool;
+  pack: SpritePack;
+  size?: number;
+}) {
+  const source = useMemo(() => resolveThumbSource(tool, pack), [tool, pack]);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !source) return;
+    let active = true;
+    loadSpriteImage(source.src, true)
+      .then((sheet) => {
+        if (!active) return;
+        const pixels = Math.max(1, Math.round(size * (window.devicePixelRatio || 1)));
+        canvas.width = canvas.height = pixels;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.imageSmoothingQuality = 'high';
+        drawThumb(ctx, sheet, source, pixels);
+      })
+      .catch(() => {
+        // 图集加载失败时保留空白图标，工具仍可用。
+      });
+    return () => {
+      active = false;
+    };
+  }, [source, size]);
+
+  // Road tools have no sprite cell; draw a compact isometric road glyph instead.
+  if (isRoadTool(tool)) {
+    return <RoadToolGlyph tool={tool as RoadBuildingType} size={size} />;
+  }
+
+  if (!source) return <span className="w-9 h-9 shrink-0" aria-hidden="true" />;
+
+  return (
+    <canvas
+      key={`${source.src}|${tool}|${size}`}
+      ref={canvasRef}
+      aria-hidden="true"
+      className="shrink-0 rounded-sm bg-muted/40"
+      style={{ width: size, height: size, display: 'inline-block' }}
+    />
+  );
+});
+
+/** 只截取当前单元格，避免放大装饰素材后露出相邻单元格。 */
+function drawThumb(
+  ctx: CanvasRenderingContext2D,
+  sheet: SpriteSheet,
+  source: ThumbSource,
+  size: number,
+) {
+  const { src, cols, rows, col, row, extra } = source;
+  const cellW = sheet.width / cols;
+  const cellH = sheet.height / rows;
+  const sx = col * cellW;
+  const sy = row * cellH;
+  const calibration = extra && getCellCalibration(src, { cols, rows, col, row, ...extra });
+  if (!calibration) {
+    ctx.drawImage(sheet, sx, sy, cellW, cellH, 0, 0, size, size);
+    return;
+  }
+
+  // 装饰素材按主体包围盒居中，保留原有的 84% 取景比例。
+  const boxW = Math.max(1, calibration.maxX - calibration.minX + 1);
+  const boxH = Math.max(1, calibration.maxY - calibration.minY + 1);
+  const scale = size * 0.84 / Math.max(boxW, boxH);
+  const dx = size / 2 - (calibration.minX + boxW / 2) * scale;
+  const dy = size / 2 - (calibration.minY + boxH / 2) * scale;
+  ctx.drawImage(sheet, sx, sy, cellW, cellH, dx, dy, cellW * scale, cellH * scale);
+}
+
+/**
+ * 工具缩略图入口：围栏/围墙走程序化画布缩略图（无精灵表），其余建筑走精灵表单元格。
+ */
 export const BuildingThumb = React.memo(function BuildingThumb({
   tool,
   pack,
@@ -169,52 +268,10 @@ export const BuildingThumb = React.memo(function BuildingThumb({
   pack: SpritePack;
   size?: number;
 }) {
-  const [imageSrc, setImageSrc] = useState<string | null>(null);
-  const source = resolveThumbSource(tool, pack);
-  const sourceSrc = source?.src;
-
-  useEffect(() => {
-    if (!sourceSrc) return;
-    let active = true;
-    loadSpriteImage(sourceSrc, true)
-      .then((img) => {
-        if (active) setImageSrc(img.src);
-      })
-      .catch(() => {
-        if (active) setImageSrc(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [sourceSrc]);
-
-  const activeSrc = sourceSrc ? imageSrc : null;
-
-  // Road tools have no sprite cell; draw a compact isometric road glyph instead.
-  if (isRoadTool(tool)) {
-    return <RoadToolGlyph tool={tool as RoadBuildingType} size={size} />;
+  if (isFenceType(tool)) {
+    return <FenceThumb type={tool} size={size} />;
   }
-
-  if (!source || !activeSrc) return <span className="w-9 h-9 shrink-0" aria-hidden="true" />;
-
-  const xPercent = source.cols > 1 ? (source.col / (source.cols - 1)) * 100 : 0;
-  const yPercent = source.rows > 1 ? (source.row / (source.rows - 1)) * 100 : 0;
-
-  return (
-    <span
-      aria-hidden="true"
-      className="shrink-0 rounded-sm bg-muted/40"
-      style={{
-        width: size,
-        height: size,
-        display: 'inline-block',
-        backgroundImage: `url(${activeSrc})`,
-        backgroundSize: `${source.cols * 100}% ${source.rows * 100}%`,
-        backgroundPosition: `${xPercent}% ${yPercent}%`,
-        backgroundRepeat: 'no-repeat',
-      }}
-    />
-  );
+  return <SpriteBuildingThumb tool={tool} pack={pack} size={size} />;
 });
 
 export default BuildingThumb;

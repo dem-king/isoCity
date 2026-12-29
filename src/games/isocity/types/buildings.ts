@@ -3,6 +3,7 @@
  */
 
 import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
+import type { DecorOrientation } from './orientation';
 
 export type BuildingType =
   | 'empty' | 'grass' | 'water' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'bridge' | 'rail' | 'tree'
@@ -55,6 +56,8 @@ export interface Building {
   constructionProgress: number;
   abandoned: boolean;
   flipped?: boolean;
+  /** 朝向敏感设施的方向：0=南北向，1=东西向；缺省时自动按相邻道路推断 */
+  orientation?: DecorOrientation;
   /** 建筑外观风格（renderConfig 风格包 id）；缺省为原版 */
   style?: string;
   cityId?: string;

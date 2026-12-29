@@ -165,6 +165,10 @@ export interface SpritePack {
   // Mansions layout configuration (columns and rows for the mansions sheet)
   mansionsCols?: number;
   mansionsRows?: number;
+  // 每行内容在素材里的精确纵向裁剪框（像素，以 2048px 高的原始素材为基准）。
+  // 该图集行距并不均匀，按 rows 均分会削掉底座或带进上一行的残片，
+  // 因此按行给出实测的 { y, h }；渲染时按实际素材高度等比换算。
+  mansionsRowBounds?: { y: number; h: number }[];
   // Mansions variants: maps building type to available variants in the mansions sheet
   // Each variant specifies row and column (0-indexed) in the mansions sprite sheet
   mansionsVariants?: Record<string, { row: number; col: number }[]>;
@@ -197,26 +201,35 @@ export interface ExtraSpriteSheet {
   verticalOffsets?: Record<string, number>;
   horizontalOffsets?: Record<string, number>;
   scales?: Record<string, number>;
+  /** 建筑类型 -> 手填落地点锚（单元格归一化坐标 0-1），优先于像素自动校准 */
+  anchors?: Record<string, { x: number; y: number }>;
 }
 
 // 根据装饰目录生成附加精灵表
 function buildDecorExtraSheets(): ExtraSpriteSheet[] {
   return (Object.keys(DECOR_SHEETS) as DecorSheetId[]).map((sheetId) => {
     const sheet = DECOR_SHEETS[sheetId];
-    const definitions = DECOR_DEFINITION_LIST.filter((definition) => definition.sheet === sheetId);
+    // 程序化绘制的装饰（围栏/围墙）没有精灵表单元格，跳过
+    const definitions = DECOR_DEFINITION_LIST.filter(
+      (definition) => definition.sheet === sheetId && definition.row !== undefined && definition.col !== undefined
+    );
     const buildings: Record<string, { row: number; col: number }> = {};
     const crops: Record<string, { top?: number; bottom?: number }> = {};
     const verticalOffsets: Record<string, number> = {};
     const horizontalOffsets: Record<string, number> = {};
     const scales: Record<string, number> = {};
+    const anchors: Record<string, { x: number; y: number }> = {};
 
     for (const definition of definitions) {
-      buildings[definition.type] = { row: definition.row, col: definition.col };
-      verticalOffsets[definition.type] = definition.verticalOffset;
+      buildings[definition.type] = { row: definition.row!, col: definition.col! };
+      verticalOffsets[definition.type] = definition.verticalOffset ?? 0;
       if (definition.horizontalOffset) {
         horizontalOffsets[definition.type] = definition.horizontalOffset;
       }
-      scales[definition.type] = definition.scale;
+      scales[definition.type] = definition.scale ?? 1;
+      if (definition.anchor) {
+        anchors[definition.type] = definition.anchor;
+      }
       if (definition.cropTop !== undefined || definition.cropBottom !== undefined) {
         crops[definition.type] = { top: definition.cropTop, bottom: definition.cropBottom };
       }
@@ -233,6 +246,7 @@ function buildDecorExtraSheets(): ExtraSpriteSheet[] {
       verticalOffsets,
       horizontalOffsets,
       scales,
+      anchors,
     };
   });
 }
@@ -807,13 +821,22 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     high_tech_complex: 0.14,
   },
   infrastructureScales: {},
-  // Mansions sprite sheet with 35 alternate mansion designs
+  // Mansions sprite sheet: 30 alternate mansion designs laid out 5 cols × 6 rows
   mansionsSrc: '/assets/mansion_alternates.png',
   mansionsCols: 5,
-  mansionsRows: 7,
+  mansionsRows: 6,
+  // 逐行实测的内容范围（2048px 高素材基准）。原图行距不等（349/349/341/331/332），
+  // 曾按 7 行均分裁剪导致除第 0 行外的豪宅都被横切成"只剩屋顶"的半截房。
+  mansionsRowBounds: [
+    { y: 28, h: 325 },   // row 0 内容 28–352
+    { y: 379, h: 323 },  // row 1 内容 379–701
+    { y: 722, h: 327 },  // row 2 内容 722–1048
+    { y: 1079, h: 304 }, // row 3 内容 1079–1382
+    { y: 1401, h: 317 }, // row 4 内容 1401–1717
+    { y: 1740, h: 308 }, // row 5 内容 1740–2047
+  ],
   mansionsVariants: {
-    // All 35 mansion designs from the 5x7 sheet. The sheet uses a uniform grid with
-    // no inter-row bleed (verified), so every cell is safe to use as a variant.
+    // 全部 30 套豪宅设计（5 列 × 6 行）。
     mansion: [
       { row: 0, col: 0 }, { row: 0, col: 1 }, { row: 0, col: 2 }, { row: 0, col: 3 }, { row: 0, col: 4 },
       { row: 1, col: 0 }, { row: 1, col: 1 }, { row: 1, col: 2 }, { row: 1, col: 3 }, { row: 1, col: 4 },
@@ -821,7 +844,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       { row: 3, col: 0 }, { row: 3, col: 1 }, { row: 3, col: 2 }, { row: 3, col: 3 }, { row: 3, col: 4 },
       { row: 4, col: 0 }, { row: 4, col: 1 }, { row: 4, col: 2 }, { row: 4, col: 3 }, { row: 4, col: 4 },
       { row: 5, col: 0 }, { row: 5, col: 1 }, { row: 5, col: 2 }, { row: 5, col: 3 }, { row: 5, col: 4 },
-      { row: 6, col: 0 }, { row: 6, col: 1 }, { row: 6, col: 2 }, { row: 6, col: 3 }, { row: 6, col: 4 },
     ],
   },
   mansionsVerticalOffsets: {

@@ -9,9 +9,9 @@
 
 import { msg } from 'gt-next';
 
-export type DecorCategory = 'water' | 'waterfront' | 'street' | 'nature' | 'vendor';
+export type DecorCategory = 'water' | 'waterfront' | 'street' | 'nature' | 'vendor' | 'community' | 'fence';
 
-export type DecorSheetId = 'fountains' | 'waterfront' | 'furniture' | 'trees' | 'food' | 'shops';
+export type DecorSheetId = 'fountains' | 'waterfront' | 'furniture' | 'trees' | 'food' | 'shops' | 'community' | 'community_gate' | 'community_entry';
 
 export interface DecorSheetConfig {
   id: DecorSheetId;
@@ -30,6 +30,9 @@ export const DECOR_SHEETS: Record<DecorSheetId, DecorSheetConfig> = {
   trees: { id: 'trees', src: '/assets/coaster/trees.png', cols: 6, rows: 6 },
   food: { id: 'food', src: '/assets/coaster/food.png', cols: 5, rows: 6, insetRatio: 0.01 },
   shops: { id: 'shops', src: '/assets/coaster/shops.png', cols: 5, rows: 6 },
+  community: { id: 'community', src: '/assets/coaster/community.png', cols: 5, rows: 4 },
+  community_gate: { id: 'community_gate', src: '/assets/coaster/community_gate.png', cols: 1, rows: 1 },
+  community_entry: { id: 'community_entry', src: '/assets/coaster/community_entry.png', cols: 3, rows: 1 },
 };
 
 export interface DecorDefinition {
@@ -40,11 +43,11 @@ export interface DecorDefinition {
   cost: number;
   description: string;
   category: DecorCategory;
-  /** 所在精灵表 */
-  sheet: DecorSheetId;
+  /** 所在精灵表（程序化绘制的围栏/围墙没有精灵表，留空） */
+  sheet?: DecorSheetId;
   /** 精灵表单元格（0 起始） */
-  row: number;
-  col: number;
+  row?: number;
+  col?: number;
   /** 占地尺寸（1 = 1x1，2 = 2x2） */
   size: 1 | 2;
   /** 提供的少量就业岗位 */
@@ -56,18 +59,24 @@ export interface DecorDefinition {
   /** 是否属于绿化/水景（计入环境评分并净化周边污染） */
   green?: boolean;
   /** 精灵缩放（在全局 0.8 基础上再乘） */
-  scale: number;
+  scale?: number;
   /** 精灵垂直偏移（单位：瓦片高度，正值向下） */
-  verticalOffset: number;
+  verticalOffset?: number;
   /** 精灵水平偏移（单位：瓦片宽度，正值向右；格子内画偏时用于对正） */
   horizontalOffset?: number;
   /** 裁剪单元格顶部比例（裁掉上一行溢出的碎片） */
   cropTop?: number;
   /** 裁剪单元格底部比例（裁掉下一行溢出的碎片） */
   cropBottom?: number;
+  /**
+   * 手填落地点锚（单元格归一化坐标 0-1，原点 = 单元格左上角）。
+   * 仅用于自动吸附会误判的少数素材（如宽口窄底的花盆 / 花塔）：设置后跳过像素校准，
+   * 直接把这个点吸附到地块中心。
+   */
+  anchor?: { x: number; y: number };
 }
 
-export const DECOR_CATEGORY_ORDER: DecorCategory[] = ['water', 'waterfront', 'street', 'nature', 'vendor'];
+export const DECOR_CATEGORY_ORDER: DecorCategory[] = ['water', 'waterfront', 'street', 'nature', 'vendor', 'community', 'fence'];
 
 export const DECOR_DEFINITIONS = [
   // ===== 水景与喷泉 =====
@@ -105,6 +114,7 @@ export const DECOR_DEFINITIONS = [
   },
   {
     type: 'fountain_angel',
+    anchor: { x: 206 / 409, y: 232 / 341 }, // 按雕像底座定位，排除侧面的水流
     name: msg('天使雕像喷泉'),
     cost: 700,
     description: msg('带天使雕像的景观喷泉'),
@@ -202,6 +212,7 @@ export const DECOR_DEFINITIONS = [
   },
   {
     type: 'fountain_musical',
+    anchor: { x: 205 / 409, y: 165 / 341 }, // 整座 2×2 水池的中心
     name: msg('音乐喷泉'),
     cost: 2500,
     description: msg('2x2 大型音乐喷泉广场'),
@@ -220,6 +231,7 @@ export const DECOR_DEFINITIONS = [
   // ===== 街道家具 =====
   {
     type: 'bench_park',
+    anchor: { x: 207 / 409, y: 240 / 341 }, // 前后椅脚之间
     name: msg('公园长椅'),
     cost: 80,
     description: msg('供市民休憩的木质长椅'),
@@ -283,6 +295,9 @@ export const DECOR_DEFINITIONS = [
     scale: 0.9,
     verticalOffset: -0.105,
     horizontalOffset: -0.015,
+    // 三层花塔是「宽口碗底」造型：自动校准会把最宽的盆沿当成落地赤道，导致整体前倾下移。
+    // 这里直接标出底盆接地椭圆中心（单元格 409×341 中的 (208, 265)）。
+    anchor: { x: 0.5086, y: 0.7771 },
   },
   {
     type: 'signpost',
@@ -301,6 +316,7 @@ export const DECOR_DEFINITIONS = [
   },
   {
     type: 'stone_arch',
+    anchor: { x: 204 / 409, y: 263 / 341 }, // 两侧石柱底座的中点
     name: msg('石拱门'),
     cost: 250,
     description: msg('古典石雕拱门，适合作为入口'),
@@ -350,6 +366,7 @@ export const DECOR_DEFINITIONS = [
   },
   {
     type: 'tree_willow',
+    anchor: { x: 172 / 341, y: 315 / 341 }, // 垂枝遮挡树干，直接指定树根
     name: msg('垂柳'),
     cost: 160,
     description: msg('枝条低垂的垂柳，适合水边'),
@@ -487,6 +504,7 @@ export const DECOR_DEFINITIONS = [
   },
   {
     type: 'food_lemonade',
+    anchor: { x: 233 / 409, y: 278 / 341 }, // 摊位底部中心
     name: msg('柠檬水摊'),
     cost: 350,
     description: msg('清爽的柠檬水小摊'),
@@ -684,6 +702,7 @@ export const DECOR_DEFINITIONS = [
   },
   {
     type: 'speedboat_jetty',
+    anchor: { x: 204 / 409, y: 208 / 341 }, // 船身下方的水面中心
     name: msg('快艇泊位'),
     cost: 880,
     description: msg('停靠白色快艇的私人泊位（需临水放置）'),
@@ -871,6 +890,437 @@ export const DECOR_DEFINITIONS = [
     scale: 0.95,
     verticalOffset: -0.164,
   },
+
+  // ===== 小区设施 =====
+  // 追加在末尾，保持 DECOR_BUILDING_TYPES 下标稳定，避免旧分享码错位。
+  {
+    type: 'community_gate_main',
+    name: msg('小区大门'),
+    cost: 1200,
+    description: msg('镂空跨路石牌坊，可调整南北/东西朝向，人车从门洞正中穿行'),
+    category: 'community',
+    sheet: 'community_gate',
+    row: 0,
+    col: 0,
+    size: 1,
+    pollution: -1,
+    landValue: 18,
+    scale: 1.15,
+    // 落点按两柱基座中点对齐地块中心：柱基正好踩在围墙/围栏的半段臂端点上（自动衔接）
+    verticalOffset: -0.436,
+  },
+  {
+    type: 'security_booth',
+    name: msg('保安岗亭'),
+    cost: 650,
+    description: msg('玻璃幕墙保安值班室，守护小区出入口'),
+    category: 'community',
+    sheet: 'community',
+    row: 0,
+    col: 1,
+    size: 1,
+    maxJobs: 4,
+    landValue: 8,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'community_fence',
+    name: msg('小区围墙'),
+    cost: 180,
+    description: msg('砖基铁艺围栏配修剪绿篱，围合住宅组团'),
+    category: 'community',
+    sheet: 'community',
+    row: 0,
+    col: 2,
+    size: 1,
+    pollution: -2,
+    landValue: 5,
+    green: true,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'parking_barrier',
+    name: msg('车辆道闸'),
+    cost: 320,
+    description: msg('镂空跨路道闸，红白抬杆横跨车道，放在路上路面贯通'),
+    category: 'community',
+    sheet: 'community_entry',
+    row: 0,
+    col: 0,
+    size: 1,
+    landValue: 4,
+    scale: 1.1,
+    // 两机箱基座中点对齐地块中心，围墙臂正好收在机箱基座上
+    verticalOffset: -0.365,
+    horizontalOffset: -0.036,
+  },
+  {
+    type: 'pedestrian_gate',
+    name: msg('人行门禁'),
+    cost: 260,
+    description: msg('镂空跨路人行门禁，刷卡立柱分立步道两侧，行人从门洞穿行'),
+    category: 'community',
+    sheet: 'community_entry',
+    row: 0,
+    col: 1,
+    size: 1,
+    landValue: 4,
+    scale: 1.1,
+    // 两立柱基座中点对齐地块中心
+    verticalOffset: -0.391,
+  },
+  {
+    type: 'parcel_lockers',
+    name: msg('智能快递柜'),
+    cost: 480,
+    description: msg('自助取件快递柜，全天候收发包裹'),
+    category: 'community',
+    sheet: 'community',
+    row: 1,
+    col: 0,
+    size: 1,
+    maxJobs: 2,
+    landValue: 6,
+    scale: 1.0,
+    verticalOffset: -0.178,
+  },
+  {
+    type: 'parcel_station',
+    name: msg('快递驿站'),
+    cost: 900,
+    description: msg('代收代寄包裹的社区小站，带条纹雨棚'),
+    category: 'community',
+    sheet: 'community',
+    row: 1,
+    col: 1,
+    size: 1,
+    maxJobs: 8,
+    pollution: 1,
+    landValue: 8,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'waste_sorting',
+    name: msg('垃圾分类站'),
+    cost: 400,
+    description: msg('四色分类垃圾桶与遮雨棚，保持小区整洁'),
+    category: 'community',
+    sheet: 'community',
+    row: 1,
+    col: 2,
+    size: 1,
+    maxJobs: 2,
+    pollution: -3,
+    landValue: 2,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'ev_charger',
+    name: msg('新能源充电桩'),
+    cost: 750,
+    description: msg('双枪电动车充电桩，配轻量化雨棚'),
+    category: 'community',
+    sheet: 'community',
+    row: 1,
+    col: 3,
+    size: 1,
+    maxJobs: 1,
+    pollution: -2,
+    landValue: 8,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'ebike_shed',
+    name: msg('电动车棚'),
+    cost: 520,
+    description: msg('集中停放与充电的非机动车棚'),
+    category: 'community',
+    sheet: 'community',
+    row: 1,
+    col: 4,
+    size: 1,
+    pollution: -1,
+    landValue: 5,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'notice_board',
+    name: msg('社区公告栏'),
+    cost: 220,
+    description: msg('带顶棚的玻璃宣传栏，张贴社区通知'),
+    category: 'community',
+    sheet: 'community',
+    row: 2,
+    col: 0,
+    size: 1,
+    landValue: 4,
+    scale: 1.0,
+    verticalOffset: -0.175,
+  },
+  {
+    type: 'community_plot',
+    name: msg('共享花圃'),
+    cost: 260,
+    description: msg('居民共种的高架菜圃与花箱，添一抹绿意'),
+    category: 'community',
+    sheet: 'community',
+    row: 2,
+    col: 1,
+    size: 1,
+    pollution: -4,
+    landValue: 10,
+    green: true,
+    scale: 1.0,
+    verticalOffset: -0.168,
+  },
+  {
+    type: 'fitness_equipment',
+    name: msg('健身器材'),
+    cost: 450,
+    description: msg('太空漫步机与单杠，铺设有弹性塑胶地垫'),
+    category: 'community',
+    sheet: 'community',
+    row: 2,
+    col: 2,
+    size: 1,
+    pollution: -2,
+    landValue: 8,
+    green: true,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'kids_slide',
+    name: msg('儿童滑梯'),
+    cost: 680,
+    description: msg('组合滑梯与秋千，孩子们的快乐天地'),
+    category: 'community',
+    sheet: 'community',
+    row: 2,
+    col: 3,
+    size: 1,
+    pollution: -1,
+    landValue: 10,
+    green: true,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'community_pavilion',
+    name: msg('社区凉亭'),
+    cost: 720,
+    description: msg('木构凉亭配石桌石凳，邻里纳凉聊天好去处'),
+    category: 'community',
+    sheet: 'community',
+    row: 2,
+    col: 4,
+    size: 1,
+    pollution: -4,
+    landValue: 14,
+    green: true,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'garage_entrance',
+    name: msg('地下车库入口'),
+    cost: 1600,
+    description: msg('镂空跨路车库门架，玻璃雨棚与限高杆横跨车道，车辆从下方驶入'),
+    category: 'community',
+    sheet: 'community_entry',
+    row: 0,
+    col: 2,
+    size: 1,
+    landValue: 12,
+    scale: 1.1,
+    // 两立柱基座中点对齐地块中心，围墙臂正好收在柱基上
+    verticalOffset: -0.393,
+    horizontalOffset: 0.017,
+  },
+  {
+    type: 'mailbox_cluster',
+    name: msg('信报箱'),
+    cost: 240,
+    description: msg('单元楼信报箱与盆景，方便投递报刊信件'),
+    category: 'community',
+    sheet: 'community',
+    row: 3,
+    col: 1,
+    size: 1,
+    landValue: 4,
+    scale: 1.0,
+    verticalOffset: -0.173,
+  },
+  {
+    type: 'community_signpost',
+    name: msg('小区指示牌'),
+    cost: 140,
+    description: msg('楼栋与方向导视牌，小区里不再迷路'),
+    category: 'community',
+    sheet: 'community',
+    row: 3,
+    col: 2,
+    size: 1,
+    landValue: 3,
+    scale: 1.0,
+    verticalOffset: -0.175,
+  },
+  {
+    type: 'pet_corner',
+    name: msg('宠物活动区'),
+    cost: 420,
+    description: msg('带围栏、饮水点与拾便袋的宠物乐园'),
+    category: 'community',
+    sheet: 'community',
+    row: 3,
+    col: 3,
+    size: 1,
+    pollution: -2,
+    landValue: 8,
+    green: true,
+    scale: 1.0,
+    verticalOffset: -0.17,
+  },
+  {
+    type: 'half_basketball',
+    name: msg('半场篮球架'),
+    cost: 880,
+    description: msg('社区半场篮球架与休息长椅，饭后运动一下'),
+    category: 'community',
+    sheet: 'community',
+    row: 3,
+    col: 4,
+    size: 1,
+    pollution: -1,
+    landValue: 10,
+    scale: 1.0,
+    verticalOffset: -0.168,
+  },
+
+  // ===== 围栏与围墙 =====
+  // 追加在末尾，保持 DECOR_BUILDING_TYPES 下标稳定，避免旧分享码错位。
+  // 这些素材由 fenceDrawing.ts 程序化绘制（无精灵表）：四邻有围栏或门道时自动伸臂拼接，
+  // 直段、转角、丁字口、十字口、端头与独立柱都按连接关系生成，拖动可拉出直线围合区域。
+  {
+    type: 'fence_iron',
+    name: msg('铁艺围栏'),
+    cost: 80,
+    description: msg('砖柱配黑色铁艺矛尖栏杆，小区与公园常用；拖动拉直线，相邻围栏自动拼接成转角'),
+    category: 'fence',
+    size: 1,
+    pollution: -1,
+    landValue: 5,
+  },
+  {
+    type: 'fence_picket',
+    name: msg('白色木栅栏'),
+    cost: 60,
+    description: msg('白色尖桩木栅栏，清新田园风；直段、转角与丁字口自动衔接'),
+    category: 'fence',
+    size: 1,
+    landValue: 4,
+  },
+  {
+    type: 'fence_rail',
+    name: msg('原木围栏'),
+    cost: 50,
+    description: msg('双横杆原木围栏，适合牧场与郊野公园'),
+    category: 'fence',
+    size: 1,
+    landValue: 3,
+  },
+  {
+    type: 'fence_bamboo',
+    name: msg('竹篱笆'),
+    cost: 45,
+    description: msg('竹竿立桩配横篾绑扎，中式庭院与菜园常用'),
+    category: 'fence',
+    size: 1,
+    landValue: 3,
+  },
+  {
+    type: 'hedge_wall',
+    name: msg('绿篱围墙'),
+    cost: 70,
+    description: msg('修剪齐整的高绿篱，既是围合也是绿化，可净化周边环境'),
+    category: 'fence',
+    size: 1,
+    pollution: -3,
+    landValue: 6,
+    green: true,
+  },
+  {
+    type: 'wall_brick',
+    name: msg('红砖围墙'),
+    cost: 110,
+    description: msg('实心红砖墙配混凝土压顶，厂区、学校与小区常见'),
+    category: 'fence',
+    size: 1,
+    landValue: 4,
+  },
+  {
+    type: 'wall_stone',
+    name: msg('石砌围墙'),
+    cost: 130,
+    description: msg('毛石错缝砌筑，压顶石收边带苔痕，古朴厚重'),
+    category: 'fence',
+    size: 1,
+    pollution: -1,
+    landValue: 6,
+  },
+  {
+    type: 'wall_plaster',
+    name: msg('粉墙黛瓦'),
+    cost: 140,
+    description: msg('白粉墙配青瓦压顶与瓦当，江南园林式院墙'),
+    category: 'fence',
+    size: 1,
+    pollution: -1,
+    landValue: 8,
+  },
+  {
+    type: 'fence_chainlink',
+    name: msg('铁丝网围栏'),
+    cost: 40,
+    description: msg('镀锌立柱与菱形铁丝网，球场、厂区与施工场地围界'),
+    category: 'fence',
+    size: 1,
+    landValue: 1,
+  },
+  {
+    type: 'fence_glass',
+    name: msg('玻璃护栏'),
+    cost: 180,
+    description: msg('钢立柱夹胶玻璃护栏，现代滨水步道与露台常用'),
+    category: 'fence',
+    size: 1,
+    pollution: -1,
+    landValue: 8,
+  },
+  {
+    type: 'hoarding_construction',
+    name: msg('施工围挡'),
+    cost: 60,
+    description: msg('蓝色彩钢波纹板围挡，立柱加白色压边，工地标配'),
+    category: 'fence',
+    size: 1,
+  },
+  {
+    type: 'balustrade_stone',
+    name: msg('汉白玉栏杆'),
+    cost: 160,
+    description: msg('望柱与栏板组成的石栏杆，公园湖畔与桥头常见'),
+    category: 'fence',
+    size: 1,
+    pollution: -1,
+    landValue: 9,
+  },
 ] as const satisfies readonly DecorDefinition[];
 
 export type DecorBuildingType = (typeof DECOR_DEFINITIONS)[number]['type'];
@@ -909,6 +1359,15 @@ export const DECOR_LAND_VALUE_TYPES = new Set<string>(
 
 export function isDecorBuildingType(type: string): type is DecorBuildingType {
   return type in DECOR_BY_TYPE;
+}
+
+/** 围栏/围墙类装饰（程序化绘制、自动拼接） */
+export const FENCE_DECOR_TYPES = new Set<string>(
+  DECOR_DEFINITION_LIST.filter((definition) => definition.category === 'fence').map((definition) => definition.type)
+);
+
+export function isFenceType(type: string | null | undefined): boolean {
+  return !!type && FENCE_DECOR_TYPES.has(type);
 }
 
 export function getDecorDefinitionsByCategory(category: DecorCategory): DecorDefinition[] {

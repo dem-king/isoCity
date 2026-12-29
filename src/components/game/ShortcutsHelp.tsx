@@ -31,6 +31,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: '镜头',
     rows: [
+      { keys: ['V'], description: '进入 3D 漫游，或回到当前街区建造' },
+      { keys: ['左键拖动'], description: '选择工具下平移视角，点击查看地块' },
       { keys: ['W', 'A', 'S', 'D'], description: '平移视角（方向键同样有效）' },
       { keys: ['右键拖动'], description: '平移视角（最常用）' },
       { keys: ['中键拖动', 'Alt 左键拖动'], description: '平移视角' },

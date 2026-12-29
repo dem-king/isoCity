@@ -208,6 +208,7 @@ export type EmergencyVehicle = {
   respondTime: number; // Time spent at the scene
   laneOffset: number;
   flashTimer: number; // For emergency light animation
+  water: number; // Fire trucks: remaining water tank (0..1); 0 for police cars
 };
 
 // Pedestrian types, destinations, and behaviors

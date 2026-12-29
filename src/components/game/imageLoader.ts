@@ -1,253 +1,202 @@
-// ============================================================================
-// IMAGE LOADING UTILITIES
-// ============================================================================
-// Handles loading and caching of sprite images with optional background filtering
-// and WebP optimization for faster loading on slow connections.
+import { removeRedBackdrop } from './spriteFilter';
 
-// Background color to filter from sprite sheets
-const BACKGROUND_COLOR = { r: 255, g: 0, b: 0 };
-// Color distance threshold - pixels within this distance will be made transparent
-const COLOR_THRESHOLD = 155; // Adjust this value to be more/less aggressive
+// Raw images are used by water and aircraft. Building sprites and thumbnails
+// share the same transparent bitmap, including while it is being prepared.
+export type SpriteSheet = HTMLCanvasElement | ImageBitmap;
+const images = new Map<string, HTMLImageElement>();
+const sheets = new Map<string, SpriteSheet>();
+const imageRequests = new Map<string, Promise<HTMLImageElement>>();
+const sheetRequests = new Map<string, Promise<SpriteSheet>>();
+const missingFromMap = new Set<string>();
+const retryAfter = new Map<string, number>();
+const RETRY_DELAY_MS = 30_000;
+let webpSupport: Promise<boolean> | undefined;
 
-// Image cache for building sprites
-const imageCache = new Map<string, HTMLImageElement>();
-
-// Track WebP support (detected once on first use)
-let webpSupported: boolean | null = null;
-
-// Event emitter for image loading progress (to trigger re-renders)
-type ImageLoadCallback = () => void;
+type ImageLoadCallback = (src: string, filtered: boolean) => void;
 const imageLoadCallbacks = new Set<ImageLoadCallback>();
 
-/**
- * Check if the browser supports WebP format
- * Uses a small test image to detect support
- */
-async function checkWebPSupport(): Promise<boolean> {
-  if (webpSupported !== null) {
-    return webpSupported;
-  }
-  
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      webpSupported = img.width > 0 && img.height > 0;
-      resolve(webpSupported);
-    };
-    img.onerror = () => {
-      webpSupported = false;
-      resolve(false);
-    };
-    // Tiny 1x1 WebP image
-    img.src = 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=';
-  });
-}
-
-/**
- * Get the WebP path for a PNG image
- */
-function getWebPPath(src: string): string | null {
-  if (src.endsWith('.png')) {
-    return src.replace(/\.png$/, '.webp');
-  }
-  return null;
-}
-
-/**
- * Register a callback to be notified when images are loaded
- * @returns Cleanup function to unregister the callback
- */
 export function onImageLoaded(callback: ImageLoadCallback): () => void {
   imageLoadCallbacks.add(callback);
   return () => { imageLoadCallbacks.delete(callback); };
 }
 
-/**
- * Notify all registered callbacks that an image has loaded
- */
-function notifyImageLoaded() {
-  imageLoadCallbacks.forEach(cb => cb());
+function loadOnce<T>(
+  src: string,
+  cache: Map<string, T>,
+  pending: Map<string, Promise<T>>,
+  filtered: boolean,
+  create: () => Promise<T>,
+): Promise<T> {
+  const cached = cache.get(src);
+  if (cached) return Promise.resolve(cached);
+  const existing = pending.get(src);
+  if (existing) return existing;
+
+  const request = create().then(result => {
+    // Don't repopulate the cache with a stale request after clearImageCache().
+    if (pending.get(src) === request) {
+      cache.set(src, result);
+      if (filtered) retryAfter.delete(src);
+      // Loading an unrelated style preview should not invalidate the entire map.
+      if (!filtered || missingFromMap.delete(src)) {
+        imageLoadCallbacks.forEach(callback => callback(src, filtered));
+      }
+    }
+    return result;
+  }).finally(() => {
+    if (pending.get(src) === request) pending.delete(src);
+  });
+  pending.set(src, request);
+  return request;
 }
 
-/**
- * Load an image directly without WebP optimization
- * @param src The image source path
- * @returns Promise resolving to the loaded image
- */
-function loadImageDirect(src: string): Promise<HTMLImageElement> {
+function readImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => {
-      imageCache.set(src, img);
-      notifyImageLoaded();
-      resolve(img);
-    };
-    img.onerror = reject;
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Could not load ${src}`));
     img.src = src;
   });
 }
 
-/**
- * Load an image from a source URL, preferring WebP if available
- * @param src The image source path (PNG)
- * @returns Promise resolving to the loaded image
- */
-export async function loadImage(src: string): Promise<HTMLImageElement> {
-  // Return cached image if available
-  if (imageCache.has(src)) {
-    return imageCache.get(src)!;
-  }
-  
-  // Check if we should try WebP
-  const webpPath = getWebPPath(src);
-  if (webpPath) {
-    const supportsWebP = await checkWebPSupport();
-    
-    if (supportsWebP) {
-      // Try loading WebP first
+function supportsWebP(): Promise<boolean> {
+  webpSupport ??= readImage('data:image/webp;base64,UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=')
+    .then(img => img.width > 0 && img.height > 0, () => false);
+  return webpSupport;
+}
+
+export function loadImage(src: string): Promise<HTMLImageElement> {
+  return loadOnce(src, images, imageRequests, false, async () => {
+    if (src.endsWith('.png') && await supportsWebP()) {
       try {
-        const img = await loadImageDirect(webpPath);
-        // Also cache under the PNG path for future lookups
-        imageCache.set(src, img);
-        return img;
+        return await readImage(src.replace(/\.png$/, '.webp'));
       } catch {
-        // WebP failed (file might not exist), fall back to PNG
-        console.debug(`WebP not available for ${src}, using PNG`);
+        // New or custom sheets may only have a PNG.
       }
     }
-  }
-  
-  // Load PNG directly
-  return loadImageDirect(src);
+    return readImage(src);
+  });
 }
 
-/**
- * Filters colors close to the background color from an image, making them transparent
- * @param img The source image to process
- * @param threshold Maximum color distance to consider as background (default: COLOR_THRESHOLD)
- * @returns A new HTMLImageElement with filtered colors made transparent
- */
-export function filterBackgroundColor(img: HTMLImageElement, threshold: number = COLOR_THRESHOLD): Promise<HTMLImageElement> {
+/** Keep the filtered pixels directly drawable. No full-size PNG encoding or second image decode. */
+export function filterBackgroundColor(img: HTMLImageElement, threshold?: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width;
+  canvas.height = img.naturalHeight || img.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Could not get canvas context');
+
+  removeRedBackdrop(ctx, img, threshold);
+  return canvas;
+}
+
+// Each worker owns at most one full-size sheet at a time. Queue before creating the bitmap
+// so that opening a large save doesn't allocate dozens of temporary RGBA buffers at once.
+const idleWorkers: Worker[] = [];
+const waiting: Array<() => void> = [];
+let busyWorkers = 0;
+let workersDisabled = false;
+let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function canPrepareSpritesInBackground(): boolean {
+  return !workersDisabled && typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' &&
+    typeof createImageBitmap !== 'undefined';
+}
+
+async function prepareSheet(img: HTMLImageElement): Promise<SpriteSheet> {
+  if (!canPrepareSpritesInBackground()) {
+    await img.decode?.();
+    return filterBackgroundColor(img);
+  }
+  const limit = Math.min(3, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+  if (busyWorkers >= limit) await new Promise<void>(resolve => waiting.push(resolve));
+  busyWorkers++;
+  clearTimeout(releaseTimer);
+  let worker: Worker | undefined;
+  try {
+    if (!workersDisabled) {
+      await img.decode?.();
+      const bitmap = await createImageBitmap(img);
+      worker = idleWorkers.pop() ?? new Worker(new URL('./spriteWorker.ts', import.meta.url));
+      const sheet = await filterInWorker(worker, bitmap);
+      idleWorkers.push(worker);
+      return sheet;
+    }
+  } catch {
+    worker?.terminate();
+    workersDisabled = true;
+  } finally {
+    busyWorkers--;
+    waiting.shift()?.();
+    if (!busyWorkers) {
+      releaseTimer = setTimeout(() => {
+        for (const idle of idleWorkers.splice(0)) idle.terminate();
+      }, 15_000);
+    }
+  }
+  return filterBackgroundColor(img);
+}
+
+function filterInWorker(worker: Worker, bitmap: ImageBitmap): Promise<ImageBitmap> {
   return new Promise((resolve, reject) => {
-    try {
-      console.log('Starting background color filtering...', { 
-        imageSize: `${img.naturalWidth || img.width}x${img.naturalHeight || img.height}`,
-        threshold,
-        backgroundColor: BACKGROUND_COLOR
-      });
-      
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth || img.width;
-      canvas.height = img.naturalHeight || img.height;
-      
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('Could not get canvas context'));
-        return;
-      }
-      
-      // Draw the original image to the canvas
-      ctx.drawImage(img, 0, 0);
-      
-      // Get image data
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const data = imageData.data;
-      
-      console.log(`Processing ${data.length / 4} pixels...`);
-      
-      // Process each pixel
-      let filteredCount = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        
-        // Calculate color distance using Euclidean distance in RGB space
-        const distance = Math.sqrt(
-          Math.pow(r - BACKGROUND_COLOR.r, 2) +
-          Math.pow(g - BACKGROUND_COLOR.g, 2) +
-          Math.pow(b - BACKGROUND_COLOR.b, 2)
-        );
-        
-        // If the color is close to the background color, make it transparent
-        if (distance <= threshold) {
-          data[i + 3] = 0; // Set alpha to 0 (transparent)
-          filteredCount++;
-        }
-      }
-      
-      // Debug: log filtering results
-      const totalPixels = data.length / 4;
-      const percentage = filteredCount > 0 ? ((filteredCount / totalPixels) * 100).toFixed(2) : '0.00';
-      console.log(`Filtered ${filteredCount} pixels (${percentage}%) from sprite sheet`);
-      
-      // Put the modified image data back
-      ctx.putImageData(imageData, 0, 0);
-      
-      // Create a new image from the processed canvas
-      const filteredImg = new Image();
-      filteredImg.onload = () => {
-        console.log('Filtered image created successfully');
-        resolve(filteredImg);
-      };
-      filteredImg.onerror = (error) => {
-        console.error('Failed to create filtered image:', error);
-        reject(new Error('Failed to create filtered image'));
-      };
-      filteredImg.src = canvas.toDataURL();
-    } catch (error) {
-      reject(error);
-    }
+    const timer = setTimeout(reject, 3500);
+    worker.onmessage = ({ data }: MessageEvent<ImageBitmap | null>) => {
+      clearTimeout(timer);
+      if (data) resolve(data);
+      else reject();
+    };
+    worker.onerror = worker.onmessageerror = () => {
+      clearTimeout(timer);
+      reject();
+    };
+    worker.postMessage(bitmap, [bitmap]);
   });
 }
 
-/**
- * Loads an image and applies background color filtering if it's a sprite sheet
- * @param src The image source path
- * @param applyFilter Whether to apply background color filtering (default: true for sprite sheets)
- * @returns Promise resolving to the loaded (and optionally filtered) image
- */
-export function loadSpriteImage(src: string, applyFilter: boolean = true): Promise<HTMLImageElement> {
-  // Check if this is already cached (as filtered version)
-  const cacheKey = applyFilter ? `${src}_filtered` : src;
-  if (imageCache.has(cacheKey)) {
-    return Promise.resolve(imageCache.get(cacheKey)!);
-  }
-  
-  return loadImage(src).then((img) => {
-    if (applyFilter) {
-      return filterBackgroundColor(img).then((filteredImg: HTMLImageElement) => {
-        imageCache.set(cacheKey, filteredImg);
-        return filteredImg;
-      });
-    }
-    return img;
+export function loadSpriteImage(src: string, applyFilter?: true): Promise<SpriteSheet>;
+export function loadSpriteImage(src: string, applyFilter: false): Promise<HTMLImageElement>;
+export function loadSpriteImage(src: string, applyFilter = true): Promise<SpriteSheet | HTMLImageElement> {
+  if (!applyFilter) return loadImage(src);
+  return loadOnce(src, sheets, sheetRequests, true, async () => prepareSheet(await loadImage(src)));
+}
+
+export function isImageCached(src: string, filtered = false): boolean {
+  return (filtered ? sheets : images).has(src);
+}
+
+// A missing file should not trigger fresh WebP and PNG requests on every frame,
+// simulation tick, or transition from the menu to the map.
+function requestMapSheet(src: string) {
+  if (Date.now() < (retryAfter.get(src) ?? 0)) return;
+  return loadSpriteImage(src).catch(() => {
+    retryAfter.set(src, Date.now() + RETRY_DELAY_MS);
   });
 }
 
-/**
- * Check if an image is cached
- * @param src The image source path
- * @param filtered Whether to check for the filtered version
- */
-export function isImageCached(src: string, filtered: boolean = false): boolean {
-  const cacheKey = filtered ? `${src}_filtered` : src;
-  return imageCache.has(cacheKey);
+export async function preloadMapSheets(paths: Iterable<string>): Promise<void> {
+  await Promise.all(Array.from(paths, requestMapSheet));
 }
 
-/**
- * Get a cached image if available
- * @param src The image source path
- * @param filtered Whether to get the filtered version
- */
-export function getCachedImage(src: string, filtered: boolean = false): HTMLImageElement | undefined {
-  const cacheKey = filtered ? `${src}_filtered` : src;
-  return imageCache.get(cacheKey);
+/** Pan, construction, style changes and placement previews can reveal new sheets at any time. */
+export function getOrLoadSprite(src: string): SpriteSheet | undefined {
+  const sheet = sheets.get(src);
+  if (sheet) return sheet;
+  missingFromMap.add(src);
+  if (!sheetRequests.has(src)) void requestMapSheet(src);
+  return undefined;
 }
 
-/**
- * Clear the image cache
- */
+export function getCachedImage(src: string, filtered: true): SpriteSheet | undefined;
+export function getCachedImage(src: string, filtered?: false): HTMLImageElement | undefined;
+export function getCachedImage(src: string, filtered = false) {
+  return filtered ? sheets.get(src) : images.get(src);
+}
+
 export function clearImageCache(): void {
-  imageCache.clear();
+  images.clear();
+  sheets.clear();
+  imageRequests.clear();
+  sheetRequests.clear();
+  missingFromMap.clear();
+  retryAfter.clear();
 }

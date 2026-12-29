@@ -12,6 +12,10 @@ import { T } from 'gt-next';
 import { Play, Plus, Users, Compass, ArrowUpRight, Trash2, MapPin, Layers, Cpu, Radio, ArrowLeft } from 'lucide-react';
 import { INFINITE_MONEY, formatMoney } from '@/lib/money';
 import { START_YEAR } from '@/lib/simulation';
+import { saveGet, saveRemove, saveSet, refreshSavesFromServer } from '@/lib/saveStorage';
+import { canPrepareSpritesInBackground, preloadMapSheets } from '@/components/game/imageLoader';
+import { centerOn, cityFocus } from '@/components/game/roam/camera';
+import { visibleSpritePaths } from '@/components/game/visibleTiles';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITIES_INDEX_KEY = 'isocity-saved-cities-index';
@@ -33,24 +37,15 @@ function decodeSave(saved: string): GameState | null {
   }
 }
 
-function hasSavedGame(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? decodeSave(saved) !== null : false;
-  } catch {
-    return false;
-  }
-}
-
 // The city behind the "Continue" button, with real numbers from the autosave.
-function loadCurrentCity(): SavedCityMeta | null {
+function loadCurrentCity(onDecoded: (state: GameState) => void): SavedCityMeta | null {
   if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = saveGet(STORAGE_KEY);
     if (!saved) return null;
     const state = decodeSave(saved);
     if (!state) return null;
+    onDecoded(state);
     return {
       id: state.id || 'current',
       cityName: state.cityName || '未命名城市',
@@ -70,7 +65,7 @@ function loadCurrentCity(): SavedCityMeta | null {
 function loadSavedCities(): SavedCityMeta[] {
   if (typeof window === 'undefined') return [];
   try {
-    const saved = localStorage.getItem(SAVED_CITIES_INDEX_KEY);
+    const saved = saveGet(SAVED_CITIES_INDEX_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
@@ -103,7 +98,7 @@ function saveCityToIndex(state: GameState, roomCode?: string): void {
     );
     if (existingIndex >= 0) cities[existingIndex] = cityMeta;
     else cities.unshift(cityMeta);
-    localStorage.setItem(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities.slice(0, 20)));
+    saveSet(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities.slice(0, 20)));
   } catch (e) {
     console.error('Failed to save city to index:', e);
   }
@@ -178,10 +173,32 @@ export default function HomePage() {
   const hasSaved = currentCity !== null;
 
   useEffect(() => {
+    // 游戏挂载时由 GameProvider 恢复存档，首页无需再解压整张地图。
+    if (showGame) return;
+    let active = true;
+    let warmupFrame: number | undefined;
+    const warmUpCity = ({ grid }: GameState) => {
+      // 复用已解压的地图，只预热市中心一小块。屏幕尺寸、旋转和其他存档由实际进城时校正。
+      if (warmupFrame !== undefined) cancelAnimationFrame(warmupFrame);
+      const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+      if (!canPrepareSpritesInBackground() || connection?.saveData) return;
+      warmupFrame = requestAnimationFrame(() => {
+        if (document.hidden || !Array.isArray(grid) || !grid.length) return;
+        try {
+          const size = { width: Math.min(1024, window.innerWidth), height: Math.min(720, window.innerHeight) };
+          const offset = centerOn(cityFocus(grid), 1, size, grid.length, 0);
+          const paths = visibleSpritePaths(grid, { ...size, zoom: 1, offset }, 0);
+          const limit = window.innerWidth < 768 ? 3 : 8;
+          void preloadMapSheets([...paths].slice(0, limit));
+        } catch {
+          // 旧存档可能需要由 GameProvider 迁移后才能预览，不影响进入游戏。
+        }
+      });
+    };
     const checkSavedGame = () => {
       setIsChecking(false);
       setSavedCities(loadSavedCities());
-      setCurrentCity(loadCurrentCity());
+      setCurrentCity(loadCurrentCity(warmUpCity));
 
       const params = new URLSearchParams(window.location.search);
       const roomCode = params.get('room');
@@ -189,19 +206,43 @@ export default function HomePage() {
         window.location.replace(`/coop/${roomCode.toUpperCase()}`);
       }
     };
-    requestAnimationFrame(checkSavedGame);
-  }, []);
+    const frame = requestAnimationFrame(checkSavedGame);
 
-  const refreshLanding = () => {
-    setSavedCities(loadSavedCities());
-    setCurrentCity(loadCurrentCity());
-  };
+    // 从其他浏览器/标签页切回首页时，拉取服务端最新存档刷新列表
+    // 游戏进行中不刷新，避免覆盖内存里正在玩的进度（切回首页后会重新读取）
+    let refreshing = false;
+    const refreshFromServer = () => {
+      if (refreshing) return;
+      refreshing = true;
+      void refreshSavesFromServer()
+        .then((changed) => {
+          if (active && changed) {
+            setSavedCities(loadSavedCities());
+            setCurrentCity(loadCurrentCity(warmUpCity));
+          }
+        })
+        .finally(() => {
+          refreshing = false;
+        });
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshFromServer();
+    };
+    window.addEventListener('focus', refreshFromServer);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      active = false;
+      cancelAnimationFrame(frame);
+      if (warmupFrame !== undefined) cancelAnimationFrame(warmupFrame);
+      window.removeEventListener('focus', refreshFromServer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [showGame]);
 
   const handleExitGame = () => {
     setShowGame(false);
     setIsMultiplayer(false);
     setStartFreshGame(false);
-    refreshLanding();
     window.history.replaceState({}, '', '/city');
   };
 
@@ -216,9 +257,9 @@ export default function HomePage() {
       return;
     }
     try {
-      const saved = localStorage.getItem(SAVED_CITY_PREFIX + city.id);
+      const saved = saveGet(SAVED_CITY_PREFIX + city.id);
       if (saved) {
-        localStorage.setItem(STORAGE_KEY, saved);
+        saveSet(STORAGE_KEY, saved);
         setStartFreshGame(false);
         setShowGame(true);
       }
@@ -230,9 +271,9 @@ export default function HomePage() {
   const deleteSavedCity = (city: SavedCityMeta) => {
     try {
       const updatedCities = savedCities.filter(c => c.id !== city.id);
-      localStorage.setItem(SAVED_CITIES_INDEX_KEY, JSON.stringify(updatedCities));
+      saveSet(SAVED_CITIES_INDEX_KEY, JSON.stringify(updatedCities));
       setSavedCities(updatedCities);
-      if (!city.roomCode) localStorage.removeItem(SAVED_CITY_PREFIX + city.id);
+      if (!city.roomCode) saveRemove(SAVED_CITY_PREFIX + city.id);
     } catch {
       console.error('Failed to delete saved city');
     }
@@ -244,7 +285,7 @@ export default function HomePage() {
       const response = await fetch('/example-states/example_state_9.json');
       const exampleState = await response.json();
       const compressed = compressToUTF16(JSON.stringify(exampleState));
-      localStorage.setItem(STORAGE_KEY, compressed);
+      saveSet(STORAGE_KEY, compressed);
       if (window.location.search.includes('room=')) {
         window.history.replaceState({}, '', '/city');
         setPendingRoomCode(null);
@@ -262,7 +303,7 @@ export default function HomePage() {
     setIsMultiplayer(true);
     if (isHost && initialState) {
       try {
-        localStorage.setItem(STORAGE_KEY, compressToUTF16(JSON.stringify(initialState)));
+        saveSet(STORAGE_KEY, compressToUTF16(JSON.stringify(initialState)));
         if (roomCode) saveCityToIndex(initialState, roomCode);
       } catch (e) {
         console.error('Failed to save co-op state:', e);
@@ -272,7 +313,7 @@ export default function HomePage() {
       setStartFreshGame(true);
     } else if (initialState) {
       try {
-        localStorage.setItem(STORAGE_KEY, compressToUTF16(JSON.stringify(initialState)));
+        saveSet(STORAGE_KEY, compressToUTF16(JSON.stringify(initialState)));
         if (roomCode) saveCityToIndex(initialState, roomCode);
       } catch (e) {
         console.error('Failed to save co-op state:', e);

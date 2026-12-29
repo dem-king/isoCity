@@ -5,6 +5,7 @@ import { useMultiplayerOptional } from '@/context/MultiplayerContext';
 import { useGame } from '@/context/GameContext';
 import { GameAction, GameActionInput } from '@/lib/multiplayer/types';
 import { Tool, Budget, GameState, SavedCityMeta } from '@/types/game';
+import { saveGet, saveSet } from '@/lib/saveStorage';
 
 // Batch placement buffer for reducing message count during drags
 const BATCH_FLUSH_INTERVAL = 100; // ms - flush every 100ms during drag
@@ -18,7 +19,7 @@ function updateSavedCitiesIndex(state: GameState, roomCode: string): void {
   if (typeof window === 'undefined') return;
   try {
     // Load existing cities
-    const saved = localStorage.getItem(SAVED_CITIES_INDEX_KEY);
+    const saved = saveGet(SAVED_CITIES_INDEX_KEY);
     const cities: SavedCityMeta[] = saved ? JSON.parse(saved) : [];
     
     // Create updated city meta
@@ -43,7 +44,7 @@ function updateSavedCitiesIndex(state: GameState, roomCode: string): void {
     }
     
     // Keep only the last 20 cities and save
-    localStorage.setItem(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities.slice(0, 20)));
+    saveSet(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities.slice(0, 20)));
   } catch (e) {
     console.error('Failed to update saved cities index:', e);
   }

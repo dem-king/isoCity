@@ -205,33 +205,34 @@ export const TopBar = React.memo(function TopBar() {
   const isPaused = speed === 0;
 
   return (
-    <div className="h-14 bg-card border-b border-border flex items-center justify-between gap-2 px-3 xl:px-4">
+    <div className="shrink-0 bg-card border-b border-border flex flex-wrap items-center gap-x-2 px-3 xl:px-4">
       {/* 左：城市 + 时间 + 速度 + 撤销 */}
-      <div className="flex items-center gap-2 xl:gap-4 min-w-0">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
+      <div className="flex h-14 shrink-0 items-center gap-2 xl:gap-4">
+        <div>
+          <div className="flex items-center gap-2 [contain:inline-size]">
             <h1 className="text-foreground font-semibold text-sm truncate">{cityName}</h1>
             {isPaused && (
-              <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
                 <Pause className="w-2.5 h-2.5" />
                 已暂停
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2 text-muted-foreground text-xs font-mono tabular-nums">
+          {/* 为年月、时分和天气预留固定宽度，避免时钟更新时推移右侧按钮。 */}
+          <div className="flex items-center gap-2 whitespace-nowrap text-muted-foreground text-xs tabular-nums">
             <Tooltip>
               <TooltipTrigger asChild>
-                <span>{year}年{monthNames[month - 1]}</span>
+                <span className="w-[6em]">{year}年{monthNames[month - 1]}</span>
               </TooltipTrigger>
               <TooltipContent>
                 <p>{formattedDate}</p>
               </TooltipContent>
             </Tooltip>
             <TimeOfDayIcon hour={visualHour} />
-            <span className="text-foreground/90">{timeLabel}</span>
+            <span className="w-[5ch] [font-family:Consolas,ui-monospace,monospace] text-foreground/90">{timeLabel}</span>
             {weekdayLabel && <span className="text-muted-foreground/80 hidden xl:inline">{weekdayLabel}</span>}
             {clock && (
-              <span title={`${seasonLabel} · ${weatherLabel}`}>
+              <span className="w-4 text-center" title={`${seasonLabel} · ${weatherLabel}`}>
                 {weatherIcon}
                 <span className="sr-only">{weatherLabel}</span>
               </span>
@@ -311,7 +312,7 @@ export const TopBar = React.memo(function TopBar() {
       </div>
 
       {/* 右：核心指标 + 需求/税率浮层 + 更多 */}
-      <div className="flex items-center gap-2 xl:gap-4">
+      <div className="ml-auto flex h-14 items-center gap-2 xl:gap-4">
         <StatBadge value={stats.population.toLocaleString()} label={String(m(UI_LABELS.population))} />
         <div className="hidden lg:block">
           <StatBadge value={stats.jobs.toLocaleString()} label={String(m(UI_LABELS.jobs))} />

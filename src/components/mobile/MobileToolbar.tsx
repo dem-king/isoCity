@@ -133,6 +133,14 @@ const CategoryIcons: Record<string, React.ReactNode> = {
       <path d="M9 19v-5h6v5" />
     </svg>
   ),
+  'DECOR_FENCE': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5 21V5l2-2 2 2v16" />
+      <path d="M15 21V5l2-2 2 2v16" />
+      <path d="M3 9h18" />
+      <path d="M3 15h18" />
+    </svg>
+  ),
 };
 
 // Tool icons for quick access (Partial because not all tools need custom icons)
@@ -271,6 +279,8 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'DECOR_STREET': msg('街道家具'),
   'DECOR_NATURE': msg('景观树木'),
   'DECOR_VENDOR': msg('小吃与摊位'),
+  'DECOR_COMMUNITY': msg('小区设施'),
+  'DECOR_FENCE': msg('围栏围墙'),
 };
 
 // UI labels for translation
@@ -310,6 +320,8 @@ const toolCategories = {
   'DECOR_STREET': getDecorToolsByCategory('street') as Tool[],
   'DECOR_NATURE': getDecorToolsByCategory('nature') as Tool[],
   'DECOR_VENDOR': getDecorToolsByCategory('vendor') as Tool[],
+  'DECOR_COMMUNITY': getDecorToolsByCategory('community') as Tool[],
+  'DECOR_FENCE': getDecorToolsByCategory('fence') as Tool[],
   'SPECIAL': ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
 };
 

@@ -27,7 +27,7 @@ const COMPASS_BASE_ANGLE = -45;
  * Camera view rotation control.
  * IsoCity uses pre-rendered isometric sprites, so the view rotates in 90°
  * steps (four view directions). This card shows the current orientation and
- * lets the player rotate left/right; Q/E and right-button drag also work.
+ * lets the player rotate left/right; Q/E and Shift + right-button drag also work.
  */
 export const ViewRotateControl = React.memo(function ViewRotateControl({
   viewRotation,
@@ -39,7 +39,7 @@ export const ViewRotateControl = React.memo(function ViewRotateControl({
   return (
     <Card
       className="p-2.5 shadow-lg bg-card/90 border-border/70 backdrop-blur-sm"
-      title="Q / E 旋转视角，或在地图上按住右键左右拖动"
+      title="Q / E 或 Shift + 右键拖动旋转，按 V 进入 3D 漫游"
     >
       <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground font-semibold mb-2">
         视角

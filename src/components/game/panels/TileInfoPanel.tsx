@@ -12,6 +12,12 @@ import { CloseIcon } from '@/components/ui/Icons';
 import { useGame } from '@/context/GameContext';
 import { StylePicker } from '@/components/game/StylePicker';
 import { DEFAULT_BUILDING_STYLE_ID, supportsBuildingStyle } from '@/lib/renderConfig';
+import {
+  ORIENTATION_LABELS,
+  ORIENTATIONS,
+  isOrientedDecorType,
+  isVehicleGateType,
+} from '@/games/isocity/types/orientation';
 import { 
   SERVICE_CONFIG, 
   SERVICE_BUILDING_TYPES,
@@ -42,7 +48,7 @@ export function TileInfoPanel({
   isMobile = false
 }: TileInfoPanelProps) {
   const { x, y } = tile;
-  const { state, upgradeServiceBuilding, setBuildingStyle } = useGame();
+  const { state, upgradeServiceBuilding, setBuildingStyle, setBuildingOrientation } = useGame();
   const m = useMessages();
   
   // Check if this is a service building
@@ -189,6 +195,7 @@ export function TileInfoPanel({
   
   return (
     <Card 
+      data-city-ui="tile-info-panel"
       className={`${isMobile ? 'fixed left-0 right-0 w-full rounded-none border-x-0 border-t border-b z-30' : 'absolute top-4 right-4 w-72 z-50 max-h-[calc(100%-15rem)] overflow-y-auto'}`} 
       style={isMobile ? { top: 'calc(72px + env(safe-area-inset-top, 0px))' } : undefined}
       onClick={handleCardClick}
@@ -231,6 +238,39 @@ export function TileInfoPanel({
           <span className="text-muted-foreground">岗位</span>
           <span>{tile.building.jobs}</span>
         </div>
+
+        {isOrientedDecorType(tile.building.type) && (
+          <div className="rounded-md bg-muted/40 p-2">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs text-muted-foreground">设施朝向</span>
+              <span className="text-[10px] text-muted-foreground/70">点击即切换 · 可撤销</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {ORIENTATIONS.map((orientation) => {
+                const active = (tile.building.orientation ?? 0) === orientation;
+                return (
+                  <button
+                    key={orientation}
+                    type="button"
+                    onClick={() => setBuildingOrientation(x, y, orientation)}
+                    className={`rounded border px-2 py-1.5 text-xs transition-colors ${
+                      active
+                        ? 'border-primary bg-primary/15 text-primary font-medium'
+                        : 'border-border/60 bg-background/50 text-muted-foreground hover:text-foreground hover:border-primary/50'
+                    }`}
+                  >
+                    {ORIENTATION_LABELS[orientation]}
+                  </button>
+                );
+              })}
+            </div>
+            {isVehicleGateType(tile.building.type) && (
+              <p className="mt-1.5 text-[10px] text-muted-foreground/80">
+                通道沿{ORIENTATION_LABELS[tile.building.orientation ?? 0]}贯穿，两端接路后车辆与行人可穿行
+              </p>
+            )}
+          </div>
+        )}
 
         {supportsBuildingStyle(tile.building.type) && (
           <div className="rounded-md bg-muted/40 p-2">

@@ -2,7 +2,6 @@ import { useCallback } from 'react';
 import { Seaplane, WorldRenderState, TILE_WIDTH, TILE_HEIGHT, WakeParticle } from './types';
 import {
   SEAPLANE_MIN_POPULATION,
-  SEAPLANE_MIN_BAY_SIZE,
   SEAPLANE_COLORS,
   MAX_SEAPLANES,
   MAX_SEAPLANES_MOBILE,
@@ -26,7 +25,7 @@ import {
   WAKE_MAX_AGE,
   WAKE_SPAWN_INTERVAL,
 } from './constants';
-import { findBays, getRandomBayTile, isOverWater, BayInfo, findMarinasAndPiers, findAdjacentWaterTile, DockInfo } from './gridFinders';
+import { getWaterFeatures, getRandomBayTile, isOverWater, BayInfo, findAdjacentWaterTile, DockInfo } from './gridFinders';
 import { gridToScreen } from './utils';
 
 export interface SeaplaneSystemRefs {
@@ -72,14 +71,12 @@ export function useSeaplaneSystem(
 
   // Find bays callback
   const findBaysCallback = useCallback((): BayInfo[] => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findBays(currentGrid, currentGridSize, SEAPLANE_MIN_BAY_SIZE);
+    return getWaterFeatures(worldStateRef.current).bays;
   }, [worldStateRef]);
 
   // Find marinas and piers callback
   const findDocksCallback = useCallback((): DockInfo[] => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findMarinasAndPiers(currentGrid, currentGridSize);
+    return getWaterFeatures(worldStateRef.current).docks;
   }, [worldStateRef]);
 
   // Check if screen position is over water callback
@@ -102,10 +99,6 @@ export function useSeaplaneSystem(
       return;
     }
 
-    // Find bays and docks
-    const bays = findBaysCallback();
-    const allDocks = findDocksCallback();
-    
     // Get cached population count
     const currentGridVersion = gridVersionRef.current;
     let totalPopulation: number;
@@ -122,8 +115,9 @@ export function useSeaplaneSystem(
       cachedPopulationRef.current = { count: totalPopulation, gridVersion: currentGridVersion };
     }
 
-    // No seaplanes if no bays or insufficient population
-    if (bays.length === 0 || totalPopulation < SEAPLANE_MIN_POPULATION) {
+    // Do not calculate bay connectivity until the city can support seaplanes.
+    const bays = totalPopulation < SEAPLANE_MIN_POPULATION ? [] : findBaysCallback();
+    if (bays.length === 0) {
       seaplanesRef.current = [];
       return;
     }
@@ -145,7 +139,7 @@ export function useSeaplaneSystem(
       const bay = bays[Math.floor(Math.random() * bays.length)];
       
       // Find docks in this bay
-      const docksInBay = findDocksInBay(allDocks, bay.waterTiles, currentGrid, currentGridSize);
+      const docksInBay = findDocksInBay(findDocksCallback(), bay.waterTiles, currentGrid, currentGridSize);
       
       // Pick a random dock if available
       let dockTileX: number | null = null;

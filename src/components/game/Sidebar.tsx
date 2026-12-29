@@ -42,6 +42,8 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   decorStreet: msg('街道家具'),
   decorNature: msg('景观树木'),
   decorVendor: msg('小吃与摊位'),
+  decorCommunity: msg('小区设施'),
+  decorFence: msg('围栏围墙'),
 };
 
 // UI labels for translation
@@ -492,6 +494,16 @@ export const Sidebar = React.memo(function Sidebar({
       tools: getDecorToolsByCategory('vendor') as Tool[],
     },
     {
+      key: 'decor_community',
+      label: CATEGORY_LABELS.decorCommunity,
+      tools: getDecorToolsByCategory('community') as Tool[],
+    },
+    {
+      key: 'decor_fence',
+      label: CATEGORY_LABELS.decorFence,
+      tools: getDecorToolsByCategory('fence') as Tool[],
+    },
+    {
       key: 'utilities',
       label: CATEGORY_LABELS.utilities,
       tools: ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
@@ -645,7 +657,7 @@ export const Sidebar = React.memo(function Sidebar({
       <div className="px-2.5 py-4 border-b border-sidebar-border">
         <div className="flex items-center justify-between gap-1">
           <span className="text-[13px] text-sidebar-foreground font-bold tracking-tight whitespace-nowrap">大帅哥城市</span>
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-0.5 [&>button]:min-w-0">
             <Button
               variant="ghost"
               size="icon-sm"

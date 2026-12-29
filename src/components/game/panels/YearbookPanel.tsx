@@ -88,6 +88,29 @@ export function YearbookPanel() {
                   <div className="text-[10px] text-muted-foreground">本月事故</div>
                   <div>{metrics.monthIncidents}</div>
                 </div>
+                <div>
+                  <div className="text-[10px] text-muted-foreground">本月案件</div>
+                  <div>
+                    {metrics.monthCrimes ?? 0}
+                    {(metrics.monthCrimesEscaped ?? 0) > 0 && (
+                      <span className="ml-1 text-[10px] text-red-400">逃 {(metrics.monthCrimesEscaped ?? 0)}</span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-muted-foreground">破案率</div>
+                  <div
+                    className={
+                      metrics.monthCrimes > 0
+                        ? grade((metrics.monthCrimesResolved ?? 0) / metrics.monthCrimes, 0.7, 0.4)
+                        : 'text-muted-foreground'
+                    }
+                  >
+                    {metrics.monthCrimes > 0
+                      ? `${Math.round(((metrics.monthCrimesResolved ?? 0) / metrics.monthCrimes) * 100)}%`
+                      : '—'}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -107,6 +130,7 @@ export function YearbookPanel() {
                   <th className="text-right py-2 px-2 font-medium">通勤</th>
                   <th className="text-right py-2 px-2 font-medium">空气</th>
                   <th className="text-right py-2 px-2 font-medium">事故</th>
+                  <th className="text-right py-2 px-2 font-medium">案件(破/总)</th>
                   <th className="text-right py-2 px-2 font-medium">响应</th>
                   <th className="text-right py-2 px-2 font-medium">迁入/迁出</th>
                   <th className="text-right py-2 pl-2 font-medium">满意度</th>
@@ -120,6 +144,23 @@ export function YearbookPanel() {
                     <td className="py-1.5 px-2 text-right">{e.avgCommuteMin.toFixed(1)} 分</td>
                     <td className={`py-1.5 px-2 text-right ${grade(e.airQuality, 75, 50)}`}>{e.airQuality}</td>
                     <td className="py-1.5 px-2 text-right">{e.incidents}</td>
+                    <td className="py-1.5 px-2 text-right">
+                      {e.crimes !== undefined ? (
+                        <span
+                          className={
+                            e.crimes > 0 && (e.crimesResolved ?? 0) / e.crimes >= 0.7
+                              ? 'text-emerald-400'
+                              : e.crimes > 0 && (e.crimesResolved ?? 0) / e.crimes < 0.4
+                                ? 'text-red-400'
+                                : ''
+                          }
+                        >
+                          {e.crimesResolved ?? 0}/{e.crimes}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td className="py-1.5 px-2 text-right">
                       {e.avgResponseMin > 0 ? `${e.avgResponseMin.toFixed(1)} 分` : '—'}
                     </td>

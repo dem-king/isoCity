@@ -8,6 +8,9 @@
     "build": "npm run compress-images && next build",
     "start": "next start",
     "lint": "eslint .",
+    "test:performance": "esbuild scripts/test-performance.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=.tmp_performance.cjs && node .tmp_performance.cjs",
+    "test:city-view": "esbuild scripts/test-city-view.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=.tmp_city-view.cjs && node .tmp_city-view.cjs",
+    "test:city-loading": "esbuild scripts/test-image-loader.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=.tmp_city-loading.cjs && node .tmp_city-loading.cjs",
     "crop-screenshots": "bash scripts/crop-screenshots.sh",
     "compress-images": "node scripts/compress-images.mjs",
     "test:realism": "esbuild scripts/test-realism.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-realism-test.cjs && node scripts/.tmp-realism-test.cjs"
@@ -37,7 +40,8 @@
     "react-device-detect": "^2.2.3",
     "react-dom": "^19.2.1",
     "tailwind-merge": "^2.5.4",
-    "tailwindcss-animate": "^1.0.7"
+    "tailwindcss-animate": "^1.0.7",
+    "three": "^0.180.0"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.1",
@@ -45,6 +49,7 @@
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/three": "^0.180.0",
     "autoprefixer": "^10.4.22",
     "baseline-browser-mapping": "^2.9.4",
     "eslint": "^9.39.1",

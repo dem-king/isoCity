@@ -11,6 +11,7 @@ import type { BuildingType } from '../types/buildings';
 import type { Tile } from '../types/game';
 import type { RoadSegmentState } from '../types/realism';
 import { ROAD_TYPE_META, isCarRoadType, isRoadType } from '@/lib/roadTypes';
+import { getGateAxis, isVehicleGateType } from '../types/orientation';
 import { TICK_MINUTES } from '../config/realism';
 
 export type RoadGraphMode = 'traffic' | 'service';
@@ -34,6 +35,8 @@ export interface RoadGraph {
   speed: Float32Array;
   /** 最大速度，用于 A* 启发式 */
   maxSpeed: number;
+  /** 门道节点的通道轴向：0=普通路段，1=南北(x轴)，2=东西(y轴) */
+  gateAxis: Int8Array;
   mode: RoadGraphMode;
 }
 
@@ -42,7 +45,7 @@ export function roadTileKey(x: number, y: number): string {
 }
 
 function isDrivableType(type: BuildingType, mode: RoadGraphMode): boolean {
-  if (type === 'bridge') return true;
+  if (type === 'bridge' || isVehicleGateType(type)) return true;
   if (!isCarRoadType(type)) return false;
   if (mode === 'service' && type === 'highway') return false;
   return true;
@@ -58,6 +61,7 @@ export function buildRoadGraph(
   const total = size * size;
   const nodeOf = new Int32Array(total);
   nodeOf.fill(-1);
+  const gateAxis = new Int8Array(total);
   const flatList: number[] = [];
 
   for (let y = 0; y < size; y++) {
@@ -70,6 +74,9 @@ export function buildRoadGraph(
         const flat = y * size + x;
         nodeOf[flat] = flatList.length;
         flatList.push(flat);
+        if (isVehicleGateType(tile.building.type)) {
+          gateAxis[flat] = getGateAxis(tile.building.orientation) === 'ns' ? 1 : 2;
+        }
       }
     }
   }
@@ -89,7 +96,11 @@ export function buildRoadGraph(
     const type = grid[y][x].building.type;
     let baseFree = BRIDGE_FREE_SPEED;
     let cap = BRIDGE_CAPACITY;
-    if (type !== 'bridge' && isCarRoadType(type) && isRoadType(type)) {
+    if (isVehicleGateType(type)) {
+      // 经过小区门道要减速（门禁/道闸）
+      baseFree = 3.0;
+      cap = 8;
+    } else if (type !== 'bridge' && isCarRoadType(type) && isRoadType(type)) {
       const meta = ROAD_TYPE_META[type];
       baseFree = meta.freeSpeed;
       cap = meta.capacity;
@@ -107,7 +118,7 @@ export function buildRoadGraph(
     if (fFree > maxSpeed) maxSpeed = fFree;
   }
 
-  return { size, total, count, nodeOf, flatOf, freeSpeed, capacity, speed, maxSpeed, mode };
+  return { size, total, count, nodeOf, flatOf, freeSpeed, capacity, speed, maxSpeed, gateAxis, mode };
 }
 
 /** 邻居遍历：把 4 个方向中可通行节点写入 out[0..k-1]，返回 k */
@@ -117,22 +128,20 @@ export function collectNeighbors(graph: RoadGraph, node: number, out: Int32Array
   const x = flat % size;
   const y = (flat / size) | 0;
   let k = 0;
-  if (x > 0) {
-    const n = graph.nodeOf[flat - 1];
-    if (n >= 0) out[k++] = n;
-  }
-  if (x < size - 1) {
-    const n = graph.nodeOf[flat + 1];
-    if (n >= 0) out[k++] = n;
-  }
-  if (y > 0) {
-    const n = graph.nodeOf[flat - size];
-    if (n >= 0) out[k++] = n;
-  }
-  if (y < size - 1) {
-    const n = graph.nodeOf[flat + size];
-    if (n >= 0) out[k++] = n;
-  }
+  const selfAxis = graph.gateAxis[flat];
+  // 1=南北(x轴，flat±1)，2=东西(y轴，flat±size)，0=普通路段
+  const allows = (gateAxis: number, alongX: boolean) =>
+    gateAxis === 0 || (gateAxis === 1 ? alongX : !alongX);
+  const tryAdd = (neighborFlat: number, alongX: boolean) => {
+    const n = graph.nodeOf[neighborFlat];
+    if (n >= 0 && allows(selfAxis, alongX) && allows(graph.gateAxis[neighborFlat], alongX)) {
+      out[k++] = n;
+    }
+  };
+  if (x > 0) tryAdd(flat - 1, true);
+  if (x < size - 1) tryAdd(flat + 1, true);
+  if (y > 0) tryAdd(flat - size, false);
+  if (y < size - 1) tryAdd(flat + size, false);
   return k;
 }
 

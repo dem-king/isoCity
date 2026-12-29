@@ -10,6 +10,15 @@ import { computeUrbanLayer, computeSatisfaction, collectAccessibilityAnchors, ac
 import { migrateGameState } from '@/games/isocity/realism/state';
 import { compressGameState, decompressGameState } from '@/lib/shareState';
 import { captureBlueprint, applyBlueprintToState, validateBlueprintPlacement, addBlueprint, loadBlueprints, removeBlueprint, updateBlueprintMeta, saveBlueprints, BLUEPRINTS_STORAGE_KEY } from '@/games/isocity/blueprints';
+import {
+  applyCrimeOutcomes,
+  clearCrimeOutcomes,
+  crimeTimeOfDayFactor,
+  drainCrimeOutcomes,
+  isPoliceStationOperational,
+  policeSceneSeconds,
+  reportCrimeOutcome,
+} from '@/games/isocity/realism/crimeWatch';
 
 let pass = 0;
 let fail = 0;
@@ -54,6 +63,12 @@ function makeGrid(size: number, filler = 'grass') {
 
 console.log('1) 时钟与日历');
 {
+  const { speedIntervalMs } = resolveRealismConfig();
+  for (const speed of [1, 2, 3] as const) {
+    const daySeconds = speedIntervalMs[speed] * TICKS_PER_DAY / 1000;
+    const expected = 192 / (2 ** (speed - 1));
+    check(`速度 ${speed} 档每昼夜 ${expected} 秒`, daySeconds === expected, daySeconds);
+  }
   const s0 = createInitialGameState(50, 'ClockTown');
   check('初始正午 12:00（tick=48）', s0.hour === 12 && s0.clock.minute === 0 && s0.tick === 48);
   let s = s0;
@@ -450,6 +465,82 @@ console.log('11) 蓝图库：捕获 / 印章放置 / 占用校验 / 本地多槽
   } finally {
     (globalThis as any).window = prevWindow;
   }
+}
+
+console.log('12) 治安写实：案件结算与治安压力');
+{
+  // 时段系数：深夜 > 傍晚 > 白天 > 清晨
+  check(
+    '时段系数：深夜 > 傍晚 > 白天 > 清晨',
+    crimeTimeOfDayFactor(1) > crimeTimeOfDayFactor(20) &&
+      crimeTimeOfDayFactor(20) > crimeTimeOfDayFactor(12) &&
+      crimeTimeOfDayFactor(12) > crimeTimeOfDayFactor(6)
+  );
+
+  // 严重度：现场处置更久
+  check(
+    '现场处置时长随严重度递增',
+    policeSceneSeconds('critical') > policeSceneSeconds('high') &&
+      policeSceneSeconds('high') > policeSceneSeconds('medium') &&
+      policeSceneSeconds('medium') > policeSceneSeconds('low')
+  );
+
+  // 逃脱推高压力、破获缓解压力
+  clearCrimeOutcomes();
+  reportCrimeOutcome({ kind: 'escaped', crimeType: 'assault', x: 1, y: 1 });
+  reportCrimeOutcome({ kind: 'resolved', crimeType: 'shoplifting', x: 2, y: 2, responseSeconds: 12 });
+  const drained = drainCrimeOutcomes();
+  check('结算队列 drain 后清空', drained.length === 2 && drainCrimeOutcomes().length === 0);
+  const applied = applyCrimeOutcomes(drained, 0);
+  check(
+    '逃脱推高压力、破获计入破案数与响应耗时',
+    applied.pressure > 0 && applied.resolved === 1 && applied.escaped === 1 && approx(applied.responseSeconds, 12, 0.001),
+    applied
+  );
+
+  // simulateTick 消费结算：逃脱案件写入 metrics，并拉低 stats.safety
+  const makeCrimeTown = () => {
+    const grid = makeGrid(30);
+    grid[15][15] = makeTile('police_station');
+    grid[15][16] = makeTile('fire_station');
+    const s: any = createInitialGameState(30, 'CrimeTown');
+    s.grid = grid;
+    s.gridSize = 30;
+    return s;
+  };
+  clearCrimeOutcomes();
+  const control: any = simulateTick(makeCrimeTown());
+  check('无案件时治安压力为 0 且有安全分基线', control.realismMetrics.crimePressure === 0 && control.stats.safety > 0, {
+    safety: control.stats.safety,
+    pressure: control.realismMetrics.crimePressure,
+  });
+  reportCrimeOutcome({ kind: 'escaped', crimeType: 'shooting', x: 5, y: 5 });
+  const after: any = simulateTick(makeCrimeTown());
+  check(
+    '逃脱案件写入 metrics 并拉低 stats.safety',
+    after.realismMetrics.monthCrimes === 1 &&
+      after.realismMetrics.monthCrimesEscaped === 1 &&
+      after.realismMetrics.crimePressure > 0 &&
+      after.stats.safety < control.stats.safety,
+    {
+      before: control.stats.safety,
+      after: after.stats.safety,
+      pressure: after.realismMetrics.crimePressure,
+      crimes: after.realismMetrics.monthCrimes,
+    }
+  );
+
+  // 警局运转判定：建成、未废弃且通电
+  const opStation = makeTile('police_station').building;
+  check('已建成通电警局可出警', isPoliceStationOperational(opStation));
+  check(
+    '未通电/未完工/废弃警局不出警',
+    !isPoliceStationOperational({ ...opStation, powered: false }) &&
+      !isPoliceStationOperational({ ...opStation, constructionProgress: 50 }) &&
+      !isPoliceStationOperational({ ...opStation, abandoned: true }) &&
+      !isPoliceStationOperational(undefined)
+  );
+  clearCrimeOutcomes();
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

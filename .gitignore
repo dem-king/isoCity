@@ -43,3 +43,10 @@ next-env.d.ts
 *.bak
 .tmp_*
 .workbuddy/
+
+# server-side save data (cross-browser sync)
+/.data/
+
+# local build/test artifacts
+.tmp-*
+/*.miora

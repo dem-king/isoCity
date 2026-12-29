@@ -15,7 +15,8 @@ import {
   TOOL_INFO,
   ZoneType,
 } from '@/types/game';
-import { DECOR_TOOL_BUILDING_MAP } from '@/games/isocity/types/decorations';
+import { DECOR_TOOL_BUILDING_MAP, isFenceType } from '@/games/isocity/types/decorations';
+import { isOrientedDecorType, type DecorOrientation } from '@/games/isocity/types/orientation';
 import {
   bulldozeTile,
   createInitialGameState,
@@ -23,6 +24,7 @@ import {
   expandGrid,
   shrinkGrid,
   placeBuilding,
+  placeZoneArea,
   placeSubway,
   placeWaterTerraform,
   placeLandTerraform,
@@ -42,13 +44,15 @@ import {
 import { RoadMaterial, setActiveRoadMaterial } from '@/lib/roadTheme';
 import { migrateGameState } from '@/games/isocity/realism/state';
 import { advanceCalendarByTicks, computeClock } from '@/games/isocity/realism/clock';
-import { TICKS_PER_DAY } from '@/games/isocity/config/realism';
+import { resolveRealismConfig, TICKS_PER_DAY } from '@/games/isocity/config/realism';
 import type {
   RealismFeatureSwitches,
   RealismIntensity,
+  TileCoord,
 } from '@/games/isocity/types/realism';
 import { applyBlueprintToState, type BlueprintSlot } from '@/games/isocity/blueprints';
 import { addRecentTool } from '@/lib/recentTools';
+import { saveGet, saveRemove, saveSet } from '@/lib/saveStorage';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITY_STORAGE_KEY = 'isocity-saved-city'; // For restoring after viewing shared city
@@ -80,7 +84,8 @@ type GameContextValue = {
   setActivePanel: (panel: GameState['activePanel']) => void;
   setBudgetFunding: (key: keyof Budget, funding: number) => void;
   upgradeServiceBuilding: (x: number, y: number) => boolean; // Returns true if upgrade succeeded
-  placeAtTile: (x: number, y: number, isRemote?: boolean, styleOverride?: string) => void;
+  placeAtTile: (x: number, y: number, isRemote?: boolean, styleOverride?: string, toolOverride?: Tool) => void;
+  zoneArea: (start: TileCoord, end: TileCoord, tool: Tool) => void;
   setPlaceCallback: (callback: ((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null) => void;
   finishTrackDrag: (pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail', isRemote?: boolean) => void; // Create bridges after road/rail drag
   setBridgeCallback: (callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' }) => void) | null) => void;
@@ -104,6 +109,11 @@ type GameContextValue = {
   buildingStyles: SpritePack[];
   setCurrentStyle: (styleId: string) => void;
   setBuildingStyle: (x: number, y: number, styleId: string) => void;
+  // 朝向敏感设施（小区大门/道闸等）的放置朝向与单栋调整
+  placementOrientation: DecorOrientation | undefined;
+  setPlacementOrientation: (orientation: DecorOrientation | undefined) => void;
+  togglePlacementOrientation: () => void;
+  setBuildingOrientation: (x: number, y: number, orientation: DecorOrientation) => void;
   // Day/night mode override
   dayNightMode: DayNightMode;
   setDayNightMode: (mode: DayNightMode) => void;
@@ -111,6 +121,7 @@ type GameContextValue = {
   roadMaterial: RoadMaterial;
   setRoadMaterial: (material: RoadMaterial) => void;
   visualHour: number; // The hour to use for rendering (respects day/night mode override)
+  tickIntervalMs: number;
   // 写实强度与单项开关
   setRealismIntensity: (intensity: RealismIntensity) => void;
   setRealismFeature: (feature: keyof RealismFeatureSwitches, enabled: boolean) => void;
@@ -292,7 +303,7 @@ const TOOL_ACTION_LABEL: Partial<Record<Tool, string>> = {
 function loadGameState(): GameState | null {
   if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = saveGet(STORAGE_KEY);
     if (saved) {
       // Try to decompress first (new format)
       // If it fails or returns null/garbage, fall back to parsing as plain JSON (legacy format)
@@ -307,7 +318,7 @@ function loadGameState(): GameState | null {
         } else {
           // Data is corrupted - clear it and return null
           console.error('Corrupted save data detected, clearing...');
-          localStorage.removeItem(STORAGE_KEY);
+          saveRemove(STORAGE_KEY);
           return null;
         }
       }
@@ -411,14 +422,14 @@ function loadGameState(): GameState | null {
         }
         return migrateGameState(parsed) as GameState;
       } else {
-        localStorage.removeItem(STORAGE_KEY);
+        saveRemove(STORAGE_KEY);
       }
     }
   } catch (e) {
     console.error('Failed to load game state:', e);
     // Clear corrupted data
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      saveRemove(STORAGE_KEY);
     } catch (clearError) {
       console.error('Failed to clear corrupted game state:', clearError);
     }
@@ -449,7 +460,7 @@ function optimizeStateForSave(state: GameState): GameState {
 function tryFreeLocalStorageSpace(): void {
   try {
     // Clear any old saved city restore data
-    localStorage.removeItem(SAVED_CITY_STORAGE_KEY);
+    saveRemove(SAVED_CITY_STORAGE_KEY);
     
     // Clear sprite test data if any
     localStorage.removeItem('isocity_sprite_test');
@@ -468,9 +479,9 @@ function tryFreeLocalStorageSpace(): void {
   }
 }
 
-// Save game state to localStorage with lz-string compression
-// Compression typically reduces size by 60-80%, allowing much larger cities
-// PERF: Uses Web Worker for BOTH serialization and compression - no main thread blocking!
+// An older autosave can finish after switching or clearing the current city.
+let currentSaveRevision = 0;
+
 async function saveGameStateAsync(state: GameState): Promise<void> {
   if (typeof window === 'undefined') return;
   
@@ -481,11 +492,10 @@ async function saveGameStateAsync(state: GameState): Promise<void> {
   }
   
   try {
-    // Step 1: Optimize state (fast, stays on main thread)
+    const revision = ++currentSaveRevision;
     const optimizedState = optimizeStateForSave(state);
-    
-    // Step 2: Serialize + Compress using Web Worker (BOTH operations off main thread!)
-    const compressed = await serializeAndCompressAsync(optimizedState);
+    const compressed = await serializeAndCompressAsync(optimizedState, { chunkGrid: true });
+    if (revision !== currentSaveRevision) return;
     
     // Check size limit
     if (compressed.length > 5 * 1024 * 1024) {
@@ -493,15 +503,15 @@ async function saveGameStateAsync(state: GameState): Promise<void> {
       return;
     }
     
-    // Step 3: Write to localStorage (fast)
+    // Write only the latest snapshot to localStorage and the sync queue.
     try {
-      localStorage.setItem(STORAGE_KEY, compressed);
+      saveSet(STORAGE_KEY, compressed);
     } catch (quotaError) {
       if (quotaError instanceof DOMException && (quotaError.code === 22 || quotaError.code === 1014)) {
         console.warn('localStorage quota exceeded, trying to free space...');
         tryFreeLocalStorageSpace();
         try {
-          localStorage.setItem(STORAGE_KEY, compressed);
+          saveSet(STORAGE_KEY, compressed);
         } catch {
           console.error('localStorage still full after cleanup');
         }
@@ -522,8 +532,9 @@ function saveGameState(state: GameState, callback?: () => void): void {
 // Clear saved game state
 function clearGameState(): void {
   if (typeof window === 'undefined') return;
+  currentSaveRevision++;
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    saveRemove(STORAGE_KEY);
   } catch (e) {
     console.error('Failed to clear game state:', e);
   }
@@ -612,7 +623,7 @@ function saveCityForRestore(state: GameState): void {
       },
     };
     const compressed = compressToUTF16(JSON.stringify(savedData));
-    localStorage.setItem(SAVED_CITY_STORAGE_KEY, compressed);
+    saveSet(SAVED_CITY_STORAGE_KEY, compressed);
   } catch (e) {
     console.error('Failed to save city for restore:', e);
   }
@@ -645,7 +656,7 @@ function decompressSavedCity(saved: string): { state?: GameState; info?: SavedCi
 function loadSavedCityInfo(): SavedCityInfo {
   if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(SAVED_CITY_STORAGE_KEY);
+    const saved = saveGet(SAVED_CITY_STORAGE_KEY);
     if (saved) {
       const parsed = decompressSavedCity(saved);
       if (parsed?.info) {
@@ -662,7 +673,7 @@ function loadSavedCityInfo(): SavedCityInfo {
 function loadSavedCityState(): GameState | null {
   if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(SAVED_CITY_STORAGE_KEY);
+    const saved = saveGet(SAVED_CITY_STORAGE_KEY);
     if (saved) {
       const parsed = decompressSavedCity(saved);
       if (parsed?.state && parsed.state.grid && parsed.state.gridSize && parsed.state.stats) {
@@ -680,7 +691,7 @@ function loadSavedCityState(): GameState | null {
 function clearSavedCityStorage(): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem(SAVED_CITY_STORAGE_KEY);
+    saveRemove(SAVED_CITY_STORAGE_KEY);
   } catch (e) {
     console.error('Failed to clear saved city:', e);
   }
@@ -703,7 +714,7 @@ function generateUUID(): string {
 function loadSavedCitiesIndex(): SavedCityMeta[] {
   if (typeof window === 'undefined') return [];
   try {
-    const saved = localStorage.getItem(SAVED_CITIES_INDEX_KEY);
+    const saved = saveGet(SAVED_CITIES_INDEX_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
@@ -721,7 +732,7 @@ function loadSavedCitiesIndex(): SavedCityMeta[] {
 function saveSavedCitiesIndex(cities: SavedCityMeta[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities));
+    saveSet(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities));
   } catch (e) {
     console.error('Failed to save cities index:', e);
   }
@@ -741,7 +752,7 @@ async function saveCityStateAsync(cityId: string, state: GameState): Promise<voi
       return;
     }
     
-    localStorage.setItem(SAVED_CITY_PREFIX + cityId, compressed);
+    saveSet(SAVED_CITY_PREFIX + cityId, compressed);
   } catch (e) {
     if (e instanceof DOMException && (e.code === 22 || e.code === 1014)) {
       console.error('localStorage quota exceeded');
@@ -760,7 +771,7 @@ function saveCityState(cityId: string, state: GameState): void {
 function loadCityState(cityId: string): GameState | null {
   if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(SAVED_CITY_PREFIX + cityId);
+    const saved = saveGet(SAVED_CITY_PREFIX + cityId);
     if (saved) {
       // Try to decompress first (new format)
       // lz-string can return garbage when given invalid input, so check for valid JSON start
@@ -794,7 +805,7 @@ function loadCityState(cityId: string): GameState | null {
 function deleteCityState(cityId: string): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem(SAVED_CITY_PREFIX + cityId);
+    saveRemove(SAVED_CITY_PREFIX + cityId);
   } catch (e) {
     console.error('Failed to delete city state:', e);
   }
@@ -819,6 +830,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const [currentStyleId, setCurrentStyleId] = useState<string>(DEFAULT_BUILDING_STYLE_ID);
   const currentStyleIdRef = useRef<string>(DEFAULT_BUILDING_STYLE_ID);
   const currentStyle = useMemo(() => getBuildingStylePack(currentStyleId), [currentStyleId]);
+
+  // 朝向敏感设施的放置朝向：undefined = 自动按相邻道路对齐
+  const [placementOrientation, setPlacementOrientationState] = useState<DecorOrientation | undefined>(undefined);
+  const placementOrientationRef = useRef<DecorOrientation | undefined>(undefined);
   
   // Day/night mode state
   const [dayNightMode, setDayNightModeState] = useState<DayNightMode>('auto');
@@ -1103,8 +1118,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
         stateChangedRef.current = false;
         setIsSaving(true);
         
-        // PERF: No need for structuredClone here - the worker handles everything
-        // postMessage internally clones the data when sending to the worker
+        // Serialize the immutable snapshot in slices and compress in the worker.
         saveGameState(latestStateRef.current, () => {
           lastSaveTimeRef.current = Date.now();
           setHasExistingGame(true);
@@ -1122,53 +1136,22 @@ export function GameProvider({ children, startFresh = false }: { children: React
     };
   }, []);
 
-  // PERF: Track tick count to only sync UI-visible changes to React periodically
-  const tickCountRef = useRef(0);
-  const lastUiSyncRef = useRef(0);
-  
-  // Simulation loop - PERF: Runs simulation but throttles React updates aggressively
-  // Grid updates go to ref (canvas reads from ref), React only gets UI updates
+  // 最快档每秒仅两步，时钟、天气和画面可逐步同步，不再合并多个时刻。
+  const tickIntervalMs = useMemo(() => {
+    if (state.speed === 0) return 0;
+    return resolveRealismConfig(state.realism).speedIntervalMs[state.speed];
+  }, [state.realism, state.speed]);
+
   useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | null = null;
-
-    if (state.speed > 0) {
-      // Check if running on mobile for performance optimization
-      const isMobileDevice = typeof window !== 'undefined' && (
-        window.innerWidth < 768 ||
-        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)
-      );
-
-      // 写实时钟：1 tick = 15 分钟；默认 400ms / 150ms / 50ms（见 config/realism.ts）
-      // 移动端沿用现有降载策略（放慢 L1/L2 触发频率）
-      const interval = isMobileDevice
-        ? (state.speed === 1 ? 750 : state.speed === 2 ? 450 : 300)
-        : (state.speed === 1 ? 400 : state.speed === 2 ? 150 : 50);
-
-      timer = setInterval(() => {
-        tickCountRef.current++;
-        const now = performance.now();
-        
-        // PERF: Run simulation and update ref immediately (for canvas)
-        const newState = simulateTick(latestStateRef.current);
-        latestStateRef.current = newState;
-        stateChangedRef.current = true;
-        
-        // PERF: Only sync to React every 500ms to avoid expensive reconciliation
-        // Canvas reads from latestStateRef so it sees updates immediately
-        // React state is only needed for UI elements (stats, budget display)
-        if (now - lastUiSyncRef.current >= 500) {
-          lastUiSyncRef.current = now;
-          setState(newState);
-        }
-      }, interval);
-    }
-
-    return () => {
-      if (timer) {
-        clearInterval(timer);
-      }
-    };
-  }, [state.speed]);
+    if (!tickIntervalMs) return;
+    const timer = setInterval(() => {
+      const newState = simulateTick(latestStateRef.current);
+      latestStateRef.current = newState;
+      stateChangedRef.current = true;
+      setState(newState);
+    }, tickIntervalMs);
+    return () => clearInterval(timer);
+  }, [tickIntervalMs]);
 
   const setTool = useCallback((tool: Tool) => {
     addRecentTool(tool);
@@ -1204,14 +1187,35 @@ export function GameProvider({ children, startFresh = false }: { children: React
     [],
   );
 
-  const placeAtTile = useCallback((x: number, y: number, isRemote = false, styleOverride?: string) => {
+  const zoneArea = useCallback((start: TileCoord, end: TileCoord, tool: Tool) => {
+    const zone = toolZoneMap[tool];
+    if (!zone) return;
+    setState((prev) => {
+      const next = placeZoneArea(prev, start, end, zone, TOOL_INFO[tool].cost);
+      if (next !== prev) recordUndoSnapshot(prev, TOOL_ACTION_LABEL[tool] ?? '划定分区');
+      return next;
+    });
+
+    // 联机仍按原顺序交给已有的 placeBatch 缓冲，避免在 React updater 内重复广播。
+    const broadcast = placeCallbackRef.current;
+    if (!broadcast) return;
+    const style = normalizeBuildingStyleId(currentStyleIdRef.current);
+    for (let x = Math.min(start.x, end.x); x <= Math.max(start.x, end.x); x++) {
+      for (let y = Math.min(start.y, end.y); y <= Math.max(start.y, end.y); y++) {
+        broadcast({ x, y, tool, style });
+      }
+    }
+  }, [recordUndoSnapshot]);
+
+  const placeAtTile = useCallback((x: number, y: number, isRemote = false, styleOverride?: string, toolOverride?: Tool) => {
     // For multiplayer broadcast, we need to capture the tool synchronously
     // before React batches the setState. We read from the latest state ref.
-    const currentTool = latestStateRef.current.selectedTool;
+    // The 3D palette can place a building without changing the map's active tool.
+    const currentTool = toolOverride ?? latestStateRef.current.selectedTool;
     const capturedStyleId = normalizeBuildingStyleId(styleOverride ?? currentStyleIdRef.current);
     
     setState((prev) => {
-      const tool = prev.selectedTool;
+      const tool = toolOverride ?? prev.selectedTool;
       if (tool === 'select') return prev;
 
       const info = TOOL_INFO[tool];
@@ -1221,7 +1225,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
 
       const commit = (nextState: GameState, overrideLabel?: string): GameState => {
         if (nextState === prev) return prev;
-        if (!isRemote) recordUndoSnapshot(prev, overrideLabel ?? TOOL_ACTION_LABEL[tool] ?? '城市编辑');
+        if (!isRemote) recordUndoSnapshot(prev, overrideLabel ?? TOOL_ACTION_LABEL[tool] ?? (isFenceType(tool) ? '修筑围栏' : '城市编辑'));
         return nextState;
       };
 
@@ -1304,7 +1308,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
       } else if (zone) {
         nextState = placeBuilding(prev, x, y, null, zone);
       } else if (building) {
-        nextState = placeBuilding(prev, x, y, building, null, capturedStyleId);
+        nextState = placeBuilding(prev, x, y, building, null, capturedStyleId, placementOrientationRef.current);
       } else {
         return prev;
       }
@@ -1564,6 +1568,41 @@ export function GameProvider({ children, startFresh = false }: { children: React
             delete building.style;
           }
           return { ...t, building };
+        });
+      });
+      return {
+        ...prev,
+        grid: newGrid,
+        gameVersion: (prev.gameVersion ?? 0) + 1,
+      };
+    });
+  }, [recordUndoSnapshot]);
+
+  // 切换放置朝向画笔（undefined=自动对齐道路 ↔ 南北向 ↔ 东西向）
+  const setPlacementOrientation = useCallback((orientation: DecorOrientation | undefined) => {
+    placementOrientationRef.current = orientation;
+    setPlacementOrientationState(orientation);
+  }, []);
+
+  const togglePlacementOrientation = useCallback(() => {
+    const next: DecorOrientation = placementOrientationRef.current === 0 ? 1 : 0;
+    placementOrientationRef.current = next;
+    setPlacementOrientationState(next);
+  }, []);
+
+  // 修改单栋朝向敏感设施的朝向（可撤销）
+  const setBuildingOrientation = useCallback((x: number, y: number, orientation: DecorOrientation) => {
+    setState((prev) => {
+      const tile = prev.grid[y]?.[x];
+      if (!tile || !isOrientedDecorType(tile.building.type)) return prev;
+      if (tile.building.orientation === orientation) return prev;
+
+      recordUndoSnapshot(prev, '调整设施朝向');
+      const newGrid = prev.grid.map((row, rowIndex) => {
+        if (rowIndex !== y) return row;
+        return row.map((t, colIndex) => {
+          if (colIndex !== x) return t;
+          return { ...t, building: { ...t.building, orientation } };
         });
       });
       return {
@@ -2121,6 +2160,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
     setActivePanel,
     setBudgetFunding,
     placeAtTile,
+    zoneArea,
     upgradeServiceBuilding: upgradeServiceBuildingHandler,
     setPlaceCallback,
     finishTrackDrag,
@@ -2145,12 +2185,17 @@ export function GameProvider({ children, startFresh = false }: { children: React
     currentStyle,
     setCurrentStyle,
     setBuildingStyle,
+    placementOrientation,
+    setPlacementOrientation,
+    togglePlacementOrientation,
+    setBuildingOrientation,
     // Day/night mode override
     dayNightMode,
     setDayNightMode,
     roadMaterial,
     setRoadMaterial,
     visualHour,
+    tickIntervalMs,
     setRealismIntensity,
     setRealismFeature,
     jumpToNextMorning,

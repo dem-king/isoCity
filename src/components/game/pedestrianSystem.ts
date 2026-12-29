@@ -73,6 +73,9 @@ const DECOR_RECREATION_BUILDINGS: BuildingType[] = [
   ...getDecorToolsByCategory('water'),
   ...getDecorToolsByCategory('waterfront'),
   ...getDecorToolsByCategory('nature'),
+  // 小区里的休闲设施（不含门禁/道闸/围墙等通行构筑物）
+  'community_plot', 'fitness_equipment', 'kids_slide', 'community_pavilion', 'pet_corner', 'half_basketball',
+  'parcel_station', 'parcel_lockers',
 ];
 
 // Building types that are recreational (pedestrians do activities here)
@@ -158,6 +161,21 @@ const BUILDING_ACTIVITIES: Partial<Record<BuildingType, PedestrianActivity[]>> =
 // 装饰类休闲目的地（喷泉/池塘/花境/特色树等）：散步、小坐、野餐
 for (const decorType of DECOR_RECREATION_BUILDINGS) {
   BUILDING_ACTIVITIES[decorType] = ['sitting_bench', 'picnicking', 'walking_dog'];
+}
+
+// 小区设施按真实用途分配行为，让居民"玩"得对味
+const COMMUNITY_ACTIVITIES: Partial<Record<BuildingType, PedestrianActivity[]>> = {
+  fitness_equipment: ['jogging'],
+  kids_slide: ['playground'],
+  half_basketball: ['playing_basketball'],
+  pet_corner: ['walking_dog'],
+  community_pavilion: ['sitting_bench'],
+  community_plot: ['picnicking'],
+  parcel_station: ['shopping'],
+  parcel_lockers: ['shopping'],
+};
+for (const [type, activities] of Object.entries(COMMUNITY_ACTIVITIES)) {
+  if (activities) BUILDING_ACTIVITIES[type as BuildingType] = activities;
 }
 
 // Activities that require the pedestrian to have a ball

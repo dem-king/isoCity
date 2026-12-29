@@ -45,11 +45,24 @@ import {
 } from '@/games/isocity/realism/services';
 import { computeSatisfaction, computeUrbanLayer } from '@/games/isocity/realism/urban';
 import {
+  FIRE_GROWTH_PER_TICK,
+  fireCombatEffectiveness,
+  fireToughness,
+  getFireSuppressionAt,
+} from '@/games/isocity/realism/fireCombat';
+import {
+  CRIME_PRESSURE_HAPPINESS_FACTOR,
+  CRIME_PRESSURE_SAFETY_FACTOR,
+  applyCrimeOutcomes,
+  dailyCrimePressureDecay,
+  drainCrimeOutcomes,
+} from '@/games/isocity/realism/crimeWatch';
+import {
   createDefaultMetrics,
   createDefaultTelemetry,
   createInitialRealismFields,
 } from '@/games/isocity/realism/state';
-import type { DevApplication, YearbookEntry } from '@/games/isocity/types/realism';
+import type { DevApplication, TileCoord, YearbookEntry } from '@/games/isocity/types/realism';
 
 export { START_YEAR };
 import {
@@ -61,6 +74,7 @@ import {
   DECOR_LAND_VALUE_TYPES,
   isDecorBuildingType,
 } from '@/games/isocity/types/decorations';
+import { isOrientedDecorType, isPedestrianGateType, isVehicleGateType, type DecorOrientation } from '@/games/isocity/types/orientation';
 
 // Default grid size for new games
 export const DEFAULT_GRID_SIZE = isMobile ? 50 : 70;
@@ -949,7 +963,25 @@ export function isPathTile(type: BuildingType): boolean {
 function isRoadOrBridgeTile(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const type = grid[y][x].building.type;
-  return isCarRoadType(type) || type === 'bridge';
+  return isCarRoadType(type) || type === 'bridge' || isVehicleGateType(type);
+}
+
+/** 根据相邻道路走向推断门道朝向（0=南北沿x轴，1=东西沿y轴） */
+function inferGateOrientation(grid: Tile[][], x: number, y: number, gridSize: number): DecorOrientation {
+  // 包含慢行道（步行街/自行车道/鹅卵石路），人行门禁常放在这些路上
+  const roadAt = (gx: number, gy: number) => {
+    if (gx < 0 || gy < 0 || gx >= gridSize || gy >= gridSize) return false;
+    const t = grid[gy][gx].building.type;
+    return isRoadType(t) || t === 'bridge' || isVehicleGateType(t) || isPedestrianGateType(t);
+  };
+  let ns = 0;
+  let ew = 0;
+  for (const dist of [1, 2]) {
+    const weight = dist === 1 ? 3 : 1;
+    if (roadAt(x - dist, y) || roadAt(x + dist, y)) ns += weight;
+    if (roadAt(x, y - dist) || roadAt(x, y + dist)) ew += weight;
+  }
+  return ew > ns ? 1 : 0;
 }
 
 /** 判断地块类型是否属于指定轨道类型（道路包含所有机动车道） */
@@ -1368,9 +1400,8 @@ export const SERVICE_BUILDING_TYPES: ReadonlySet<BuildingType> = new Set<Buildin
   Object.keys(SERVICE_CONFIG) as BuildingType[]
 );
 
-// Compute jobs and residents for non-zoned (directly placed) buildings.
-// Zoned buildings get theirs in evolveBuilding; decor jobs are assigned on placement.
-function computeNonZonedWorkforce(
+// Completed buildings share the same staffing rules. Decor jobs are assigned on placement.
+function computeBuildingWorkforce(
   type: BuildingType,
   level: number,
   powered: boolean,
@@ -1451,7 +1482,7 @@ export function getBuildingEffectSummary(type: BuildingType, level: number = 1):
       !isRoadType(type) && !isPathTile(type) && !isDecorBuildingType(type) &&
       (stats.maxJobs > 0 || stats.maxPop > 0)) {
     if (!lines.some(l => l.includes('岗位'))) {
-      lines.push(`提供就业岗位（当前约 ${computeNonZonedWorkforce(type, level, true, true).jobs} 个）`);
+      lines.push(`提供就业岗位（当前约 ${computeBuildingWorkforce(type, level, true, true).jobs} 个）`);
     }
   }
 
@@ -1464,7 +1495,7 @@ export const SERVICE_RANGE_INCREASE_PER_LEVEL = 0.2; // 20% per level (Level 1: 
 export const SERVICE_UPGRADE_COST_BASE = 2; // Cost = baseCost * (2 ^ currentLevel)
 
 // Calculate service coverage from service buildings - optimized version
-function calculateServiceCoverage(grid: Tile[][], size: number): ServiceCoverage {
+function calculateServiceCoverage(grid: Tile[][], size: number, utilitiesOnly = false): ServiceCoverage {
   const services = createServiceCoverage(size);
   
   // First pass: collect all service building positions (much faster than checking every tile)
@@ -1497,6 +1528,7 @@ function calculateServiceCoverage(grid: Tile[][], size: number): ServiceCoverage
     const { x, y, type, level } = building;
     const config = SERVICE_CONFIG[type as keyof typeof SERVICE_CONFIG];
     if (!config) continue;
+    if (utilitiesOnly && config.type !== 'power' && config.type !== 'water') continue;
     
     // Calculate effective range based on building level
     // Level 1: 100%, Level 2: 120%, Level 3: 140%, Level 4: 160%, Level 5: 180%
@@ -1592,11 +1624,11 @@ export function upgradeServiceBuilding(state: GameState, x: number, y: number): 
   if (!canAffordMoney(state.stats.money, upgradeCost)) return null;
   
   // Create updated state with upgraded building
-  const newGrid = state.grid.map(row => row.map(t => ({ ...t, building: { ...t.building } })));
-  const upgradedBuilding = newGrid[y][x].building;
+  const { grid: newGrid, editTile } = createGridEdit(state.grid);
+  const upgradedBuilding = editTile(x, y).building;
   upgradedBuilding.level = building.level + 1;
   if (newGrid[y][x].zone === 'none' && isBuildingOperational(upgradedBuilding)) {
-    const workforce = computeNonZonedWorkforce(buildingType, upgradedBuilding.level, upgradedBuilding.powered, upgradedBuilding.watered);
+    const workforce = computeBuildingWorkforce(buildingType, upgradedBuilding.level, upgradedBuilding.powered, upgradedBuilding.watered);
     upgradedBuilding.jobs = workforce.jobs;
     upgradedBuilding.population = workforce.population;
   }
@@ -1767,21 +1799,6 @@ function evolveBuilding(grid: Tile[][], x: number, y: number, services: ServiceC
   const isStarter = isStarterBuilding(x, y, building.type);
 
   if (!isStarter && (!hasPower || !hasWater)) {
-    return building;
-  }
-
-  // Progress construction if building is not yet complete
-  // Construction requires power and water to progress (except farms)
-  if (building.constructionProgress !== undefined && building.constructionProgress < 100) {
-    // Construction speed scales with building size (larger buildings take longer)
-    const constructionSpeed = getConstructionSpeed(building.type);
-    building.constructionProgress = Math.min(100, building.constructionProgress + constructionSpeed);
-    
-    // While under construction, buildings don't generate population or jobs
-    building.population = 0;
-    building.jobs = 0;
-    
-    // Don't age or evolve until construction is complete
     return building;
   }
 
@@ -1961,32 +1978,23 @@ function evolveBuilding(grid: Tile[][], x: number, y: number, services: ServiceC
   anchorBuilding.watered = services.water[anchorY][anchorX];
   anchorBuilding.level = Math.max(anchorBuilding.level, Math.min(targetLevel, anchorBuilding.level + 1));
 
-  const buildingStats = BUILDING_STATS[anchorBuilding.type];
-  const efficiency = (anchorBuilding.powered ? 0.5 : 0) + (anchorBuilding.watered ? 0.5 : 0);
-
-  anchorBuilding.population = buildingStats?.maxPop > 0
-    ? Math.floor(buildingStats.maxPop * Math.max(1, anchorBuilding.level) * efficiency * 0.8)
-    : 0;
-  anchorBuilding.jobs = buildingStats?.maxJobs > 0
-    ? Math.floor(buildingStats.maxJobs * Math.max(1, anchorBuilding.level) * efficiency * 0.8)
-    : 0;
+  // 合并地块会新建工地，只有已经完工的建筑才提供人口和岗位。
+  if (isBuildingOperational(anchorBuilding)) {
+    Object.assign(anchorBuilding, computeBuildingWorkforce(
+      anchorBuilding.type, anchorBuilding.level, anchorBuilding.powered, anchorBuilding.watered
+    ));
+  }
 
   return grid[y][x].building;
 }
 
 // Calculate city stats
 // effectiveTaxRate is the lagged tax rate used for demand calculations
-function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: number, effectiveTaxRate: number, services: ServiceCoverage): Stats {
+// crimePressure: 未破治安案件累积的治安压力（0~100），会直接拉低治安评分
+function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: number, effectiveTaxRate: number, services: ServiceCoverage, crimePressure = 0): Stats {
   let population = 0;
   let jobs = 0;
   let totalPollution = 0;
-  let residentialZones = 0;
-  let commercialZones = 0;
-  let industrialZones = 0;
-  let developedResidential = 0;
-  let developedCommercial = 0;
-  let developedIndustrial = 0;
-  let totalLandValue = 0;
   let treeCount = 0;
   let waterCount = 0;
   let parkCount = 0;
@@ -2022,27 +2030,15 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
       population += building.population;
       jobs += jobsFromTile;
       totalPollution += tile.pollution;
-      totalLandValue += tile.landValue;
-
-      if (tile.zone === 'residential') {
-        residentialZones++;
-        if (building.type !== 'grass' && building.type !== 'empty') developedResidential++;
-      } else if (tile.zone === 'commercial') {
-        commercialZones++;
-        if (building.type !== 'grass' && building.type !== 'empty') developedCommercial++;
-      } else if (tile.zone === 'industrial') {
-        industrialZones++;
-        if (building.type !== 'grass' && building.type !== 'empty') developedIndustrial++;
-      }
-
-      if (building.type === 'tree') treeCount++;
-      if (building.type === 'water') waterCount++;
+      if (tile.hasSubway) subwayTiles++;
+      if (building.type === 'rail' || tile.hasRailOverlay) railTiles++;
+      if (building.type === 'grass' || building.type === 'empty') continue;
+      if (building.type === 'tree') { treeCount++; continue; }
+      if (building.type === 'water') { waterCount++; continue; }
       if (building.type === 'park' || building.type === 'park_large') parkCount++;
       if (building.type === 'tennis') parkCount++; // Tennis courts count as parks
       if (DECOR_GREEN_TYPES.has(building.type)) parkCount++; // 绿化/水景装饰计入环境评分
-      if (tile.hasSubway) subwayTiles++;
       if (building.type === 'subway_station') subwayStations++;
-      if (building.type === 'rail' || tile.hasRailOverlay) railTiles++;
       if (building.type === 'rail_station') railStations++;
       
       // Track special buildings (only count if construction is complete)
@@ -2158,7 +2154,8 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
   const avgEducationCoverage = calculateAverageCoverage(services.education);
 
   const meanPollution = totalPollution / (size * size);
-  const safety = Math.min(100, avgPoliceCoverage * 0.7 + avgFireCoverage * 0.3);
+  // 治安评分 = 警力/消防覆盖 − 未破案件带来的治安压力（案件没人管会实打实拉低「治安」）
+  const safety = Math.max(0, Math.min(100, avgPoliceCoverage * 0.7 + avgFireCoverage * 0.3 - crimePressure * CRIME_PRESSURE_SAFETY_FACTOR));
   const health = Math.min(100, Math.max(0, avgHealthCoverage * 0.8 + Math.max(0, 100 - meanPollution * 2.5) * 0.2));
   const education = Math.min(100, avgEducationCoverage);
 
@@ -2209,8 +2206,6 @@ function calculateAverageCoverage(coverage: number[][]): number {
 
 // PERF: Update budget costs based on buildings - single pass through grid
 function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
-  const newBudget = { ...budget };
-  
   let policeCount = 0;
   let fireCount = 0;
   let hospitalCount = 0;
@@ -2229,12 +2224,14 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
     for (const tile of row) {
       // Count subway tiles
       if (tile.hasSubway) subwayTileCount++;
+      const type = tile.building.type;
+      if (type === 'grass' || type === 'water' || type === 'tree' || type === 'empty') continue;
       
       // Count all road-like tiles (including new road types) for transport upkeep
-      if (isRoadType(tile.building.type)) roadCount++;
+      if (isRoadType(type)) roadCount++;
 
       // Count building types using switch for jump table optimization
-      switch (tile.building.type) {
+      switch (type) {
         case 'police_station': policeCount++; break;
         case 'fire_station': fireCount++; break;
         case 'hospital': hospitalCount++; break;
@@ -2257,16 +2254,18 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
     }
   }
 
-  newBudget.police.cost = policeCount * 50;
-  newBudget.fire.cost = fireCount * 50;
-  newBudget.health.cost = hospitalCount * 100;
-  newBudget.education.cost = schoolCount * 30 + universityCount * 100;
-  newBudget.transportation.cost = roadCount * 2 + subwayTileCount * 3 + subwayStationCount * 25;
-  newBudget.parks.cost = parkCount * 10 + recyclingCount * 50;
-  newBudget.power.cost = powerCostSum;
-  newBudget.water.cost = waterCostSum;
-
-  return newBudget;
+  // Autosave can still be reading the last tick's budget.
+  return {
+    ...budget,
+    police: { ...budget.police, cost: policeCount * 50 },
+    fire: { ...budget.fire, cost: fireCount * 50 },
+    health: { ...budget.health, cost: hospitalCount * 100 },
+    education: { ...budget.education, cost: schoolCount * 30 + universityCount * 100 },
+    transportation: { ...budget.transportation, cost: roadCount * 2 + subwayTileCount * 3 + subwayStationCount * 25 },
+    parks: { ...budget.parks, cost: parkCount * 10 + recyclingCount * 50 },
+    power: { ...budget.power, cost: powerCostSum },
+    water: { ...budget.water, cost: waterCostSum },
+  };
 }
 
 // PERF: Generate advisor messages - single pass through grid for all building counts
@@ -2436,15 +2435,11 @@ export function simulateTick(state: GameState): GameState {
     ? realismConfig.weatherSpeedFactor[clock.weather]
     : 1;
 
-  // Pre-calculate service coverage once (read-only operation on original grid)
-  const services = calculateServiceCoverage(state.grid, size);
-
-  // 沿路等时圈覆盖：若已有服务节点，用路网等时圈覆盖矩阵替代欧氏覆盖
-  if (
-    realismConfig.features.services &&
-    Array.isArray(state.serviceNodes) &&
-    state.serviceNodes.length > 0
-  ) {
+  // 有路网覆盖时只计算水电半径，避免重算即将被覆盖的四张服务矩阵。
+  const useRoadCoverage = realismConfig.features.services &&
+    Array.isArray(state.serviceNodes) && state.serviceNodes.length > 0;
+  const services = calculateServiceCoverage(state.grid, size, useRoadCoverage);
+  if (useRoadCoverage) {
     rebuildServiceCoverage(services, state.serviceNodes, size, realismConfig);
   }
 
@@ -2467,24 +2462,29 @@ export function simulateTick(state: GameState): GameState {
   let monthResponseCount = prevMetrics.monthResponseCount;
   let fireResponsesThisTick = 0;
 
-  // Track which rows have been modified to avoid unnecessary row cloning
-  const modifiedRows = new Set<number>();
-  const newGrid: Tile[][] = new Array(size);
-  
-  // Initialize with references to original rows (will clone on write)
-  for (let y = 0; y < size; y++) {
-    newGrid[y] = state.grid[y];
+  // 治安案件结算：canvas 车辆系统上报的「破获 / 嫌疑人逃脱」在这里折算成治安压力与月度统计
+  let monthCrimes = prevMetrics.monthCrimes;
+  let monthCrimesResolved = prevMetrics.monthCrimesResolved;
+  let monthCrimesEscaped = prevMetrics.monthCrimesEscaped;
+  let monthCrimeResponseSec = prevMetrics.monthCrimeResponseSec;
+  let crimePressure = prevMetrics.crimePressure;
+  const crimeOutcomes = drainCrimeOutcomes();
+  if (crimeOutcomes.length > 0) {
+    const applied = applyCrimeOutcomes(crimeOutcomes, crimePressure);
+    crimePressure = applied.pressure;
+    monthCrimes += crimeOutcomes.length;
+    monthCrimesResolved += applied.resolved;
+    monthCrimesEscaped += applied.escaped;
+    monthCrimeResponseSec += applied.responseSeconds;
   }
-  
-  // Helper to get a modifiable tile (clones row and tile on first write)
-  const getModifiableTile = (x: number, y: number): Tile => {
-    if (!modifiedRows.has(y)) {
-      // Clone the row on first modification
-      newGrid[y] = state.grid[y].map(t => ({ ...t, building: { ...t.building } }));
-      modifiedRows.add(y);
+
+  const { grid: newGrid, editTile: getModifiableTile } = createGridEdit(state.grid);
+  // 日结会更新所有陆地，且建筑升级/合并会直接写入相邻占地。提前隔离这次的整张快照。
+  if (isDayTick) {
+    for (let y = 0; y < size; y++) {
+      newGrid[y] = state.grid[y].map(tile => ({ ...tile, building: { ...tile.building } }));
     }
-    return newGrid[y][x];
-  };
+  }
 
   // Process all tiles
   for (let y = 0; y < size; y++) {
@@ -2508,6 +2508,16 @@ export function simulateTick(state: GameState): GameState {
       if ((isRoadType(originalBuilding.type) || originalBuilding.type === 'bridge') && !needsPowerWaterUpdate) {
         continue;
       }
+
+      // 日结以外，污染由整点环境层单独写入。孤立占位和失效的人口/岗位仍需清理。
+      if (!isDayTick && !needsPowerWaterUpdate && !originalBuilding.onFire &&
+          (originalBuilding.constructionProgress ?? 100) >= 100) {
+        const type = originalBuilding.type;
+        if (type !== 'empty' && originalTile.zone !== 'none') continue;
+        if (originalBuilding.population === 0 && originalBuilding.jobs === 0 &&
+            (type === 'grass' || type === 'tree' ||
+             (type === 'empty' && findBuildingOrigin(newGrid, x, y, size)))) continue;
+      }
       
       // Unzoned grass/trees with no pollution change - skip
       if (originalTile.zone === 'none' && 
@@ -2526,13 +2536,13 @@ export function simulateTick(state: GameState): GameState {
           originalBuilding.type !== 'grass' && 
           originalBuilding.type !== 'tree' &&
           originalBuilding.type !== 'empty';
-      if (isCompletedServiceBuilding && !needsPowerWaterUpdate && originalTile.pollution < 0.01) {
+      if (isCompletedServiceBuilding && !needsPowerWaterUpdate && (!isDayTick || originalTile.pollution < 0.01)) {
         if (isDecorBuildingType(originalBuilding.type)) {
           continue;
         }
         const expected = originalBuilding.abandoned
           ? { population: 0, jobs: 0 }
-          : computeNonZonedWorkforce(originalBuilding.type, originalBuilding.level, newPowered, newWatered);
+          : computeBuildingWorkforce(originalBuilding.type, originalBuilding.level, newPowered, newWatered);
         if (originalBuilding.jobs === expected.jobs && originalBuilding.population === expected.population) {
           continue;
         }
@@ -2545,23 +2555,6 @@ export function simulateTick(state: GameState): GameState {
       tile.building.powered = newPowered;
       tile.building.watered = newWatered;
 
-      // Progress construction for non-zoned buildings (service buildings, parks, etc.)
-      // Zoned buildings handle construction in evolveBuilding
-      // L3 每日步进：施工进度只在日切时推进（1 tick = 15 分钟，不能每 tick 推进）
-      if (isDayTick &&
-          tile.zone === 'none' &&
-          tile.building.constructionProgress !== undefined &&
-          tile.building.constructionProgress < 100 &&
-          !NO_CONSTRUCTION_TYPES.includes(tile.building.type)) {
-        const isSelfConstructingUtility = SELF_CONSTRUCTING_UTILITY_TYPES.has(tile.building.type);
-        const canConstruct = isSelfConstructingUtility || (tile.building.powered && tile.building.watered);
-        
-        if (canConstruct) {
-          const constructionSpeed = getConstructionSpeed(tile.building.type);
-          tile.building.constructionProgress = Math.min(100, tile.building.constructionProgress + constructionSpeed);
-        }
-      }
-
       // Cleanup orphaned 'empty' tiles
       if (tile.building.type === 'empty') {
         const origin = findBuildingOrigin(newGrid, x, y, size);
@@ -2572,16 +2565,25 @@ export function simulateTick(state: GameState): GameState {
         }
       }
 
-      // 新开发由 L3 开发申请队列（§3.4）驱动，旧的 5% 随机生长骰子已移除。
-      // 既有分区建筑仍在每日步进中按需求/地价/服务演化（升级/废弃）。
-      if (isDayTick && tile.zone !== 'none' && tile.building.type !== 'grass') {
+      // 每步只施工一次。即使在午夜完工，也等到下次日结才参与升级与废弃。
+      const progress = tile.building.constructionProgress ?? 100;
+      const underConstruction = progress < 100;
+      if (underConstruction) {
+        const type = tile.building.type;
+        const selfConstructing = tile.zone === 'none'
+          ? SELF_CONSTRUCTING_UTILITY_TYPES.has(type)
+          : isStarterBuilding(x, y, type);
+        if (selfConstructing || (newPowered && newWatered)) {
+          tile.building.constructionProgress = Math.min(100, progress + getConstructionSpeed(type));
+        }
+      } else if (isDayTick && tile.zone !== 'none' && tile.building.type !== 'grass') {
         newGrid[y][x].building = evolveBuilding(newGrid, x, y, services, state.stats.demand);
       }
 
-      // Non-zoned (directly placed) buildings provide jobs and residents once completed
-      if (tile.zone === 'none' && !isDecorBuildingType(tile.building.type)) {
+      // 分区建筑也在完工当步更新人口和岗位。
+      if ((tile.zone === 'none' || underConstruction) && !isDecorBuildingType(tile.building.type)) {
         if (isBuildingOperational(tile.building)) {
-          const workforce = computeNonZonedWorkforce(
+          const workforce = computeBuildingWorkforce(
             tile.building.type,
             tile.building.level,
             tile.building.powered,
@@ -2601,35 +2603,42 @@ export function simulateTick(state: GameState): GameState {
         tile.pollution = Math.max(0, tile.pollution * 0.95 + (buildingStats?.pollution || 0));
       }
 
-      // Fire simulation（事件按日结算；响应概率由沿路 ETA / η / 水源决定，§3.3）
-      if (isDayTick && state.disastersEnabled && tile.building.onFire) {
-        let fightingChance: number;
-        let responseMin = 0;
-        if (realismConfig.features.services) {
-          const resp = computeFireExtinguishChance(
-            state.serviceNodes ?? [],
-            { x, y, watered: tile.building.watered },
-            realismConfig
-          );
-          fightingChance = resp.chance;
-          responseMin = resp.responseMin;
-        } else {
-          fightingChance = services.fire[y][x] / 300;
+      // Fire simulation（实时灭火模型）：每 tick 连续燃烧；真实到场的消防车登记压制力后削减火势
+      if (state.disastersEnabled && tile.building.onFire) {
+        const progress = tile.building.fireProgress ?? 0;
+        const suppression = getFireSuppressionAt(x, y);
+        let nextProgress = progress + FIRE_GROWTH_PER_TICK;
+
+        if (suppression > 0) {
+          const toughness = fireToughness(getBuildingSize(tile.building.type));
+          const effective = suppression * fireCombatEffectiveness(progress) / toughness;
+          nextProgress = progress + FIRE_GROWTH_PER_TICK - effective;
+
+          if (nextProgress <= 0) {
+            // 消防车把明火扑灭
+            tile.building.onFire = false;
+            tile.building.fireProgress = 0;
+            if (realismConfig.features.services) {
+              const resp = computeFireExtinguishChance(
+                state.serviceNodes ?? [],
+                { x, y, watered: tile.building.watered },
+                realismConfig
+              );
+              if (Number.isFinite(resp.responseMin) && resp.responseMin > 0) {
+                monthResponseMinutes += resp.responseMin;
+                monthResponseCount += 1;
+                fireResponsesThisTick += 1;
+              }
+            }
+          }
         }
 
-        if (Math.random() < fightingChance) {
-          tile.building.onFire = false;
-          tile.building.fireProgress = 0;
-          if (realismConfig.features.services && Number.isFinite(responseMin) && responseMin > 0) {
-            monthResponseMinutes += responseMin;
-            monthResponseCount += 1;
-            fireResponsesThisTick += 1;
-          }
-        } else {
-          tile.building.fireProgress += 2/3; // Reduced from 1 to make fires last ~50% longer
-          if (tile.building.fireProgress >= 100) {
+        if (tile.building.onFire) {
+          if (nextProgress >= 100) {
             tile.building = createBuilding('grass');
             tile.zone = 'none';
+          } else {
+            tile.building.fireProgress = Math.max(0, nextProgress);
           }
         }
       }
@@ -2839,7 +2848,7 @@ export function simulateTick(state: GameState): GameState {
       if (landValueBonus <= 0) continue;
 
       const footprint = getBuildingSize(buildingType);
-      const radius = definition.category === 'street' ? 1 : 2;
+      const radius = definition.category === 'street' || definition.category === 'fence' ? 1 : 2;
       const targetLandValue = Math.min(90, 50 + landValueBonus);
       const minX = Math.max(0, x - radius);
       const maxX = Math.min(size - 1, x + footprint.width - 1 + radius);
@@ -2887,7 +2896,7 @@ export function simulateTick(state: GameState): GameState {
     : state.effectiveTaxRate;
 
   // Calculate stats (using lagged effectiveTaxRate for demand calculations)
-  const newStats = calculateStats(newGrid, size, newBudget, state.taxRate, newEffectiveTaxRate, services);
+  const newStats = calculateStats(newGrid, size, newBudget, state.taxRate, newEffectiveTaxRate, services, crimePressure);
   newStats.money = INFINITE_MONEY; // 无限金币：资金恒定为无限
 
   // Smooth demand to prevent flickering in large cities
@@ -2932,8 +2941,8 @@ export function simulateTick(state: GameState): GameState {
     const ry = parseInt(key.slice(comma + 1), 10);
     if (!(rx >= 0 && rx < size && ry >= 0 && ry < size)) continue;
     const st = newRoadStates[key];
-    const tile = getModifiableTile(rx, ry);
-    tile.traffic = st.capacity > 0 ? Math.min(2, st.flow / st.capacity) : 0;
+    const traffic = st.capacity > 0 ? Math.min(2, st.flow / st.capacity) : 0;
+    if (newGrid[ry][rx].traffic !== traffic) getModifiableTile(rx, ry).traffic = traffic;
   }
 
   // ---------- L2 环境与设施（每 4 tick = 1 小时） ----------
@@ -2976,6 +2985,11 @@ export function simulateTick(state: GameState): GameState {
     }
   }
 
+  // 治安压力每日自然回落：治安覆盖率越高，市民安全感恢复越快
+  if (isDayTick && crimePressure > 0) {
+    crimePressure = Math.max(0, crimePressure - dailyCrimePressureDecay(calculateAverageCoverage(services.police)));
+  }
+
   // 聚合指标
   const metrics = {
     ...prevMetrics,
@@ -2990,6 +3004,11 @@ export function simulateTick(state: GameState): GameState {
     monthIncidents,
     monthResponseMinutes,
     monthResponseCount,
+    monthCrimes,
+    monthCrimesResolved,
+    monthCrimesEscaped,
+    monthCrimeResponseSec: Math.round(monthCrimeResponseSec * 10) / 10,
+    crimePressure: Math.round(crimePressure * 10) / 10,
   };
 
   // ---------- L3 土地与经济（每日） ----------
@@ -3108,6 +3127,8 @@ export function simulateTick(state: GameState): GameState {
         satisfaction: spatialHappiness !== null ? Math.round(spatialHappiness) : Math.round(newStats.happiness),
         powerRatio: metrics.powerRatio,
         waterRatio: metrics.waterRatio,
+        crimes: metrics.monthCrimes,
+        crimesResolved: metrics.monthCrimesResolved,
       };
       newYearbook = [...newYearbook, entry];
       while (newYearbook.length > 120) newYearbook.shift();
@@ -3115,12 +3136,20 @@ export function simulateTick(state: GameState): GameState {
       metrics.monthIncidents = 0;
       metrics.monthResponseMinutes = 0;
       metrics.monthResponseCount = 0;
+      metrics.monthCrimes = 0;
+      metrics.monthCrimesResolved = 0;
+      metrics.monthCrimesEscaped = 0;
+      metrics.monthCrimeResponseSec = 0;
     }
   }
 
   // 满意度覆盖城市幸福度（空间化、按人口加权）
   if (spatialHappiness !== null) {
     newStats.happiness = Math.max(0, Math.min(100, Math.round(spatialHappiness)));
+  }
+  // 未破案件带来的治安压力会持续拖累市民幸福感（在满意度覆盖之后再扣除，避免被日结算冲掉）
+  if (crimePressure > 0) {
+    newStats.happiness = Math.max(0, Math.min(100, newStats.happiness - crimePressure * CRIME_PRESSURE_HAPPINESS_FACTOR));
   }
   newStats.money = INFINITE_MONEY;
 
@@ -3284,7 +3313,7 @@ function processDevelopmentQueue(
       continue;
     }
 
-    // 落地建造（新建筑从施工进度 0 开始，由每日步进推进）
+    // 批准后从 0 开工，下一步开始累计施工进度。
     applyBuildingFootprint(grid, c.x, c.y, c.building, c.zone, 1, services);
     apps.push({
       tileX: c.x,
@@ -3365,21 +3394,12 @@ export function getBuildingSize(buildingType: BuildingType): { width: number; he
   return BUILDING_SIZES[buildingType] || { width: 1, height: 1 };
 }
 
-// Get construction speed for a building type (larger buildings take longer)
-// Returns percentage progress per tick
+// 每步的施工百分比。单格需要 4 步，工期按占地面积的平方根增长。
 function getConstructionSpeed(buildingType: BuildingType): number {
-  const size = getBuildingSize(buildingType);
-  const area = size.width * size.height;
-
-  // Base speed: 24-36% per tick for 1x1 buildings (~3-4 ticks to complete)
-  // Scale down by sqrt of area so larger buildings take proportionally longer:
-  // - 1x1 (1 tile):  24-36% per tick → ~3-4 ticks
-  // - 2x2 (4 tiles): 12-18% per tick → ~6-8 ticks
-  // - 3x3 (9 tiles): 8-12% per tick → ~9-12 ticks
-  // - 4x4 (16 tiles): 6-9% per tick → ~11-16 ticks
-  // Construction takes 30% longer overall (speed reduced by 1/1.3)
-  const baseSpeed = 24 + Math.random() * 12;
-  return (baseSpeed / Math.sqrt(area)) / 1.3;
+  const { width, height } = getBuildingSize(buildingType);
+  const steps = Math.ceil(4 * Math.sqrt(width * height));
+  // 向上保留两位小数，避免 3×3 建筑第 12 步停在 99.999…%。
+  return Math.ceil(10000 / steps) / 100;
 }
 
 // Check if a multi-tile building can be placed at the given position
@@ -3583,6 +3603,69 @@ function applyBuildingFootprint(
   return grid[originY][originX].building;
 }
 
+// 每个操作只复制一次外层数组，首次写入时再复制对应行和地块。旧地图由撤销栈保留。
+function createGridEdit(original: Tile[][]) {
+  const grid = original.slice();
+  function editTile(x: number, y: number): Tile {
+    if (grid[y] === original[y]) grid[y] = original[y].slice();
+    const tile = grid[y][x];
+    if (tile === original[y][x]) {
+      grid[y][x] = { ...tile, building: { ...tile.building } };
+    }
+    return grid[y][x];
+  }
+  return { grid, editTile };
+}
+
+// 一次框选共享同一份可写地图。保持原先先 x 后 y 的处理顺序，资金不足时结果也一致。
+export function placeZoneArea(
+  state: GameState,
+  start: TileCoord,
+  end: TileCoord,
+  zone: ZoneType,
+  costPerTile = 0
+): GameState {
+  const { grid, editTile } = createGridEdit(state.grid);
+  const minX = Math.max(0, Math.min(start.x, end.x));
+  const maxX = Math.min(state.gridSize - 1, Math.max(start.x, end.x));
+  const minY = Math.max(0, Math.min(start.y, end.y));
+  const maxY = Math.min(state.gridSize - 1, Math.max(start.y, end.y));
+  let money = state.stats.money;
+  let changed = false;
+
+  for (let x = minX; x <= maxX; x++) {
+    for (let y = minY; y <= maxY; y++) {
+      if (costPerTile > 0 && !canAffordMoney(money, costPerTile)) break;
+      const tile = grid[y]?.[x];
+      if (!tile || tile.zone === zone || tile.building.type === 'water') continue;
+
+      if (zone === 'none') {
+        // 选中任意占位格都要清除整栋分区建筑，哪怕其余部分在框选范围外。
+        const origin = findBuildingOrigin(grid, x, y, state.gridSize);
+        const left = origin?.originX ?? x;
+        const top = origin?.originY ?? y;
+        const size = origin ? getBuildingSize(origin.buildingType) : { width: 1, height: 1 };
+        for (let cy = top; cy < top + size.height && cy < state.gridSize; cy++) {
+          for (let cx = left; cx < left + size.width && cx < state.gridSize; cx++) {
+            const cleared = editTile(cx, cy);
+            cleared.building = createBuilding('grass');
+            cleared.zone = 'none';
+          }
+        }
+      } else {
+        const type = tile.building.type;
+        if (type !== 'grass' && type !== 'tree' && !isPathTile(type)) continue;
+        editTile(x, y).zone = zone;
+      }
+      changed = true;
+      if (costPerTile > 0) money = spendMoney(money, costPerTile);
+    }
+  }
+  if (!changed) return state;
+  const stats = money === state.stats.money ? state.stats : { ...state.stats, money };
+  return { ...state, grid, stats };
+}
+
 // Place a building or zone
 export function placeBuilding(
   state: GameState,
@@ -3590,7 +3673,8 @@ export function placeBuilding(
   y: number,
   buildingType: BuildingType | null,
   zone: ZoneType | null,
-  styleId?: string
+  styleId?: string,
+  orientation?: DecorOrientation
 ): GameState {
   const tile = state.grid[y]?.[x];
   if (!tile) return state;
@@ -3629,8 +3713,10 @@ export function placeBuilding(
     }
   }
 
-  // Roads, bridges, and rail can be combined, but other buildings require clearing first
-  if (buildingType && !isPathTile(buildingType) && buildingType !== 'rail' && (isPathTile(tile.building.type) || tile.building.type === 'bridge')) {
+  // Roads, bridges, and rail can be combined, but other buildings require clearing first.
+  // 门道例外：可直接替换路段，成为可通行的大门（人车从门下穿过）。
+  if (buildingType && !isPathTile(buildingType) && !isVehicleGateType(buildingType) && !isPedestrianGateType(buildingType) &&
+      buildingType !== 'rail' && (isPathTile(tile.building.type) || tile.building.type === 'bridge')) {
     return state;
   }
   if (buildingType && !isPathTile(buildingType) && buildingType !== 'rail' && tile.building.type === 'rail') {
@@ -3642,48 +3728,13 @@ export function placeBuilding(
     return state;
   }
 
-  const newGrid = state.grid.map(row => row.map(t => ({ ...t, building: { ...t.building } })));
-
   if (zone !== null) {
-    // De-zoning (zone === 'none') can work on any zoned tile/building
-    // Regular zoning can only be applied to grass, tree, or road tiles
-    if (zone === 'none') {
-      // Check if this tile is part of a multi-tile building (handles both origin and 'empty' tiles)
-      const origin = findBuildingOrigin(newGrid, x, y, state.gridSize);
-      
-      if (origin) {
-        // Dezone the entire multi-tile building
-        const size = getBuildingSize(origin.buildingType);
-        for (let dy = 0; dy < size.height; dy++) {
-          for (let dx = 0; dx < size.width; dx++) {
-            const clearX = origin.originX + dx;
-            const clearY = origin.originY + dy;
-            if (clearX < state.gridSize && clearY < state.gridSize) {
-              newGrid[clearY][clearX].building = createBuilding('grass');
-              newGrid[clearY][clearX].zone = 'none';
-            }
-          }
-        }
-      } else {
-        // Single tile - can only dezone tiles that actually have a zone
-        if (tile.zone === 'none') {
-          return state;
-        }
-        // De-zoning resets to grass
-        newGrid[y][x].zone = 'none';
-        newGrid[y][x].building = createBuilding('grass');
-      }
-    } else {
-      // Can't zone over existing buildings (only allow zoning on grass, tree, or road)
-      // NOTE: 'empty' tiles are part of multi-tile buildings, so we can't zone them either
-      const allowedForZoning = tile.building.type === 'grass' || tile.building.type === 'tree' || isPathTile(tile.building.type);
-      if (!allowedForZoning) {
-        return state; // Can't zone over existing building or part of multi-tile building
-      }
-      // Setting zone
-      newGrid[y][x].zone = zone;
-    }
-  } else if (buildingType) {
+    const point = { x, y };
+    return placeZoneArea(state, point, point, zone);
+  }
+
+  const { grid: newGrid, editTile } = createGridEdit(state.grid);
+  if (buildingType) {
     const size = getBuildingSize(buildingType);
     
     // Check water adjacency requirement for waterfront buildings (marina, pier)
@@ -3701,6 +3752,9 @@ export function placeBuilding(
       if (!canPlaceMultiTileBuilding(newGrid, x, y, size.width, size.height, state.gridSize)) {
         return state; // Can't place here
       }
+      for (let dy = 0; dy < size.height; dy++) {
+        for (let dx = 0; dx < size.width; dx++) editTile(x + dx, y + dy);
+      }
       applyBuildingFootprint(newGrid, x, y, buildingType, 'none', 1, undefined, styleId);
       // Set flip for waterfront buildings to face the water
       if (shouldFlip) {
@@ -3717,6 +3771,7 @@ export function placeBuilding(
         return state; // Can't place on existing building or part of multi-tile building
       }
       
+      editTile(x, y);
       // Handle combined rail+road tiles (applies to every motor road type, so
       // highways / avenues / ramps can cross rail at grade with an overlay,
       // instead of one overwriting the other and breaking the crossing)
@@ -3748,6 +3803,11 @@ export function placeBuilding(
       }
     }
     
+    // 朝向敏感设施：优先使用显式朝向，否则按相邻道路自动对齐
+    if (buildingType && isOrientedDecorType(buildingType) && newGrid[y][x].building.type === buildingType) {
+      newGrid[y][x].building.orientation = orientation ?? inferGateOrientation(newGrid, x, y, state.gridSize);
+    }
+
     // 新建筑套用当前画笔风格（仅当落位后该格确实变成了目标建筑）
     if (styleId && newGrid[y][x].building.type === buildingType) {
       newGrid[y][x].building.style = styleId;
@@ -3989,8 +4049,8 @@ export function placeSubway(state: GameState, x: number, y: number): GameState {
   // Already has subway
   if (tile.hasSubway) return state;
 
-  const newGrid = state.grid.map(row => row.map(t => ({ ...t, building: { ...t.building } })));
-  newGrid[y][x].hasSubway = true;
+  const { grid: newGrid, editTile } = createGridEdit(state.grid);
+  editTile(x, y).hasSubway = true;
 
   return { ...state, grid: newGrid };
 }
@@ -4003,8 +4063,8 @@ export function removeSubway(state: GameState, x: number, y: number): GameState 
   // No subway to remove
   if (!tile.hasSubway) return state;
 
-  const newGrid = state.grid.map(row => row.map(t => ({ ...t, building: { ...t.building } })));
-  newGrid[y][x].hasSubway = false;
+  const { grid: newGrid, editTile } = createGridEdit(state.grid);
+  editTile(x, y).hasSubway = false;
 
   return { ...state, grid: newGrid };
 }

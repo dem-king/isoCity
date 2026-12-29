@@ -13,7 +13,7 @@ import {
   BOAT_MIN_ZOOM_FAR,
 } from './constants';
 import { gridToScreen } from './utils';
-import { findMarinasAndPiers, findAdjacentWaterTile, isOverWater, generateTourWaypoints } from './gridFinders';
+import { getWaterFeatures, findAdjacentWaterTile, isOverWater, generateTourWaypoints } from './gridFinders';
 
 export interface BoatSystemRefs {
   boatsRef: React.MutableRefObject<Boat[]>;
@@ -36,8 +36,7 @@ export function useBoatSystem(
 
   // Find marinas and piers callback
   const findMarinasAndPiersCallback = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findMarinasAndPiers(currentGrid, currentGridSize);
+    return getWaterFeatures(worldStateRef.current).docks;
   }, [worldStateRef]);
 
   // Find adjacent water tile callback

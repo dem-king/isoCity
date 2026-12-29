@@ -7,6 +7,7 @@ import { SpritePack } from '@/lib/renderConfig';
 import { BuildingThumb } from './BuildingThumb';
 import { isRoadTool } from '@/lib/roadTypes';
 import { hasBuildingSprite } from './buildingSprite';
+import { isFenceType } from '@/games/isocity/types/decorations';
 
 /**
  * 工具缩略图：有精灵图的建筑 / 道路走 BuildingThumb；
@@ -24,7 +25,7 @@ export const ToolThumb = React.memo(function ToolThumb({
   const m = useMessages();
   const info = TOOL_INFO[tool];
 
-  if (isRoadTool(tool) || hasBuildingSprite(tool as BuildingType, pack)) {
+  if (isFenceType(tool) || isRoadTool(tool) || hasBuildingSprite(tool as BuildingType, pack)) {
     return <BuildingThumb tool={tool} pack={pack} size={size} />;
   }
 

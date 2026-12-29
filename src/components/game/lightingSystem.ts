@@ -1,13 +1,16 @@
 import { useEffect } from 'react';
-import { Tile, BuildingType } from '@/types/game';
-import { TILE_WIDTH, TILE_HEIGHT, WorldRenderState } from './types';
+import type { Tile } from '@/types/game';
+import { getBuildingSize } from '@/lib/simulation';
+import { DECOR_JOB_TYPES, isDecorBuildingType } from '@/games/isocity/types/decorations';
+import { TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
   NON_LIT_BUILDING_TYPES,
   RESIDENTIAL_BUILDING_TYPES,
   COMMERCIAL_BUILDING_TYPES,
+  ROAD_LAMP_MIN_ZOOM,
 } from './constants';
-import { gridToScreen } from './utils';
-import { getViewRotation } from './viewRotation';
+import { viewGridToScreen } from './utils';
+import { normalizeViewRotation, viewToWorld, worldToView, type ViewRotation } from './viewRotation';
 import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
 
 // ============================================================================
@@ -15,40 +18,29 @@ import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
 // ============================================================================
 
 /**
- * Calculate darkness level based on hour of day (0-23)
- * Dawn: 5-7, Day: 7-18, Dusk: 18-20, Night: 20-5
+ * Dawn: 04–08, day: 08–17, dusk: 17–21, night: 21–04.
+ * Ease into and out of twilight over sixteen quarter-hour steps.
  * @returns Value from 0 (full daylight) to 1 (full night)
  */
 export function getDarkness(hour: number): number {
-  if (hour >= 7 && hour < 18) return 0; // Full daylight
-  if (hour >= 5 && hour < 7) return 1 - (hour - 5) / 2; // Dawn transition
-  if (hour >= 18 && hour < 20) return (hour - 18) / 2; // Dusk transition
-  return 1; // Night
+  const t = Math.min(1, Math.max(0, (8 - hour) / 4, (hour - 17) / 4));
+  return t * t * (3 - 2 * t);
 }
 
 /**
- * Get ambient color based on time of day
- * Returns RGB values for the ambient lighting overlay
+ * RGB transmission of the unlit scene. Keep a little amber during twilight,
+ * then let the blue channel dominate as direct sunlight disappears.
  */
 export function getAmbientColor(hour: number): { r: number; g: number; b: number } {
-  if (hour >= 7 && hour < 18) return { r: 255, g: 255, b: 255 };
-  if (hour >= 5 && hour < 7) {
-    const t = (hour - 5) / 2;
-    return { 
-      r: Math.round(60 + 40 * t), 
-      g: Math.round(40 + 30 * t), 
-      b: Math.round(70 + 20 * t) 
-    };
-  }
-  if (hour >= 18 && hour < 20) {
-    const t = (hour - 18) / 2;
-    return { 
-      r: Math.round(100 - 40 * t), 
-      g: Math.round(70 - 30 * t), 
-      b: Math.round(90 - 20 * t) 
-    };
-  }
-  return { r: 20, g: 30, b: 60 }; // Night
+  const night = getDarkness(hour);
+  const twilight = 4 * night * (1 - night);
+  const midday = hour > 8 && hour < 17 ? Math.sin(Math.PI * (hour - 8) / 9) : 0;
+  const warmth = 1 - night - midday;
+  return {
+    r: Math.round(255 - 149 * night + 26 * twilight - midday),
+    g: Math.round(255 - 119 * night - 4 * warmth),
+    b: Math.round(255 - 76 * night - 21 * twilight - 9 * warmth),
+  };
 }
 
 /**
@@ -62,404 +54,231 @@ export function pseudoRandom(seed: number, n: number): number {
   return s - Math.floor(s);
 }
 
-/**
- * Multiply-blend tint applied in full daylight. Returns null at night where
- * the darkness overlay takes over. Dawn/dusk get a warm grade, midday a
- * faint cool one, so the scene no longer looks flat and unlit during the day.
- */
-export function getDaylightTint(hour: number): string | null {
-  if (hour < 5 || hour >= 20) return null;
-  if (hour >= 6 && hour < 8) return 'rgba(255, 214, 170, 0.10)';
-  if (hour >= 8 && hour < 10) return 'rgba(255, 236, 205, 0.05)';
-  if (hour >= 10 && hour < 16) return 'rgba(232, 242, 255, 0.035)';
-  if (hour >= 16 && hour < 18) return 'rgba(255, 226, 186, 0.06)';
-  return 'rgba(255, 198, 150, 0.11)'; // 18-20 dusk
-}
-
 // ============================================================================
 // TYPES
 // ============================================================================
 
-export interface LightCutout {
-  x: number;
-  y: number;
-  type: 'road' | 'building';
-  buildingType?: string;
-  seed?: number;
-}
-
-export interface ColoredGlow {
-  x: number;
-  y: number;
-  type: string;
-}
-
 export interface LightingSystemConfig {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
-  worldStateRef: React.MutableRefObject<WorldRenderState>;
+  grid: Tile[][];
   visualHour: number;
+  tickIntervalMs: number;
   offset: { x: number; y: number };
   zoom: number;
   canvasWidth: number;
   canvasHeight: number;
   isMobile: boolean;
-  isPanningRef: React.MutableRefObject<boolean>;
-  isPinchZoomingRef: React.MutableRefObject<boolean>;
-  /** Ref to track desktop wheel zooming state */
-  isWheelZoomingRef: React.MutableRefObject<boolean>;
-  /** Boolean state value to trigger re-render when panning stops */
   isPanning: boolean;
-  /** Boolean state value to trigger re-render when wheel zooming stops */
-  isWheelZooming: boolean;
   /** Current view rotation (0-3) so lights follow the rotated camera */
   viewRotation?: number;
 }
 
 // ============================================================================
-// LIGHT COLLECTION
+// CACHED LIGHTS
 // ============================================================================
 
-/**
- * Collect light sources from visible tiles
- * Returns arrays of light cutouts (for darkness removal) and colored glows (for atmospheric effects)
- */
-export function collectLightSources(
-  grid: Tile[][],
-  gridSize: number,
-  visibleMinSum: number,
-  visibleMaxSum: number,
-  viewLeft: number,
-  viewRight: number,
-  viewTop: number,
-  viewBottom: number,
-  isMobile: boolean
-): { lightCutouts: LightCutout[]; coloredGlows: ColoredGlow[] } {
-  const lightCutouts: LightCutout[] = [];
-  const coloredGlows: ColoredGlow[] = [];
-
-  // When the view is rotated, screen positions no longer follow the world
-  // x + y diagonal, so fall back to scanning the whole grid (still cheap).
-  if (getViewRotation() !== 0) {
-    visibleMinSum = 0;
-    visibleMaxSum = gridSize * 2 - 2;
+// Fixed-size, lazily built textures. A city with thousands of lights still
+// creates only this small set of gradients, independent of the zoom or hour.
+function makeGlow(rgb: string, strength: number, angle = 0, aspect = 1, point = false) {
+  const sprite = document.createElement('canvas');
+  sprite.width = sprite.height = 96;
+  const ctx = sprite.getContext('2d');
+  if (!ctx) return sprite;
+  const r = sprite.width / 2;
+  ctx.translate(r, r);
+  ctx.rotate(angle);
+  ctx.scale(1, aspect);
+  const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+  gradient.addColorStop(0, `rgba(${rgb}, ${strength})`);
+  if (point) {
+    gradient.addColorStop(0.13, `rgba(${rgb}, ${strength * 0.9})`);
+    gradient.addColorStop(0.24, `rgba(${rgb}, ${strength * 0.56})`);
+    gradient.addColorStop(0.52, `rgba(${rgb}, ${strength * 0.16})`);
+  } else {
+    gradient.addColorStop(0.37, `rgba(${rgb}, ${strength * 0.72})`);
+    gradient.addColorStop(0.72, `rgba(${rgb}, ${strength * 0.27})`);
   }
+  gradient.addColorStop(1, `rgba(${rgb}, 0)`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(-r, -r, 2 * r, 2 * r);
+  return sprite;
+}
 
-  // PERF: On mobile, sample fewer lights to reduce gradient count
-  const roadSampleRate = isMobile ? 3 : 1; // Every 3rd road on mobile
-  let roadCounter = 0;
-  
-  // PERF: Only iterate through diagonal bands that intersect the visible viewport
-  for (let sum = visibleMinSum; sum <= visibleMaxSum; sum++) {
-    for (let x = Math.max(0, sum - gridSize + 1); x <= Math.min(sum, gridSize - 1); x++) {
-      const y = sum - x;
-      if (y < 0 || y >= gridSize) continue;
-      
-      const { screenX, screenY } = gridToScreen(x, y, 0, 0);
-      
-      // Viewport culling for horizontal bounds
-      if (screenX + TILE_WIDTH < viewLeft || screenX > viewRight ||
-          screenY + TILE_HEIGHT * 3 < viewTop || screenY > viewBottom) {
+function makeLightSprites() {
+  const angle = Math.atan2(TILE_HEIGHT, TILE_WIDTH);
+  return {
+    roadNS: makeGlow('183, 142, 91', 0.72, angle, 0.39),
+    roadEW: makeGlow('183, 142, 91', 0.72, -angle, 0.39),
+    crossing: makeGlow('182, 146, 104', 0.67, 0, 0.66),
+    residence: makeGlow('182, 151, 110', 0.55),
+    business: makeGlow('156, 169, 171', 0.59),
+    utility: makeGlow('164, 146, 117', 0.48),
+    warm: makeGlow('255, 215, 151', 0.94, 0, 1, true),
+    cool: makeGlow('206, 232, 247', 0.9, 0, 1, true),
+    blue: makeGlow('130, 180, 246', 0.84, 0, 1, true),
+    red: makeGlow('255, 141, 107', 0.84, 0, 1, true),
+  };
+}
+
+let lightSprites: ReturnType<typeof makeLightSprites> | undefined;
+
+function hasStreetLights(tile?: Tile): boolean {
+  const type = tile?.building.type;
+  return type === 'bridge' ? tile?.building.bridgeTrackType !== 'rail'
+    : isRoadType(type) && ROAD_TYPE_META[type].streetLamps;
+}
+
+function drawLights(
+  ctx: CanvasRenderingContext2D,
+  grid: Tile[][],
+  rotation: ViewRotation,
+  offset: { x: number; y: number },
+  scale: number,
+  zoom: number,
+  intensity: number,
+  reduced: boolean,
+) {
+  const sprites = lightSprites ??= makeLightSprites();
+  const size = grid.length;
+  const w = TILE_WIDTH;
+  const h = TILE_HEIGHT;
+
+  // Traverse only visible diagonals and columns in view space, including
+  // enough margin for multi-tile buildings at the viewport boundary.
+  const minSum = Math.max(0, Math.floor((-offset.y / zoom) * 2 / h) - 10);
+  const maxSum = Math.min(2 * size - 2, Math.ceil((ctx.canvas.height / scale - offset.y / zoom) * 2 / h) + 10);
+  const left = -offset.x / zoom / w - 3;
+  const right = (ctx.canvas.width / scale - offset.x / zoom) / w + 3;
+  const pointRadius = Math.max(5, Math.min(13, 3.2 / zoom));
+  const lampFade = Math.max(0, Math.min(1, (ROAD_LAMP_MIN_ZOOM - zoom) / 0.35));
+
+  for (let sum = minSum; sum <= maxSum; sum++) {
+    const first = Math.max(0, sum - size + 1, Math.ceil(sum / 2 + left));
+    const last = Math.min(size - 1, sum, Math.floor(sum / 2 + right));
+    for (let vx = first; vx <= last; vx++) {
+      const vy = sum - vx;
+      const { x, y } = viewToWorld(vx, vy, size, rotation);
+      const tile = grid[y][x];
+      const building = tile.building;
+      const type = building.type;
+      const seed = x * 1000 + y;
+
+      if (hasStreetLights(tile)) {
+        const cx = (vx - vy + 1) * w / 2;
+        const cy = (sum + 1) * h / 2;
+        const ns = hasStreetLights(grid[y][x - 1]) || hasStreetLights(grid[y][x + 1]);
+        const ew = hasStreetLights(grid[y - 1]?.[x]) || hasStreetLights(grid[y + 1]?.[x]);
+        const diagonal = rotation % 2 ? ew : ns;
+        const sprite = ns === ew ? sprites.crossing : diagonal ? sprites.roadNS : sprites.roadEW;
+        const radius = ns === ew ? 31 : 45;
+        const variation = pseudoRandom(seed, 1);
+        ctx.globalAlpha = intensity * (0.8 + variation * 0.2);
+        ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+
+        // At map scale the road renderer omits individual street lamps.
+        // Fade out these curb lights as real poles become visible.
+        if (lampFade && variation > 0.58 && ns !== ew) {
+          const side = pseudoRandom(seed, 2) > 0.5 ? 1 : -1;
+          const lx = cx + side * (diagonal ? -5 : 5);
+          const ly = cy + side * 6;
+          ctx.globalAlpha = intensity * lampFade * 0.9;
+          ctx.drawImage(sprites.warm, lx - pointRadius, ly - pointRadius, 2 * pointRadius, 2 * pointRadius);
+        }
         continue;
       }
-      
-      const tile = grid[y][x];
-      const buildingType = tile.building.type;
-      
-      const roadMeta = isRoadType(buildingType) ? ROAD_TYPE_META[buildingType] : null;
-      if ((roadMeta?.streetLamps ?? false) || buildingType === 'bridge') {
-        roadCounter++;
-        // PERF: On mobile, only include every Nth road light
-        if (roadCounter % roadSampleRate === 0) {
-          lightCutouts.push({ x, y, type: 'road' });
-          if (!isMobile) {
-            coloredGlows.push({ x, y, type: 'road' });
-          }
-        }
-      } else if (!NON_LIT_BUILDING_TYPES.has(buildingType) && tile.building.powered) {
-        lightCutouts.push({ x, y, type: 'building', buildingType, seed: x * 1000 + y });
-        
-        // Check for special colored glows (skip on mobile for performance)
-        if (!isMobile && (buildingType === 'hospital' || buildingType === 'fire_station' || 
-            buildingType === 'police_station' || buildingType === 'power_plant')) {
-          coloredGlows.push({ x, y, type: buildingType });
-        }
-      }
-    }
-  }
-  
-  return { lightCutouts, coloredGlows };
-}
 
-// ============================================================================
-// RENDERING FUNCTIONS
-// ============================================================================
+      if (!building.powered || building.abandoned || building.constructionProgress < 100 ||
+          NON_LIT_BUILDING_TYPES.has(type) || type === 'rail' || type === 'bridge') continue;
+      if (isDecorBuildingType(type) && !DECOR_JOB_TYPES.has(type) &&
+          type !== 'lighthouse' && type !== 'lamp_vintage') continue;
 
-/**
- * Draw light cutouts to remove darkness around light sources
- */
-export function drawLightCutouts(
-  ctx: CanvasRenderingContext2D,
-  lightCutouts: LightCutout[],
-  lightIntensity: number,
-  isMobile: boolean
-): void {
-  for (const light of lightCutouts) {
-    const { screenX, screenY } = gridToScreen(light.x, light.y, 0, 0);
-    const tileCenterX = screenX + TILE_WIDTH / 2;
-    const tileCenterY = screenY + TILE_HEIGHT / 2;
-    
-    if (light.type === 'road') {
-      const lightRadius = 28;
-      const gradient = ctx.createRadialGradient(tileCenterX, tileCenterY, 0, tileCenterX, tileCenterY, lightRadius);
-      gradient.addColorStop(0, `rgba(255, 255, 255, ${0.75 * lightIntensity})`);
-      gradient.addColorStop(0.4, `rgba(255, 255, 255, ${0.4 * lightIntensity})`);
-      gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(tileCenterX, tileCenterY, lightRadius, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (light.type === 'building' && light.buildingType && light.seed !== undefined) {
-      const buildingType = light.buildingType;
-      const isResidential = RESIDENTIAL_BUILDING_TYPES.has(buildingType);
-      const isCommercial = COMMERCIAL_BUILDING_TYPES.has(buildingType);
-      const glowStrength = isCommercial ? 0.9 : isResidential ? 0.65 : 0.75;
-      
-      // PERF: On mobile, skip individual window lights - just use ground glow
-      if (!isMobile) {
-        // Draw window lights
-        let numWindows = 2;
-        if (buildingType.includes('medium') || buildingType.includes('low')) numWindows = 3;
-        if (buildingType.includes('high') || buildingType === 'mall') numWindows = 5;
-        if (buildingType === 'mansion' || buildingType === 'office_high') numWindows = 4;
-        
-        const windowSize = 5;
-        const buildingHeight = -18;
-        
-        for (let i = 0; i < numWindows; i++) {
-          const isLit = pseudoRandom(light.seed, i) < (isResidential ? 0.55 : 0.75);
-          if (!isLit) continue;
-          
-          const wx = tileCenterX + (pseudoRandom(light.seed, i + 10) - 0.5) * 22;
-          const wy = tileCenterY + buildingHeight + (pseudoRandom(light.seed, i + 20) - 0.5) * 16;
-          
-          const gradient = ctx.createRadialGradient(wx, wy, 0, wx, wy, windowSize * 2.5);
-          gradient.addColorStop(0, `rgba(255, 255, 255, ${glowStrength * lightIntensity})`);
-          gradient.addColorStop(0.5, `rgba(255, 255, 255, ${glowStrength * 0.4 * lightIntensity})`);
-          gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-          ctx.fillStyle = gradient;
-          ctx.beginPath();
-          ctx.arc(wx, wy, windowSize * 2.5, 0, Math.PI * 2);
-          ctx.fill();
+      // Origins move to different corners as the camera rotates. Project the
+      // center of the whole world footprint, keeping the seed on its origin.
+      const { width, height } = getBuildingSize(type);
+      const center = worldToView(x + (width - 1) / 2, y + (height - 1) / 2, size, rotation);
+      const { screenX, screenY } = viewGridToScreen(center.x, center.y, 0, 0);
+      const cx = screenX + w / 2;
+      const cy = screenY + h / 2;
+      const residential = RESIDENTIAL_BUILDING_TYPES.has(type);
+      const commercial = COMMERCIAL_BUILDING_TYPES.has(type);
+      const tower = type === 'apartment_high' || type === 'office_high';
+      const span = (width + height) / 2;
+      const glow = residential ? sprites.residence : commercial ? sprites.business : sprites.utility;
+      const brightness = pseudoRandom(seed, 0);
+      const radius = 33 * Math.sqrt(span);
+      ctx.globalAlpha = intensity * (0.74 + brightness * 0.26);
+      ctx.drawImage(glow, cx - radius, cy - radius * (tower ? 1.3 : 0.85), radius * 2, radius * (tower ? 1.9 : 1.35));
+
+      // Keep isolated service beacons and sparse occupied windows legible at
+      // map scale. Use restrained, smaller points on close-up facades.
+      const beacon = type === 'police_station' ? sprites.blue
+        : type === 'hospital' || type === 'fire_station' ? sprites.red
+        : type === 'lamp_vintage' || type === 'lighthouse' || type === 'power_plant' ? sprites.warm
+        : null;
+      if (beacon) {
+        const r = Math.max(pointRadius, 10);
+        ctx.drawImage(beacon, cx - r, cy - h * 0.4 - r, r * 2, r * 2);
+      } else if (residential || commercial) {
+        const count = tower ? (reduced ? 2 : 5) : span > 1 && !reduced ? 3 : 1;
+        const color = commercial && brightness > 0.3 ? sprites.cool : sprites.warm;
+        for (let i = 0; i < count; i++) {
+          if (pseudoRandom(seed, i + 3) > (residential ? 0.54 : 0.73)) continue;
+          const dx = (pseudoRandom(seed, i + 10) - 0.5) * 18 * span;
+          const dy = (tower ? (i + 1) * 8 : 5 + i * 4) + Math.abs(dx) * h / w;
+          ctx.drawImage(color, cx + dx - pointRadius, cy - dy - pointRadius, 2 * pointRadius, 2 * pointRadius);
         }
-      }
-      
-      // Ground glow (on mobile, use a simpler/stronger single gradient)
-      const groundGlowRadius = isMobile ? TILE_WIDTH * 0.5 : TILE_WIDTH * 0.6;
-      const groundGlowAlpha = isMobile ? 0.4 : 0.28;
-      const groundGlow = ctx.createRadialGradient(
-        tileCenterX, tileCenterY + TILE_HEIGHT / 4, 0,
-        tileCenterX, tileCenterY + TILE_HEIGHT / 4, groundGlowRadius
-      );
-      groundGlow.addColorStop(0, `rgba(255, 255, 255, ${groundGlowAlpha * lightIntensity})`);
-      groundGlow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = groundGlow;
-      ctx.beginPath();
-      ctx.ellipse(tileCenterX, tileCenterY + TILE_HEIGHT / 4, groundGlowRadius, TILE_HEIGHT / 2.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-
-/**
- * Draw colored glows for special buildings (hospitals, fire stations, etc.)
- */
-export function drawColoredGlows(
-  ctx: CanvasRenderingContext2D,
-  coloredGlows: ColoredGlow[],
-  lightIntensity: number
-): void {
-  for (const glow of coloredGlows) {
-    const { screenX, screenY } = gridToScreen(glow.x, glow.y, 0, 0);
-    const tileCenterX = screenX + TILE_WIDTH / 2;
-    const tileCenterY = screenY + TILE_HEIGHT / 2;
-    
-    if (glow.type === 'road') {
-      const gradient = ctx.createRadialGradient(tileCenterX, tileCenterY, 0, tileCenterX, tileCenterY, 20);
-      gradient.addColorStop(0, `rgba(255, 210, 130, ${0.3 * lightIntensity})`);
-      gradient.addColorStop(0.5, `rgba(255, 190, 100, ${0.15 * lightIntensity})`);
-      gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(tileCenterX, tileCenterY, 20, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      let glowColor: { r: number; g: number; b: number } | null = null;
-      let glowRadius = 20;
-      
-      if (glow.type === 'hospital') {
-        glowColor = { r: 255, g: 80, b: 80 };
-        glowRadius = 25;
-      } else if (glow.type === 'fire_station') {
-        glowColor = { r: 255, g: 100, b: 50 };
-        glowRadius = 22;
-      } else if (glow.type === 'police_station') {
-        glowColor = { r: 60, g: 140, b: 255 };
-        glowRadius = 22;
-      } else if (glow.type === 'power_plant') {
-        glowColor = { r: 255, g: 200, b: 50 };
-        glowRadius = 30;
-      }
-      
-      if (glowColor) {
-        const gradient = ctx.createRadialGradient(
-          tileCenterX, tileCenterY - 15, 0,
-          tileCenterX, tileCenterY - 15, glowRadius
-        );
-        gradient.addColorStop(0, `rgba(${glowColor.r}, ${glowColor.g}, ${glowColor.b}, ${0.55 * lightIntensity})`);
-        gradient.addColorStop(0.5, `rgba(${glowColor.r}, ${glowColor.g}, ${glowColor.b}, ${0.25 * lightIntensity})`);
-        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(tileCenterX, tileCenterY - 15, glowRadius, 0, Math.PI * 2);
-        ctx.fill();
       }
     }
   }
 }
 
-// ============================================================================
-// MAIN HOOK
-// ============================================================================
-
-/**
- * Hook for rendering day/night lighting effects
- * Renders darkness overlay with light cutouts for buildings and roads
- */
-export function useLightingSystem(config: LightingSystemConfig): void {
+export function useLightingSystem(config: LightingSystemConfig): React.CSSProperties {
   const {
-    canvasRef,
-    worldStateRef,
-    visualHour,
-    offset,
-    zoom,
-    canvasWidth,
-    canvasHeight,
-    isMobile,
-    isPanningRef,
-    isPinchZoomingRef,
-    isWheelZoomingRef,
-    isPanning,
-    isWheelZooming,
-    viewRotation = 0,
+    canvasRef, grid, visualHour, offset, zoom, canvasWidth, canvasHeight,
+    isMobile, isPanning, viewRotation = 0,
   } = config;
+  const darkness = getDarkness(visualHour);
+  const night = darkness > 0;
+  const ambient = getAmbientColor(visualHour);
+  const litGrid = night ? grid : null;
+  const camera = night ? offset : null;
+  const cameraZoom = night ? zoom : 1;
+  const reduced = night && (isMobile || isPanning || zoom < 0.4);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    
-    // PERF: Hide lighting during panning/zooming for better performance
-    // This prevents ugly light sampling artifacts and improves pan smoothness
-    // On desktop, also hide during wheel zoom (isWheelZoomingRef)
-    if (isPanningRef.current || isPinchZoomingRef.current || isWheelZoomingRef.current) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      return;
-    }
-    
-    const dpr = window.devicePixelRatio || 1;
-    const darkness = getDarkness(visualHour);
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx || !canvasWidth || !canvasHeight) return;
 
-    // Clear canvas first
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
-    // Golden-hour / midday color grading. The lighting canvas uses multiply
-    // blending, so these light tints gently warm or cool the whole scene.
-    const daylightTint = getDaylightTint(visualHour);
-    if (daylightTint) {
-      ctx.fillStyle = daylightTint;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-
-    // Subtle vignette (multiply-blended): pulls focus toward the city and
-    // lets the scene edges sink into the surrounding atmosphere.
-    const vcx = canvas.width / 2;
-    const vcy = canvas.height * 0.5;
+    const vcx = canvasWidth / 2;
+    const vcy = canvasHeight / 2;
     const vignette = ctx.createRadialGradient(
-      vcx, vcy, Math.min(canvas.width, canvas.height) * 0.46,
-      vcx, vcy, Math.hypot(canvas.width, canvas.height) * 0.6
+      vcx, vcy, Math.min(canvasWidth, canvasHeight) * 0.46,
+      vcx, vcy, Math.hypot(canvasWidth, canvasHeight) * 0.6
     );
-    vignette.addColorStop(0, 'rgba(255, 255, 255, 0)');
-    vignette.addColorStop(0.72, 'rgba(222, 226, 234, 0.32)');
-    vignette.addColorStop(1, 'rgba(168, 176, 190, 0.7)');
+    vignette.addColorStop(0, 'rgba(24, 34, 54, 0)');
+    vignette.addColorStop(0.72, 'rgba(24, 34, 54, 0.065)');
+    vignette.addColorStop(1, 'rgba(24, 34, 54, 0.25)');
     ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
-    // If it's full daylight, color grading is all we need
-    if (darkness <= 0.01) return;
+    if (!litGrid || !camera) return;
+    const dpr = window.devicePixelRatio || 1;
+    const scale = dpr * cameraZoom;
+    ctx.save();
+    ctx.setTransform(scale, 0, 0, scale, camera.x * dpr, camera.y * dpr);
+    drawLights(ctx, litGrid, normalizeViewRotation(viewRotation), camera, scale, cameraZoom, darkness, reduced);
+    ctx.restore();
+  }, [canvasRef, canvasWidth, canvasHeight, litGrid, camera, cameraZoom, darkness, reduced, viewRotation]);
 
-    const ambient = getAmbientColor(visualHour);
-    
-    // Apply darkness overlay
-    const alpha = darkness * 0.6;
-    ctx.fillStyle = `rgba(${ambient.r}, ${ambient.g}, ${ambient.b}, ${alpha})`;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    
-    // Calculate viewport bounds once
-    const viewWidth = canvas.width / (dpr * zoom);
-    const viewHeight = canvas.height / (dpr * zoom);
-    const viewLeft = -offset.x / zoom - TILE_WIDTH * 2;
-    const viewTop = -offset.y / zoom - TILE_HEIGHT * 4;
-    const viewRight = viewWidth - offset.x / zoom + TILE_WIDTH * 2;
-    const viewBottom = viewHeight - offset.y / zoom + TILE_HEIGHT * 4;
-    
-    // PERF: Pre-compute visible diagonal range to skip entire rows of tiles
-    // PERF: Read grid/gridSize from ref to avoid triggering re-render on every simulation tick
-    const currentGrid = worldStateRef.current.grid;
-    const currentGridSize = worldStateRef.current.gridSize;
-    const visibleMinSum = Math.max(0, Math.floor((viewTop - TILE_HEIGHT * 6) * 2 / TILE_HEIGHT));
-    const visibleMaxSum = Math.min(currentGridSize * 2 - 2, Math.ceil((viewBottom + TILE_HEIGHT) * 2 / TILE_HEIGHT));
-    
-    const lightIntensity = Math.min(1, darkness * 1.3);
-    
-    // Collect light sources in a single pass through visible tiles
-    const { lightCutouts, coloredGlows } = collectLightSources(
-      currentGrid,
-      currentGridSize,
-      visibleMinSum,
-      visibleMaxSum,
-      viewLeft,
-      viewRight,
-      viewTop,
-      viewBottom,
-      isMobile
-    );
-    
-    // Draw light cutouts (destination-out)
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.save();
-    ctx.scale(dpr * zoom, dpr * zoom);
-    ctx.translate(offset.x / zoom, offset.y / zoom);
-    
-    drawLightCutouts(ctx, lightCutouts, lightIntensity, isMobile);
-    
-    ctx.restore();
-    
-    // Draw colored glows (source-over)
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.save();
-    ctx.scale(dpr * zoom, dpr * zoom);
-    ctx.translate(offset.x / zoom, offset.y / zoom);
-    
-    drawColoredGlows(ctx, coloredGlows, lightIntensity);
-    
-    ctx.restore();
-    ctx.globalCompositeOperation = 'source-over';
-    
-  // PERF: Use worldStateRef instead of grid/gridSize in deps to avoid re-running on every simulation tick
-  // Lighting only needs to update when visualHour changes or viewport moves, not every time grid state changes
-  // Note: isPanning/isWheelZooming (boolean states) are in deps so the effect re-runs when panning/zooming stops; refs alone don't trigger re-renders
-  }, [canvasRef, worldStateRef, visualHour, offset, zoom, canvasWidth, canvasHeight, isMobile, isPanningRef, isPinchZoomingRef, isWheelZoomingRef, isPanning, isWheelZooming, viewRotation]);
+  // Hard-light below middle gray multiplies the scene by twice the channel value.
+  // Interpolate behind the transparent lamp canvas without redrawing the city each frame.
+  return {
+    mixBlendMode: 'hard-light',
+    backgroundColor: `rgb(${ambient.r / 2}, ${ambient.g / 2}, ${ambient.b / 2})`,
+    transition: `background-color ${config.tickIntervalMs || 500}ms linear`,
+  };
 }

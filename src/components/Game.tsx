@@ -388,7 +388,7 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         clearTriggeredCheat();
         break;
     }
-  }, [triggeredCheat, addMoney, addNotification, clearTriggeredCheat]);
+  }, [triggeredCheat, addMoney, addNotification, clearTriggeredCheat, gt]);
   
   // Track barge deliveries to show occasional notifications
   const bargeDeliveryCountRef = useRef(0);
@@ -416,7 +416,7 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         <div className="w-full h-full overflow-hidden bg-background flex flex-col">
           {/* Mobile Top Bar */}
           <MobileTopBar 
-            selectedTile={selectedTile && state.selectedTool === 'select' ? state.grid[selectedTile.y][selectedTile.x] : null}
+            selectedTile={selectedTile && state.selectedTool === 'select' ? state.grid[selectedTile.y]?.[selectedTile.x] ?? null : null}
             services={state.services}
             onCloseTile={() => setSelectedTile(null)}
             onShare={() => setShowShareModal(true)}
@@ -460,7 +460,7 @@ export default function Game({ onExit }: { onExit?: () => void }) {
             )}
 
             {/* Mobile view rotation buttons */}
-            <div className="absolute right-3 bottom-3 z-20 flex flex-col gap-2">
+            <div className="absolute right-3 bottom-[calc(6.5rem+env(safe-area-inset-bottom))] z-20 flex gap-2">
               <button
                 type="button"
                 onClick={() => rotateView(-1)}

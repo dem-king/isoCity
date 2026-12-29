@@ -90,6 +90,8 @@ export interface CrimeData {
   weight: number; // relative spawn frequency (higher = more common)
 }
 
+export type CrimeSeverity = CrimeData['severity'];
+
 export const CRIME_DATA: Record<CrimeType, CrimeData> = {
   // Violent Crimes (critical/high severity, longer duration)
   armed_robbery: {
@@ -517,13 +519,82 @@ export const CRIME_DATA: Record<CrimeType, CrimeData> = {
 // Get all crime types as an array
 export const CRIME_TYPES = Object.keys(CRIME_DATA) as CrimeType[];
 
-// Get a weighted random crime type
-export function getRandomCrimeType(): CrimeType {
-  const totalWeight = CRIME_TYPES.reduce((sum, type) => sum + CRIME_DATA[type].weight, 0);
+// 时段权重修正：深夜以入室/盗车/破坏为主，白天以商店行窃/诈骗/包裹失窃为主
+const CRIME_NIGHT_BIAS: Partial<Record<CrimeType, number>> = {
+  burglary: 1.7,
+  home_invasion: 1.5,
+  commercial_burglary: 1.5,
+  car_theft: 1.6,
+  smash_and_grab: 1.4,
+  warehouse_theft: 1.5,
+  construction_theft: 1.4,
+  prowler: 2.2,
+  vandalism: 1.6,
+  graffiti: 1.8,
+  arson_attempt: 1.5,
+  broken_windows: 1.4,
+  street_racing: 1.8,
+  public_intoxication: 1.4,
+  illegal_gambling: 1.6,
+  suspicious_activity: 1.3,
+  drug_dealing: 1.4,
+  public_drug_use: 1.4,
+  prostitution: 1.3,
+  shoplifting: 0.45,
+  fraud: 0.5,
+  credit_card_fraud: 0.6,
+  identity_theft: 0.6,
+  illegal_street_vendor: 0.2,
+  traffic_violation: 0.5,
+  parking_violation: 0.5,
+  bike_theft: 0.8,
+};
+
+const CRIME_DAY_BIAS: Partial<Record<CrimeType, number>> = {
+  shoplifting: 1.5,
+  package_theft: 1.4,
+  fraud: 1.6,
+  credit_card_fraud: 1.4,
+  identity_theft: 1.3,
+  illegal_street_vendor: 1.6,
+  bike_theft: 1.4,
+  traffic_violation: 1.5,
+  parking_violation: 1.5,
+  burglary: 0.55,
+  home_invasion: 0.5,
+  prowler: 0.35,
+  street_racing: 0.5,
+  public_intoxication: 0.5,
+  vandalism: 0.8,
+  graffiti: 0.9,
+  illegal_gambling: 0.8,
+  drug_dealing: 0.8,
+  arson_attempt: 0.8,
+  prostitution: 0.7,
+};
+
+function crimeTimeBias(type: CrimeType, hour: number | undefined): number {
+  if (hour === undefined) return 1;
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 22 || h < 5) return CRIME_NIGHT_BIAS[type] ?? 1;
+  if (h >= 18) {
+    const night = CRIME_NIGHT_BIAS[type];
+    return night !== undefined ? 1 + (night - 1) * 0.6 : 1;
+  }
+  if (h >= 8 && h < 17) return CRIME_DAY_BIAS[type] ?? 1;
+  return 1;
+}
+
+// Get a weighted random crime type（传入小时时按昼夜时段调整权重，更贴近真实发案规律）
+export function getRandomCrimeType(hour?: number): CrimeType {
+  let totalWeight = 0;
+  for (const type of CRIME_TYPES) {
+    totalWeight += CRIME_DATA[type].weight * crimeTimeBias(type, hour);
+  }
   let random = Math.random() * totalWeight;
   
   for (const type of CRIME_TYPES) {
-    random -= CRIME_DATA[type].weight;
+    random -= CRIME_DATA[type].weight * crimeTimeBias(type, hour);
     if (random <= 0) {
       return type;
     }
@@ -651,6 +722,10 @@ export function getCrimeDescription(crimeType: CrimeType): string {
 
 export function getCrimeDuration(crimeType: CrimeType): number {
   return CRIME_DATA[crimeType]?.duration || 20;
+}
+
+export function getCrimeSeverity(crimeType: CrimeType): CrimeSeverity {
+  return CRIME_DATA[crimeType]?.severity || 'medium';
 }
 
 export function getFireName(fireType: FireType): string {

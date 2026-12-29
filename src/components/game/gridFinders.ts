@@ -5,9 +5,10 @@
  */
 
 import { BuildingType, Tile } from '@/types/game';
-import { TourWaypoint, TILE_WIDTH, TILE_HEIGHT, PedestrianDestType } from './types';
+import { TourWaypoint, TILE_WIDTH, TILE_HEIGHT, PedestrianDestType, type WorldRenderState } from './types';
+import { SEAPLANE_MIN_BAY_SIZE } from './constants';
 import { gridToScreen } from './utils';
-import { getViewRotation, viewToWorld } from './viewRotation';
+import { getRotationGridSize, getViewRotation, viewToWorld } from './viewRotation';
 import { isRoadType } from '@/lib/roadTypes';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 
@@ -16,6 +17,9 @@ const DECOR_RECREATION_TYPES: BuildingType[] = [
   ...getDecorToolsByCategory('water'),
   ...getDecorToolsByCategory('waterfront'),
   ...getDecorToolsByCategory('nature'),
+  // 小区里的休闲设施（不含门禁/道闸/围墙等通行构筑物）
+  'community_plot', 'fitness_equipment', 'kids_slide', 'community_pavilion', 'pet_corner', 'half_basketball',
+  'parcel_station', 'parcel_lockers',
 ];
 
 // PERF: Building type Sets for O(1) lookup instead of O(n) array.includes()
@@ -53,7 +57,8 @@ const PARK_TYPES = new Set<BuildingType>([
 // Sports facilities where pedestrians play sports
 export const SPORTS_TYPES: BuildingType[] = [
   'basketball_courts', 'tennis', 'soccer_field_small', 'baseball_field_small',
-  'football_field', 'baseball_stadium', 'stadium', 'swimming_pool', 'skate_park'
+  'football_field', 'baseball_stadium', 'stadium', 'swimming_pool', 'skate_park',
+  'half_basketball',
 ];
 
 // Recreation areas where pedestrians relax
@@ -66,7 +71,8 @@ export const RELAXATION_TYPES: BuildingType[] = [
 // Active recreation (not sitting)
 export const ACTIVE_RECREATION_TYPES: BuildingType[] = [
   'playground_small', 'playground_large', 'mini_golf_course', 'go_kart_track',
-  'roller_coaster_small', 'amusement_park', 'mountain_trailhead'
+  'roller_coaster_small', 'amusement_park', 'mountain_trailhead',
+  'fitness_equipment', 'kids_slide', 'half_basketball',
 ];
 
 // Enterable buildings (pedestrians go inside)
@@ -920,6 +926,64 @@ export function findBays(
   }
 
   return bays;
+}
+
+type WaterWorld = Pick<WorldRenderState, 'grid' | 'gridSize'>;
+
+function collectWaterFeatures(world: WaterWorld) {
+  const { grid, gridSize } = world;
+  const docks = findMarinasAndPiers(grid, gridSize);
+  const spawnPoints = findOceanSpawnPoints(grid, gridSize);
+  const oceanMarinas = spawnPoints.length && docks.some(dock => dock.type === 'marina')
+    ? findOceanConnectedMarinas(grid, gridSize) : [];
+  let bays: BayInfo[] | undefined;
+  return {
+    docks, spawnPoints, oceanMarinas,
+    get bays() {
+      return bays ??= findBays(world.grid, gridSize, SEAPLANE_MIN_BAY_SIZE);
+    },
+  };
+}
+
+// The three animation systems share one world. Keep the last shape only,
+// so switching cities or unmounting a canvas cannot retain a history of maps.
+const waterCache = new WeakMap<WaterWorld, {
+  grid: Tile[][];
+  rotation: number;
+  projectionSize: number;
+  shape: Uint8Array;
+  features: ReturnType<typeof collectWaterFeatures>;
+}>();
+
+export function getWaterFeatures(world: WaterWorld) {
+  const { grid, gridSize } = world;
+  const cached = waterCache.get(world);
+  // Bay centers and ocean entry points contain projected coordinates.
+  const rotation = getViewRotation();
+  const projectionSize = getRotationGridSize();
+  const size = gridSize * gridSize;
+  const sameView = cached?.rotation === rotation && cached.projectionSize === projectionSize;
+  if (sameView && cached.grid === grid && cached.shape.length === size) return cached.features;
+
+  // Simulation publishes a new grid even when only population or traffic
+  // changed. Compare exactly the tile kinds that determine water routes.
+  const shape = cached?.shape.length === size ? cached.shape : new Uint8Array(size);
+  let changed = !sameView || shape !== cached?.shape;
+  for (let y = 0; y < gridSize; y++) {
+    const row = grid[y];
+    for (let x = 0; x < gridSize; x++) {
+      const type = row[x].building.type;
+      const kind = type === 'water' ? 1 : type === 'marina_docks_small' ? 2 : type === 'pier_large' ? 3 : 0;
+      const index = y * gridSize + x;
+      if (shape[index] !== kind) {
+        shape[index] = kind;
+        changed = true;
+      }
+    }
+  }
+  const features = cached && !changed ? cached.features : collectWaterFeatures(world);
+  waterCache.set(world, { grid, shape, rotation, projectionSize, features });
+  return features;
 }
 
 /**

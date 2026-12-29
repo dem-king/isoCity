@@ -72,19 +72,42 @@ function initWorker(): boolean {
   }
 }
 
-/**
- * Serialize and compress a game state using the worker (off main thread)
- * PERF: Uses Transferable ArrayBuffer to avoid expensive structuredClone!
- * - Main thread: JSON.stringify (fast) + encode to ArrayBuffer
- * - Transfer: Zero-copy ownership transfer to worker
- * - Worker: Decode + compress (heavy work off main thread)
- * Falls back to main thread if worker is not available
- */
-export async function serializeAndCompressAsync(state: unknown): Promise<string> {
+// A city is plain JSON. Keep property order and JSON's omission of undefined
+// fields, but never stringify the entire grid in one frame.
+async function cityJsonParts(state: object & { grid: unknown[] }): Promise<string[]> {
+  const parts: string[] = ['{'];
+  let start = performance.now();
+  for (const [key, value] of Object.entries(state)) {
+    const json = key === 'grid' ? '[' : JSON.stringify(value);
+    if (json === undefined) continue;
+    if (parts.length > 1) parts.push(',');
+    parts.push(JSON.stringify(key), ':', json);
+    if (key !== 'grid') continue;
+    for (let y = 0; y < state.grid.length; y++) {
+      if (y) parts.push(',');
+      parts.push(JSON.stringify(state.grid[y]) ?? 'null');
+      // Avoid throttled background timers when the tab isn't visible.
+      if ((y % 32 === 31 || performance.now() - start >= 4) &&
+          (typeof document === 'undefined' || !document.hidden)) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        start = performance.now();
+      }
+    }
+    parts.push(']');
+  }
+  parts.push('}');
+  return parts;
+}
+
+export async function serializeAndCompressAsync(state: unknown, options?: { chunkGrid: boolean }): Promise<string> {
+  const parts = options?.chunkGrid && state && typeof state === 'object' &&
+    'grid' in state && Array.isArray(state.grid)
+    ? await cityJsonParts(state as { grid: unknown[] })
+    : undefined;
+  const fallback = () => compressToUTF16(parts ? parts.join('') : JSON.stringify(state));
   // Try to initialize worker if not already done
   if (!worker && !initWorker()) {
-    // Fallback: serialize and compress on main thread
-    return compressToUTF16(JSON.stringify(state));
+    return fallback();
   }
   
   const id = ++requestId;
@@ -96,8 +119,7 @@ export async function serializeAndCompressAsync(state: unknown): Promise<string>
         pendingRequests.delete(id);
         console.warn('Save worker timeout, falling back to main thread');
         try {
-          const compressed = compressToUTF16(JSON.stringify(state));
-          resolve(compressed);
+          resolve(fallback());
         } catch (error) {
           reject(error);
         }
@@ -107,6 +129,11 @@ export async function serializeAndCompressAsync(state: unknown): Promise<string>
     pendingRequests.set(id, { resolve, reject, timeoutId });
     
     try {
+      if (parts) {
+        // Join in the worker to avoid allocating/encoding the entire JSON string here.
+        worker!.postMessage({ type: 'compress-json-parts', id, parts });
+        return;
+      }
       // PERF: Serialize to JSON string, then encode to ArrayBuffer for zero-copy transfer
       // This avoids the expensive structuredClone that postMessage does on complex objects
       const jsonString = JSON.stringify(state);
@@ -122,8 +149,7 @@ export async function serializeAndCompressAsync(state: unknown): Promise<string>
       clearTimeout(timeoutId);
       pendingRequests.delete(id);
       try {
-        const compressed = compressToUTF16(JSON.stringify(state));
-        resolve(compressed);
+        resolve(fallback());
       } catch (fallbackError) {
         reject(fallbackError);
       }

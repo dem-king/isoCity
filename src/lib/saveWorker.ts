@@ -6,6 +6,7 @@ import { compressToUTF16, decompressFromUTF16, compressToEncodedURIComponent } f
 
 export type SaveWorkerMessage = 
   | { type: 'serialize-compress'; id: number; state: unknown }
+  | { type: 'compress-json-parts'; id: number; parts: string[] }
   | { type: 'decompress-parse'; id: number; compressed: string }
   | { type: 'serialize-compress-uri'; id: number; state: unknown }
   // PERF: Transferable buffer variants - no structuredClone overhead!
@@ -24,11 +25,11 @@ self.onmessage = (event: MessageEvent<SaveWorkerMessage>) => {
   const { type, id } = event.data;
   
   // Serialize game state to JSON and compress
-  if (type === 'serialize-compress') {
+  if (type === 'serialize-compress' || type === 'compress-json-parts') {
     try {
-      const { state } = event.data as { type: 'serialize-compress'; id: number; state: unknown };
-      // Both operations happen in the worker - no main thread blocking!
-      const serialized = JSON.stringify(state);
+      const serialized = event.data.type === 'compress-json-parts'
+        ? event.data.parts.join('')
+        : JSON.stringify(event.data.state);
       const compressed = compressToUTF16(serialized);
       
       self.postMessage({

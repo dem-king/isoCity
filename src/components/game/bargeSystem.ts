@@ -19,8 +19,7 @@ import {
 } from './constants';
 import { gridToScreen } from './utils';
 import {
-  findOceanConnectedMarinas,
-  findOceanSpawnPoints,
+  getWaterFeatures,
   findAdjacentWaterTileForMarina,
   isOverWater,
 } from './gridFinders';
@@ -44,18 +43,6 @@ export function useBargeSystem(
 ) {
   const { bargesRef, bargeIdRef, bargeSpawnTimerRef } = refs;
   const { worldStateRef, isMobile, visualHour, onBargeDelivery } = systemState;
-
-  // Find ocean-connected marinas callback
-  const findOceanMarinasCallback = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findOceanConnectedMarinas(currentGrid, currentGridSize);
-  }, [worldStateRef]);
-
-  // Find ocean spawn points callback
-  const findOceanSpawnPointsCallback = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findOceanSpawnPoints(currentGrid, currentGridSize);
-  }, [worldStateRef]);
 
   // Find adjacent water tile for marina (2x2 building) callback
   const findAdjacentWaterTileForMarinaCallback = useCallback((marinaX: number, marinaY: number) => {
@@ -84,8 +71,7 @@ export function useBargeSystem(
     }
 
     // Find ocean-connected marinas and spawn points
-    const oceanMarinas = findOceanMarinasCallback();
-    const spawnPoints = findOceanSpawnPointsCallback();
+    const { oceanMarinas, spawnPoints } = getWaterFeatures(worldStateRef.current);
     
     // No barges if no ocean marinas or no spawn points
     if (oceanMarinas.length === 0 || spawnPoints.length === 0) {
@@ -330,7 +316,7 @@ export function useBargeSystem(
     }
     
     bargesRef.current = updatedBarges;
-  }, [worldStateRef, bargesRef, bargeIdRef, bargeSpawnTimerRef, findOceanMarinasCallback, findOceanSpawnPointsCallback, findAdjacentWaterTileForMarinaCallback, isOverWaterCallback, isMobile, onBargeDelivery]);
+  }, [worldStateRef, bargesRef, bargeIdRef, bargeSpawnTimerRef, findAdjacentWaterTileForMarinaCallback, isOverWaterCallback, isMobile, onBargeDelivery]);
 
   // Draw barges with wakes
   const drawBarges = useCallback((ctx: CanvasRenderingContext2D) => {

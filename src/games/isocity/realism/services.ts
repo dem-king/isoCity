@@ -87,7 +87,6 @@ export function computeServiceNodes(
   const weatherFactor = config.features.weather ? config.weatherSpeedFactor[clock.weather] : 1;
   const graph = buildServiceGraph(grid, size, roadStates, weatherFactor);
   const nodes: ServiceNode[] = [];
-  const total = size * size;
 
   for (let y = 0; y < size; y++) {
     const row = grid[y];
@@ -134,37 +133,26 @@ export function computeServiceNodes(
             etaCache.set(`${tx},${ty}`, Math.round(d * 10) / 10);
           }
 
-          // 非路段地块（建筑/空地）从相邻 8 格路段接入，附加 0.5 分钟接驳时间。
-          // 仅从初始的路网节点 ETA 推导一跳，避免污染物/水域地块被当作可通行中继。
-          const additions: Array<[string, number]> = [];
-          for (let ty = 0; ty < size; ty++) {
-            const trow = grid[ty];
-            if (!trow) continue;
-            for (let tx = 0; tx < size; tx++) {
-              const baseTile = trow[tx];
-              if (!baseTile || baseTile.building.type === 'water') continue;
-              const key = `${tx},${ty}`;
-              if (etaCache.has(key)) continue;
-              let best = Infinity;
-              for (let dy = -1; dy <= 1; dy++) {
-                const ny = ty + dy;
-                if (ny < 0 || ny >= size) continue;
-                for (let dx = -1; dx <= 1; dx++) {
-                  if (dx === 0 && dy === 0) continue;
-                  const nx = tx + dx;
-                  if (nx < 0 || nx >= size) continue;
-                  if (graph.nodeOf[ny * size + nx] < 0) continue;
-                  const nd = etaCache.get(`${nx},${ny}`);
-                  if (nd !== undefined && nd < best) best = nd;
-                }
-              }
-              if (best + 0.5 <= maxEta * 1.6) {
-                additions.push([key, Math.round((best + 0.5) * 10) / 10]);
+          // 只访问可达道路周围的八邻格。接驳点不能继续中转，也不能覆盖道路自身的 ETA。
+          const additions = new Map<number, number>();
+          for (const nodeId of res.reached) {
+            const flat = graph.flatOf[nodeId];
+            const rx = flat % size, ry = Math.floor(flat / size);
+            const roadEta = etaCache.get(`${rx},${ry}`);
+            if (roadEta === undefined || roadEta + 0.5 > maxEta * 1.6) continue;
+            const eta = Math.round((roadEta + 0.5) * 10) / 10;
+            for (let ny = Math.max(0, ry - 1); ny <= Math.min(size - 1, ry + 1); ny++) {
+              for (let nx = Math.max(0, rx - 1); nx <= Math.min(size - 1, rx + 1); nx++) {
+                const target = ny * size + nx;
+                if (distByFlat[target] <= maxEta * 1.6) continue;
+                const neighbor = grid[ny]?.[nx];
+                if (!neighbor || neighbor.building.type === 'water') continue;
+                if (eta < (additions.get(target) ?? Infinity)) additions.set(target, eta);
               }
             }
           }
-          for (let i = 0; i < additions.length; i++) {
-            etaCache.set(additions[i][0], additions[i][1]);
+          for (const [flat, eta] of additions) {
+            etaCache.set(`${flat % size},${Math.floor(flat / size)}`, eta);
           }
         }
       }

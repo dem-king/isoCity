@@ -565,7 +565,7 @@ input[type="number"]:focus {
   }
   
   /* Dialogs on mobile */
-  [role="dialog"] {
+  [role="dialog"]:not([data-fullscreen]) {
     max-width: calc(100vw - 16px) !important;
     max-height: calc(100vh - 32px) !important;
     margin: 8px;

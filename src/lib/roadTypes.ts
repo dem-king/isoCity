@@ -7,6 +7,7 @@
 
 import type { BuildingType } from '@/games/isocity/types/buildings';
 import type { Tool } from '@/games/isocity/types/game';
+import { getGateAxis, isPedestrianGateType, isVehicleGateType, type DecorOrientation } from '@/games/isocity/types/orientation';
 
 export type RoadBuildingType =
   | 'road'
@@ -194,9 +195,10 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     capacity: 10,
   },
   road_ramp: {
-    baseColor: '#3c3f44',
+    // 匝道 = 单向单车道 + 硬路肩，宽度约为高速全宽的一半（几何由 drawRampTile 按此比例绘制）
+    baseColor: '#3c4046',
     baseStroke: '#2a2d31',
-    laneWidthRatio: 0.15,
+    laneWidthRatio: 0.2,
     motor: true,
     bike: false,
     sidewalk: false,
@@ -293,9 +295,9 @@ export const ROAD_DIRECTION_OFFSETS: Record<RoadDirection, { dx: number; dy: num
 /** 按坐标取建筑类型（越界返回 null） */
 export type BuildingTypeLookup = (gridX: number, gridY: number) => BuildingType | string | null | undefined;
 
-/** 是否属于路网地块（任意道路 + 桥） */
+/** 是否属于路网地块（任意道路 + 桥 + 可通行门道） */
 function isRoadLikeType(type: BuildingType | string | null | undefined): boolean {
-  return !!type && (isRoadType(type) || type === 'bridge');
+  return !!type && (isRoadType(type) || type === 'bridge' || isVehicleGateType(type) || isPedestrianGateType(type));
 }
 
 /**
@@ -310,7 +312,13 @@ export function areRoadsConnected(
   a: BuildingType | string | null | undefined,
   b: BuildingType | string | null | undefined
 ): boolean {
-  return isRoadLikeType(a) && isRoadLikeType(b);
+  if (!isRoadLikeType(a) || !isRoadLikeType(b)) return false;
+  // 纯人行门禁只与慢行道/门禁衔接，不并入机动车道（避免机动车从人行闸机穿行）
+  const aPedOnly = isPedestrianGateType(a) && !isVehicleGateType(a);
+  const bPedOnly = isPedestrianGateType(b) && !isVehicleGateType(b);
+  if (aPedOnly && !(isSlowRoadType(b) || bPedOnly)) return false;
+  if (bPedOnly && !(isSlowRoadType(a) || aPedOnly)) return false;
+  return true;
 }
 
 /**
@@ -320,18 +328,23 @@ export function areRoadsConnected(
  * 只有收头、拐角或垂直穿越才算。否则沿着一条路再铺一条自行车道，
  * 每一格都会变成三岔路口，整条路长满红绿灯和斑马线。
  *
- * 判定方法：一快一慢相邻时，看慢行道在垂直于相邻方向的轴上是否还有慢行道延续
+ * 判定方法：一快一慢或两条慢行道相邻时，沿垂直于相邻方向的轴看两格的两侧
  * （相邻方向为东西向 → 看南北两侧；相邻方向为南北向 → 看东西两侧）：
- *  - 有 → 慢行道正沿着那个方向从旁边经过，不接入；
- *  - 没有 → 慢行道在这一格收头 / 孤立支路，正常接入。
- * 两条慢行道相邻时，只有双方都在垂直方向延续才算并排经过。
+ *  - 两条慢行道：只要任意一格在两侧都有慢行道延续，就说明它正夹在并排的车道中间，
+ *    不接入；两格都只在其中一侧有延续（直行的同一条车道、2 格宽的并排车道各自内部，
+ *    或一南一北错开的台阶式拐弯）才真正接上。
+ *  - 一快一慢：慢行道在某一侧有慢行道延续，且快车道在**同一侧**也延续 → 正并排经过，
+ *    不接入；快车道没有在同一侧延续（收头 / 拐走）→ 正常接上。
+ * 只看“慢行道在垂直轴上还有没有延续”会把台阶弯（一截朝北、一截朝南）误判成并排经过，
+ * 导致拐角处两格都不画连接臂、路面断开，所以必须比较延续发生在哪一侧。
  */
 export function connectsToRoad(
   selfType: BuildingType | string,
   selfX: number,
   selfY: number,
   dir: RoadDirection,
-  getTypeAt: BuildingTypeLookup
+  getTypeAt: BuildingTypeLookup,
+  getOrientationAt?: (x: number, y: number) => DecorOrientation | undefined
 ): boolean {
   const off = ROAD_DIRECTION_OFFSETS[dir];
   const nx = selfX + off.dx;
@@ -339,22 +352,58 @@ export function connectsToRoad(
   const neighborType = getTypeAt(nx, ny);
   if (!areRoadsConnected(selfType, neighborType)) return false;
 
+  // 门道只沿自身通道轴向接路，垂直方向不画连接臂（门是卡在路上的，不是十字路口）
+  if (getOrientationAt) {
+    const selfOrient = getOrientationAt(selfX, selfY);
+    if (selfOrient !== undefined) {
+      const axis = getGateAxis(selfOrient);
+      if (axis === 'ns' && (dir === 'east' || dir === 'west')) return false;
+      if (axis === 'ew' && (dir === 'north' || dir === 'south')) return false;
+    }
+    const neighborOrient = getOrientationAt(nx, ny);
+    if (neighborOrient !== undefined) {
+      const axis = getGateAxis(neighborOrient);
+      const reverse = dir === 'north' ? 'south' : dir === 'south' ? 'north' : dir === 'east' ? 'west' : 'east';
+      if (axis === 'ns' && (reverse === 'east' || reverse === 'west')) return false;
+      if (axis === 'ew' && (reverse === 'north' || reverse === 'south')) return false;
+    }
+  }
+
   const selfSlow = isSlowRoadType(selfType);
   const neighborSlow = isSlowRoadType(neighborType);
   if (!selfSlow && !neighborSlow) return true; // 机动车道之间：保持原有行为
 
-  const adjacencyIsHorizontal = dir === 'east' || dir === 'west';
-  const hasSlowSide = (x: number, y: number): boolean =>
-    adjacencyIsHorizontal
-      ? isSlowRoadType(getTypeAt(x - 1, y)) || isSlowRoadType(getTypeAt(x + 1, y))
-      : isSlowRoadType(getTypeAt(x, y - 1)) || isSlowRoadType(getTypeAt(x, y + 1));
+  // 相邻方向为东西向（dir 为 east/west）时，垂直轴是 x 轴；南北向时是 y 轴
+  const sidesAlongX = dir === 'east' || dir === 'west';
+  const sideNeighborType = (x: number, y: number, side: -1 | 1): BuildingType | string | null | undefined =>
+    sidesAlongX ? getTypeAt(x + side, y) : getTypeAt(x, y + side);
+  const countSlowSides = (x: number, y: number): number =>
+    Number(isSlowRoadType(sideNeighborType(x, y, -1))) +
+    Number(isSlowRoadType(sideNeighborType(x, y, 1)));
 
   if (selfSlow && neighborSlow) {
-    return !(hasSlowSide(selfX, selfY) && hasSlowSide(nx, ny));
+    const selfSlowSides = countSlowSides(selfX, selfY);
+    const neighborSlowSides = countSlowSides(nx, ny);
+    if (selfSlowSides > 0 && neighborSlowSides > 0) {
+      // 两侧都有延续的一格 = 正夹在并排车道中间，不接入；
+      // 两格都只单侧延续 = 同一条车道（含台阶弯、2 格宽绿道的各自车道），接上
+      return selfSlowSides === 1 && neighborSlowSides === 1;
+    }
+    return true;
   }
 
-  // 一快一慢：只看慢行道那一格是否在垂直方向上继续延伸
+  // 一快一慢：只看慢行道延续的那一侧，快车道是否也在同一侧继续延伸
   const slowX = selfSlow ? selfX : nx;
   const slowY = selfSlow ? selfY : ny;
-  return !hasSlowSide(slowX, slowY);
+  const fastX = selfSlow ? nx : selfX;
+  const fastY = selfSlow ? ny : selfY;
+  for (const side of [-1, 1] as const) {
+    if (
+      isSlowRoadType(sideNeighborType(slowX, slowY, side)) &&
+      isRoadLikeType(sideNeighborType(fastX, fastY, side))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

@@ -10,10 +10,22 @@ import { Building, BuildingType } from '@/types/game';
 import { SpritePack, getActiveSpritePack, getDefaultBuildingStylePack, getPackForBuilding, getSpriteCoords } from '@/lib/renderConfig';
 import { getBuildingSize, requiresWaterAdjacency } from '@/lib/simulation';
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
+import { getOrientedMirror } from '@/games/isocity/types/orientation';
+import { getBuildingCalibration, getCellCalibration } from './spriteCalibration';
+import { getOrLoadSprite } from './imageLoader';
+import { getViewBuildingSize, type ViewRotation } from './viewRotation';
+import { groundSeed, isLandscapeTree } from './groundMaterials';
 
 // ============================================================================
 // Types
 // ============================================================================
+
+/** 豪宅图集逐行裁剪框的基准素材高度（mansionsRowBounds 的像素坐标基于 2048px 高的原图） */
+const MANSION_ROW_BOUND_BASE_HEIGHT = 2048;
+
+type SpriteBuilding = Pick<Building,
+  'type' | 'level' | 'constructionProgress' | 'abandoned' | 'flipped' | 'style' | 'orientation'
+>;
 
 /** Result of sprite source selection */
 export interface SpriteSourceResult {
@@ -45,12 +57,14 @@ export interface SpritePositioning {
   destWidth: number;
   /** Destination height */
   destHeight: number;
+  /** 以占地中心线镜像，避免翻转带有不对称留白的素材时发生位移。 */
+  centerX: number;
 }
 
 /** Full sprite render info combining source, coords, and positioning */
 export interface SpriteRenderInfo {
   source: SpriteSourceResult;
-  coords: SpriteCoords | null;
+  coords: SpriteCoords;
   positioning: SpritePositioning;
   /** Whether the sprite should be horizontally flipped */
   shouldFlip: boolean;
@@ -100,7 +114,7 @@ export function hasBuildingSprite(
  */
 export function selectSpriteSource(
   buildingType: BuildingType,
-  building: Building,
+  building: SpriteBuilding,
   tileX: number,
   tileY: number,
   activePack: SpritePack = getActiveSpritePack()
@@ -518,13 +532,29 @@ export function calculateSpriteCoords(
     };
   }
 
-  // Mansion variants (same crops as modern apartment_high)
+  // Mansion variants (alternate mansion designs)
   if (variantType === 'mansion' && variant) {
     const mansionsCols = activePack.mansionsCols || 5;
-    const mansionsRows = activePack.mansionsRows || 7;
     const tileWidth = Math.floor(sheetWidth / mansionsCols);
+
+    // 优先使用逐行实测的裁剪框：图集行距不均，均分网格会切掉底座/串行。
+    const rowBound = activePack.mansionsRowBounds?.[variant.row];
+    if (rowBound) {
+      const scale = sheetHeight / MANSION_ROW_BOUND_BASE_HEIGHT;
+      const sourceY = Math.max(0, Math.round(rowBound.y * scale));
+      const sourceH = Math.max(1, Math.min(Math.round(rowBound.h * scale), sheetHeight - sourceY));
+      return {
+        sx: variant.col * tileWidth,
+        sy: sourceY,
+        sw: tileWidth,
+        sh: sourceH,
+      };
+    }
+
+    // 兜底：规则网格裁剪（未提供 rowBounds 的素材）
+    const mansionsRows = activePack.mansionsRows || 6;
     const tileHeight = Math.floor(sheetHeight / mansionsRows);
-    
+
     // Extend height to capture full building (1.05 base + 0.15 for bottom).
     // Clamp to the sheet bottom: the last row would otherwise sample past the
     // image edge, which makes the browser scale the clipped source into the
@@ -615,7 +645,7 @@ export function calculateSpriteCoords(
 export function calculateSpriteScale(
   buildingType: BuildingType,
   source: SpriteSourceResult,
-  building: Building,
+  building: SpriteBuilding,
   activePack: SpritePack = getActiveSpritePack()
 ): number {
   const { variantType, variant } = source;
@@ -739,7 +769,7 @@ export function calculateSpriteScale(
 export function calculateSpriteOffsets(
   buildingType: BuildingType,
   source: SpriteSourceResult,
-  building: Building,
+  building: SpriteBuilding,
   activePack: SpritePack = getActiveSpritePack()
 ): { vertical: number; horizontal: number } {
   const { variantType, variant } = source;
@@ -877,6 +907,89 @@ export function calculateSpriteOffsets(
 }
 
 // ============================================================================
+// Auto-Snap Calibration (建筑和装饰素材自动吸附)
+// ============================================================================
+
+export interface CalibratedAnchorFraction {
+  /** 落地点锚在目标绘制矩形内的横向归一化位置（0 = 左边缘，1 = 右边缘） */
+  fracX: number;
+  /** 落地点锚在目标绘制矩形内的纵向归一化位置（0 = 上边缘，1 = 下边缘） */
+  fracY: number;
+  /** 底座占绘制框宽度的比例，用于限制过大的建筑。 */
+  footprintFraction?: number;
+  /** 主体上下界以外的邻行碎片不参与绘制。 */
+  contentY?: { top: number; bottom: number };
+}
+
+/**
+ * 取实际裁剪框内的地面锚点。普通建筑按等距底座校准，装饰按轮廓或指定锚点校准。
+ *
+ * 需要与道路对齐的门架、尚未加载或无法分析的精灵图，回退到配置的偏移。
+ */
+export function getCalibratedAnchorFraction(
+  buildingType: BuildingType,
+  source: SpriteSourceResult,
+  coords: SpriteCoords,
+  sheetWidth: number,
+  sheetHeight: number,
+  activePack: SpritePack = getActiveSpritePack()
+): CalibratedAnchorFraction | null {
+  if (source.variantType !== 'extra') {
+    const base = getBuildingCalibration(source.source, coords, buildingType === 'tree');
+    if (!base) return null;
+    return {
+      fracX: base.anchorX / coords.sw,
+      fracY: base.anchorY / coords.sh,
+      footprintFraction: base.footprintWidth && base.footprintWidth / coords.sw,
+      contentY: {
+        top: Math.max(0, base.minY - 3),
+        bottom: Math.min(coords.sh, base.maxY + 4),
+      },
+    };
+  }
+  if (!source.variant || !source.extraSheetId) return null;
+
+  const sheet = activePack.extraSheets?.find((s) => s.id === source.extraSheetId);
+  if (!sheet) return null;
+
+  const cols = sheet.cols || 5;
+  const rows = sheet.rows || 6;
+  const cellW = Math.floor(sheetWidth / cols);
+  const cellH = Math.floor(sheetHeight / rows);
+  if (cellW <= 0 || cellH <= 0 || coords.sw <= 0 || coords.sh <= 0) return null;
+
+  const crop = sheet.crops?.[buildingType];
+
+  // 锚点用单元格坐标记录，这里换算到「实际绘制的裁剪矩形」（inset / crop 之后）内的比例
+  const cellX = source.variant.col * cellW;
+  const cellY = source.variant.row * cellH;
+
+  // 手填覆盖优先：少数轮廓（如层叠花塔这类「宽口窄底」的盆器）像素启发式会误判落地点，
+  // 用 definitions 里声明的单元格归一化锚点直接定位，不再走像素校准。
+  const override = sheet.anchors?.[buildingType];
+  const calibration = override ? {
+    anchorX: override.x * cellW, anchorY: override.y * cellH, mode: 'manual',
+  } : getCellCalibration(sheet.src, {
+    cols,
+    rows,
+    row: source.variant.row,
+    col: source.variant.col,
+    insetRatio: sheet.insetRatio ?? 0,
+    cropTop: crop?.top ?? 0,
+    cropBottom: crop?.bottom ?? 0,
+  });
+  if (!calibration || calibration.mode === 'frame') return null;
+
+  const fracX = (cellX + calibration.anchorX - coords.sx) / coords.sw;
+  const fracY = (cellY + calibration.anchorY - coords.sy) / coords.sh;
+  if (!Number.isFinite(fracX) || !Number.isFinite(fracY)) return null;
+  return {
+    fracX: Math.min(1, Math.max(0, fracX)),
+    fracY: Math.min(1, Math.max(0, fracY)),
+  };
+}
+
+// ============================================================================
 // Combined Sprite Render Info
 // ============================================================================
 
@@ -886,7 +999,7 @@ export function calculateSpriteOffsets(
  */
 export function getSpriteRenderInfo(
   buildingType: BuildingType,
-  building: Building,
+  building: SpriteBuilding,
   tileX: number,
   tileY: number,
   screenX: number,
@@ -896,65 +1009,56 @@ export function getSpriteRenderInfo(
   options: {
     hasAdjacentRoad?: boolean;
     shouldFlipForRoad?: boolean;
+    viewRotation?: ViewRotation;
+    source?: SpriteSourceResult;
   } = {},
   activePack: SpritePack = getPackForBuilding(building)
 ): SpriteRenderInfo | null {
-  // Select sprite source
-  const source = selectSpriteSource(buildingType, building, tileX, tileY, activePack);
-  
-  // Calculate coordinates
+  const source = options.source ?? selectSpriteSource(buildingType, building, tileX, tileY, activePack);
   const coords = calculateSpriteCoords(buildingType, source, sheetWidth, sheetHeight, activePack);
-  if (!coords) {
-    return null;
-  }
-  
-  // Calculate scale
-  const scaleMultiplier = calculateSpriteScale(buildingType, source, building, activePack);
-  
-  // Calculate offsets
-  const offsets = calculateSpriteOffsets(buildingType, source, building, activePack);
-  
-  // Calculate destination size
+  if (!coords || coords.sw <= 0 || coords.sh <= 0) return null;
+
+  const { width, height } = getViewBuildingSize(buildingType, options.viewRotation ?? 0);
   const w = TILE_WIDTH;
   const h = TILE_HEIGHT;
-  const destWidth = w * 1.2 * scaleMultiplier;
-  const aspectRatio = coords.sh / coords.sw;
-  const destHeight = destWidth * aspectRatio;
-  
-  // Calculate position
-  const buildingSize = getBuildingSize(buildingType);
-  const isMultiTile = buildingSize.width > 1 || buildingSize.height > 1;
-  
-  let drawPosX = screenX;
-  let drawPosY = screenY;
-  
-  if (isMultiTile) {
-    const frontmostOffsetX = buildingSize.width - 1;
-    const frontmostOffsetY = buildingSize.height - 1;
-    const screenOffsetX = (frontmostOffsetX - frontmostOffsetY) * (w / 2);
-    const screenOffsetY = (frontmostOffsetX + frontmostOffsetY) * (h / 2);
-    drawPosX = screenX + screenOffsetX;
-    drawPosY = screenY + screenOffsetY;
-  }
-  
-  // Apply offsets
-  const drawX = drawPosX + w / 2 - destWidth / 2 + offsets.horizontal * w;
-  
-  let verticalPush: number;
-  if (isMultiTile) {
-    const footprintDepth = buildingSize.width + buildingSize.height - 2;
-    verticalPush = footprintDepth * h * 0.25;
+  const centerX = screenX + w / 2 + (width - height) * w / 4;
+  const centerY = screenY + (width + height) * h / 4;
+  const anchor = getCalibratedAnchorFraction(buildingType, source, coords, sheetWidth, sheetHeight, activePack);
+  // 只缩放有落地点的树，保持根部固定。花境和绿篱须等宽才能连续拼接。
+  const treeScale = anchor && isLandscapeTree(buildingType)
+    ? 0.94 + (groundSeed(tileX, tileY) >>> 28) * 0.008 : 1;
+  const preferredWidth = w * 1.2 * calculateSpriteScale(buildingType, source, building, activePack) * treeScale;
+  const destWidth = anchor?.footprintFraction
+    ? Math.min(preferredWidth, (width + height) * w / 2 / anchor.footprintFraction)
+    : preferredWidth;
+  const scale = destWidth / coords.sw;
+  let drawX: number;
+  let drawY: number;
+  if (anchor) {
+    drawX = centerX - anchor.fracX * destWidth;
+    drawY = centerY - anchor.fracY * coords.sh * scale;
+    if (anchor.contentY) {
+      // 去掉上下行串入的碎片，同时补偿目标位置，保持已校准的底座不动。
+      const { top, bottom } = anchor.contentY;
+      coords.sy += top;
+      coords.sh = bottom - top;
+      drawY += top * scale;
+    }
   } else {
-    verticalPush = destHeight * 0.15;
+    // 门架、手调素材和无法读取像素的图集保留原来的偏移。
+    const offsets = calculateSpriteOffsets(buildingType, source, building, activePack);
+    const depth = width + height - 2;
+    const destHeight = coords.sh * scale;
+    const push = depth > 0 ? depth * h / 4 : destHeight * 0.15;
+    drawX = centerX - destWidth / 2 + offsets.horizontal * w;
+    drawY = screenY + (width + height) * h / 2 - destHeight + push + offsets.vertical * h;
   }
-  verticalPush += offsets.vertical * h;
-  
-  const drawY = drawPosY + h - destHeight + verticalPush;
-  
-  // Determine flip - waterfront assets should never be mirrored
+  // Determine flip - waterfront / decor assets should never be mirrored
   const isWaterfrontAsset = requiresWaterAdjacency(buildingType);
   const shouldRoadMirror = (() => {
     if (isWaterfrontAsset) return false;
+    // 装饰素材保持原始朝向：镜像会让招牌文字反转、朝向语义颠倒
+    if (source.variantType === 'extra') return false;
     
     if (options.hasAdjacentRoad) {
       return options.shouldFlipForRoad ?? false;
@@ -965,7 +1069,8 @@ export function getSpriteRenderInfo(
   })();
   
   const baseFlipped = building.flipped === true;
-  const shouldFlip = baseFlipped !== shouldRoadMirror;
+  const orientedMirror = getOrientedMirror(buildingType, building.orientation, options.viewRotation);
+  const shouldFlip = orientedMirror !== undefined ? orientedMirror : (baseFlipped !== shouldRoadMirror);
   
   return {
     source,
@@ -974,8 +1079,43 @@ export function getSpriteRenderInfo(
       drawX,
       drawY,
       destWidth,
-      destHeight,
+      destHeight: coords.sh * scale,
+      centerX,
     },
     shouldFlip,
   };
+}
+
+/** 正式绘制和放置预览共用世界坐标选图、占地定位及镜像。 */
+export function drawBuildingSprite(
+  ctx: CanvasRenderingContext2D,
+  building: SpriteBuilding,
+  world: { x: number; y: number },
+  screenX: number,
+  screenY: number,
+  pack: SpritePack,
+  viewRotation: ViewRotation,
+  road?: { hasAdjacentRoad: boolean; shouldFlipForRoad: boolean } | null,
+): boolean {
+  const source = selectSpriteSource(building.type, building, world.x, world.y, pack);
+  const sheet = getOrLoadSprite(source.source);
+  if (!sheet) return false;
+  const info = getSpriteRenderInfo(
+    building.type, building, world.x, world.y, screenX, screenY,
+    sheet.width, sheet.height,
+    { source, viewRotation, hasAdjacentRoad: road?.hasAdjacentRoad, shouldFlipForRoad: road?.shouldFlipForRoad },
+    pack
+  );
+  if (!info) return false;
+
+  const { sx, sy, sw, sh } = info.coords;
+  const { drawX, drawY, destWidth, destHeight, centerX } = info.positioning;
+  if (info.shouldFlip) {
+    ctx.save();
+    ctx.translate(2 * centerX, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(sheet, sx, sy, sw, sh, drawX, drawY, destWidth, destHeight);
+  if (info.shouldFlip) ctx.restore();
+  return true;
 }

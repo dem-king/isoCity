@@ -64,6 +64,8 @@ const DECOR_PLACEHOLDER_COLORS: Record<DecorCategory, PlaceholderColor> = {
   street: { top: '#d6d3d1', left: '#a8a29e', right: '#e7e5e4', height: 0.45 },
   nature: { top: '#86efac', left: '#4ade80', right: '#bbf7d0', height: 0.7 },
   vendor: { top: '#fdba74', left: '#fb923c', right: '#fed7aa', height: 0.5 },
+  community: { top: '#e2c8a4', left: '#c49a6c', right: '#f2e2cc', height: 0.6 },
+  fence: { top: '#d8cbb8', left: '#a58e72', right: '#efe3d0', height: 0.4 },
 };
 
 for (const definition of DECOR_DEFINITION_LIST) {

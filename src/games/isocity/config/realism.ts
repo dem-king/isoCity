@@ -171,7 +171,8 @@ const BASE_CONFIG: RealismConfig = {
     power: 0,
     water: 0,
   },
-  speedIntervalMs: { 1: 400, 2: 150, 3: 50 },
+  // 每个游戏日仍为 96 tick，三个档位分别用时 192、96、48 秒。
+  speedIntervalMs: { 1: 2000, 2: 1000, 3: 500 },
 
   tripAggregationDivisor: 110,
   maxActiveTrips: 260,

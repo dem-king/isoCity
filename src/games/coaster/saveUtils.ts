@@ -1,6 +1,7 @@
 import { compressToUTF16, decompressFromUTF16 } from 'lz-string';
 import { GameState } from '@/games/coaster/types';
 import { serializeAndCompressAsync } from '@/lib/saveWorkerManager';
+import { saveGet, saveRemove, saveSet } from '@/lib/saveStorage';
 
 export const COASTER_AUTOSAVE_KEY = 'coaster-tycoon-state';
 export const COASTER_SAVED_PARKS_INDEX_KEY = 'coaster-saved-parks-index';
@@ -39,7 +40,7 @@ export function buildSavedParkMeta(state: GameState, savedAt: number = Date.now(
 export function readSavedParksIndex(): SavedParkMeta[] {
   if (typeof window === 'undefined') return [];
   try {
-    const saved = localStorage.getItem(COASTER_SAVED_PARKS_INDEX_KEY);
+    const saved = saveGet(COASTER_SAVED_PARKS_INDEX_KEY);
     if (!saved) return [];
     const parsed = JSON.parse(saved);
     return Array.isArray(parsed) ? (parsed as SavedParkMeta[]) : [];
@@ -51,7 +52,7 @@ export function readSavedParksIndex(): SavedParkMeta[] {
 export function writeSavedParksIndex(parks: SavedParkMeta[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(COASTER_SAVED_PARKS_INDEX_KEY, JSON.stringify(parks));
+    saveSet(COASTER_SAVED_PARKS_INDEX_KEY, JSON.stringify(parks));
   } catch {
     // Ignore storage failures (quota, privacy mode, etc.)
   }
@@ -92,7 +93,7 @@ export function removeSavedParkMeta(id: string, parks?: SavedParkMeta[]): SavedP
 export function loadCoasterStateFromStorage(key: string): GameState | null {
   if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(key);
+    const saved = saveGet(key);
     if (!saved) return null;
     let jsonString = decompressFromUTF16(saved);
     if (!jsonString || !jsonString.startsWith('{')) {
@@ -116,7 +117,7 @@ export function saveCoasterStateToStorage(key: string, state: GameState): boolea
   if (typeof window === 'undefined') return false;
   try {
     const compressed = compressToUTF16(JSON.stringify(state));
-    localStorage.setItem(key, compressed);
+    saveSet(key, compressed);
     return true;
   } catch {
     return false;
@@ -131,7 +132,7 @@ export async function saveCoasterStateToStorageAsync(key: string, state: GameSta
   if (typeof window === 'undefined') return false;
   try {
     const compressed = await serializeAndCompressAsync(state);
-    localStorage.setItem(key, compressed);
+    saveSet(key, compressed);
     return true;
   } catch {
     return false;
@@ -141,7 +142,7 @@ export async function saveCoasterStateToStorageAsync(key: string, state: GameSta
 export function deleteCoasterStateFromStorage(key: string): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem(key);
+    saveRemove(key);
   } catch {
     // Ignore storage failures
   }

@@ -17,8 +17,9 @@
 // where N1 = gridSize - 1.
 // ============================================================================
 
-import { BuildingType, Tile } from '@/types/game';
+import { Building, BuildingType, Tile } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
+import { isCarRoadType } from '@/lib/roadTypes';
 import type { CarDirection } from './types';
 
 export type ViewRotation = 0 | 1 | 2 | 3;
@@ -90,6 +91,27 @@ export function viewToWorld(
   }
 }
 
+/** Top-left of the rotated footprint, using world-space width and height. */
+export function worldToViewOrigin(
+  x: number, y: number, width: number, height: number,
+  gridSize: number, rotation: ViewRotation = currentRotation
+): { x: number; y: number } {
+  const first = worldToView(x, y, gridSize, rotation);
+  if (rotation === 0 || (width === 1 && height === 1)) return first;
+  // Quarter turns keep the footprint axis-aligned, so two opposite corners suffice.
+  const last = worldToView(x + width - 1, y + height - 1, gridSize, rotation);
+  return { x: Math.min(first.x, last.x), y: Math.min(first.y, last.y) };
+}
+
+/** Recover the world origin from the view origin and the footprint's view-space size. */
+export function viewToWorldOrigin(
+  x: number, y: number, width: number, height: number,
+  gridSize: number, rotation: ViewRotation = currentRotation
+): { x: number; y: number } {
+  if (rotation === 0 || (width === 1 && height === 1)) return viewToWorld(x, y, gridSize, rotation);
+  return worldToViewOrigin(x, y, width, height, gridSize, normalizeViewRotation(-rotation));
+}
+
 // World-space step vectors for each cardinal direction (matches utils.ts).
 const DIRECTION_STEP: Record<CarDirection, { x: number; y: number }> = {
   north: { x: -1, y: 0 },
@@ -152,6 +174,64 @@ export function getViewBuildingSize(
 // renderer a rotated copy of the grid: tile positions are view coordinates and
 // multi-tile building payloads are moved to the view-space corner of their
 // footprint. All adjacency logic then works untouched in view space.
+//
+// A few payloads store a WORLD-space axis/flow that the renderer reads as-is:
+//   - bridge tiles: bridgeOrientation ('ns'/'ew'), bridgePosition ('start'/'end')
+//     and bridgeIndex (ordering along the deck).
+//   - one-way roads: `flipped` reverses the flow relative to the tile axis.
+// These are re-expressed in view space on the proxy buildings (world data is
+// never mutated), otherwise quarter-turn views draw bridge decks across the
+// wrong axis (broken "staircase" bridge detached from both roads) and point
+// one-way arrows backwards.
+
+/**
+ * True when a world-space axis runs in the opposite direction in view space,
+ * i.e. its "start" tile ends up at the far end of the view-space axis.
+ *   rot 1: world y ('ew') flips;  rot 3: world x ('ns') flips;  rot 2: both flip.
+ */
+function isAxisReversedInView(worldAxis: 'ns' | 'ew', rotation: ViewRotation): boolean {
+  if (rotation === 2) return true;
+  if (rotation === 1) return worldAxis === 'ew';
+  if (rotation === 3) return worldAxis === 'ns';
+  return false;
+}
+
+/** Clone a bridge building with its deck metadata re-expressed in view space. */
+function toViewBridgeBuilding(building: Building, rotation: ViewRotation): Building {
+  const out: Building = { ...building };
+  const worldOrientation = building.bridgeOrientation;
+
+  // Quarter turns swap the grid axes
+  if (rotation === 1 || rotation === 3) {
+    if (worldOrientation === 'ns') out.bridgeOrientation = 'ew';
+    else if (worldOrientation === 'ew') out.bridgeOrientation = 'ns';
+  }
+
+  if (worldOrientation && isAxisReversedInView(worldOrientation, rotation)) {
+    if (building.bridgePosition === 'start') out.bridgePosition = 'end';
+    else if (building.bridgePosition === 'end') out.bridgePosition = 'start';
+    const span = building.bridgeSpan;
+    const index = building.bridgeIndex;
+    if (typeof span === 'number' && typeof index === 'number') {
+      out.bridgeIndex = span - 1 - index;
+    }
+  }
+  return out;
+}
+
+/** World-space axis of a one-way road tile, matching getOneWayAxis in utils.ts. */
+function getWorldOneWayAxis(worldGrid: Tile[][], gridSize: number, wx: number, wy: number): 'ns' | 'ew' {
+  const isMotorRoadAt = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
+    const building = worldGrid[y]?.[x]?.building;
+    if (!building) return false;
+    if (building.type === 'bridge') return building.bridgeTrackType !== 'rail';
+    return isCarRoadType(building.type);
+  };
+  const ns = isMotorRoadAt(wx - 1, wy) || isMotorRoadAt(wx + 1, wy);
+  const ew = isMotorRoadAt(wx, wy - 1) || isMotorRoadAt(wx, wy + 1);
+  return ns && !ew ? 'ns' : ew && !ns ? 'ew' : 'ns';
+}
 
 let cachedViewGridSource: Tile[][] | null = null;
 let cachedViewGridRotation: ViewRotation = 0;
@@ -180,9 +260,27 @@ export function buildViewGrid(
     for (let vx = 0; vx < gridSize; vx++) {
       const world = viewToWorld(vx, vy, gridSize, rotation);
       const src = worldGrid[world.y]?.[world.x];
-      // Shallow proxy: keeps the building reference (so live state such as
-      // construction progress / fire is shared) but carries view coordinates.
-      row[vx] = src ? { ...src, x: vx, y: vy } : src;
+      // Shallow proxy: shares the tile payload (so live state such as
+      // construction progress / fire stays live) but carries view coordinates.
+      // Bridges / one-way roads get a view-space clone of their building below.
+      const proxy: Tile | undefined = src ? { ...src, x: vx, y: vy } : src;
+      if (proxy) {
+        const type = proxy.building.type;
+        if (type === 'bridge') {
+          // Deck orientation / tower order live in world space
+          proxy.building = toViewBridgeBuilding(proxy.building, rotation);
+        } else if (type === 'road_oneway') {
+          // Flow direction is stored relative to the world axis: when that axis
+          // runs backwards in view space the arrow must flip as well.
+          const worldAxis = getWorldOneWayAxis(worldGrid, gridSize, world.x, world.y);
+          const wasFlipped = proxy.building.flipped === true;
+          const isFlippedInView = wasFlipped !== isAxisReversedInView(worldAxis, rotation);
+          if (isFlippedInView !== wasFlipped) {
+            proxy.building = { ...proxy.building, flipped: isFlippedInView };
+          }
+        }
+      }
+      row[vx] = proxy;
     }
     view[vy] = row;
   }
@@ -201,11 +299,7 @@ export function buildViewGrid(
       if (size.width <= 1 && size.height <= 1) continue;
 
       const c0 = worldToView(wx, wy, gridSize, rotation);
-      const c1 = worldToView(wx + size.width - 1, wy, gridSize, rotation);
-      const c2 = worldToView(wx, wy + size.height - 1, gridSize, rotation);
-      const c3 = worldToView(wx + size.width - 1, wy + size.height - 1, gridSize, rotation);
-      const minVx = Math.min(c0.x, c1.x, c2.x, c3.x);
-      const minVy = Math.min(c0.y, c1.y, c2.y, c3.y);
+      const { x: minVx, y: minVy } = worldToViewOrigin(wx, wy, size.width, size.height, gridSize, rotation);
 
       if (minVx === c0.x && minVy === c0.y) continue;
 

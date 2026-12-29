@@ -1,8 +1,9 @@
 import React, { useCallback, useRef } from 'react';
-import { Bus, Car, CarDirection, EmergencyVehicle, EmergencyVehicleType, Pedestrian, PedestrianDestType, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
+import { Bus, Car, CarDirection, EmergencyVehicle, EmergencyVehicleType, Pedestrian, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { BUS_COLORS, BUS_MIN_POPULATION, BUS_MIN_ZOOM, BUS_SPEED_MAX, BUS_SPEED_MIN, BUS_SPAWN_INTERVAL_MAX, BUS_SPAWN_INTERVAL_MIN, BUS_STOP_DURATION_MAX, BUS_STOP_DURATION_MIN, CAR_COLORS, CAR_MIN_ZOOM, CAR_MIN_ZOOM_MOBILE, DIRECTION_META, MAX_BUSES, MAX_BUSES_MOBILE, PEDESTRIAN_MAX_COUNT, PEDESTRIAN_MAX_COUNT_MOBILE, PEDESTRIAN_MIN_ZOOM, PEDESTRIAN_MIN_ZOOM_MOBILE, PEDESTRIAN_ROAD_TILE_DENSITY, PEDESTRIAN_ROAD_TILE_DENSITY_MOBILE, PEDESTRIAN_SPAWN_BATCH_SIZE, PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE, PEDESTRIAN_SPAWN_INTERVAL, PEDESTRIAN_SPAWN_INTERVAL_MOBILE, VEHICLE_FAR_ZOOM_THRESHOLD } from './constants';
 import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, findPathForMode, getDirectionToTile, gridToScreen } from './utils';
-import { findBusStops, findResidentialBuildings, findPedestrianDestinations, findStations, findFires, findRecreationAreas, findEnterableBuildings, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
+import { findBusStops, findStations, findFires, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
+import { getPedestrianCandidates } from './pedestrianCandidates';
 import { drawPedestrians as drawPedestriansUtil } from './drawPedestrians';
 import { BuildingType, Tile } from '@/types/game';
 import {
@@ -13,7 +14,28 @@ import {
 } from './trafficSystem';
 import { isRailroadCrossing, shouldStopAtCrossing } from './railSystem';
 import { isRoadType } from '@/lib/roadTypes';
-import { CrimeType, getRandomCrimeType, getCrimeDuration } from './incidentData';
+import { getBuildingSize } from '@/lib/simulation';
+import {
+  FIRE_SCENE_LINGER_SECONDS,
+  FIRE_TRUCK_POWER,
+  FIRE_TRUCK_WATER_SECONDS,
+  MAX_TRUCKS_PER_STATION,
+  clearAllFireSuppression,
+  clearTruckFireSuppression,
+  fireTruckDemand,
+  setTruckFireSuppression,
+} from '@/games/isocity/realism/fireCombat';
+import { getRandomCrimeType, getCrimeDuration, getCrimeSeverity } from './incidentData';
+import {
+  CRIME_SEVERITY_RANK,
+  MAX_POLICE_CARS_PER_STATION,
+  POLICE_CAR_SPEED,
+  crimeTimeOfDayFactor,
+  isPoliceStationOperational,
+  policeSceneSeconds,
+  reportCrimeOutcome,
+  type CrimeIncident,
+} from '@/games/isocity/realism/crimeWatch';
 import {
   createPedestrian,
   updatePedestrianState,
@@ -21,7 +43,6 @@ import {
   spawnPedestrianFromBuilding,
   spawnPedestrianInsideBuilding,
   spawnPedestrianApproachingShop,
-  findBeachTiles,
   getRandomBeachTile,
   spawnPedestrianAtBeach,
 } from './pedestrianSystem';
@@ -45,9 +66,7 @@ export interface VehicleSystemRefs {
   emergencyVehiclesRef: React.MutableRefObject<EmergencyVehicle[]>;
   emergencyVehicleIdRef: React.MutableRefObject<number>;
   emergencyDispatchTimerRef: React.MutableRefObject<number>;
-  activeFiresRef: React.MutableRefObject<Set<string>>;
-  activeCrimesRef: React.MutableRefObject<Set<string>>;
-  activeCrimeIncidentsRef: React.MutableRefObject<Map<string, { x: number; y: number; type: CrimeType; timeRemaining: number }>>;
+  activeCrimeIncidentsRef: React.MutableRefObject<Map<string, CrimeIncident>>;
   crimeSpawnTimerRef: React.MutableRefObject<number>;
   pedestriansRef: React.MutableRefObject<Pedestrian[]>;
   pedestrianIdRef: React.MutableRefObject<number>;
@@ -73,6 +92,39 @@ export interface VehicleSystemState {
   isMobile: boolean;
 }
 
+/** 已建成且未废弃的消防局才能出警 */
+function isFireStationOperational(building: Tile['building'] | undefined): boolean {
+  if (!building || building.abandoned) return false;
+  return building.constructionProgress === undefined || building.constructionProgress >= 100;
+}
+
+/** 某消防局在编的消防车数量（含出动、现场处置、归队途中） */
+function countStationTrucks(vehicles: EmergencyVehicle[], stationX: number, stationY: number): number {
+  let count = 0;
+  for (const v of vehicles) {
+    if (v.type === 'fire_truck' && v.stationX === stationX && v.stationY === stationY) count++;
+  }
+  return count;
+}
+
+/** 已经派往 (x, y) 火场的消防车数量（归队中的不算） */
+function countAssignedTrucks(vehicles: EmergencyVehicle[], x: number, y: number): number {
+  let count = 0;
+  for (const v of vehicles) {
+    if (v.type === 'fire_truck' && v.targetX === x && v.targetY === y && v.state !== 'returning') count++;
+  }
+  return count;
+}
+
+/** 某警察局在编的巡逻车数量（含出警、现场处置、归队途中） */
+function countStationPoliceCars(vehicles: EmergencyVehicle[], stationX: number, stationY: number): number {
+  let count = 0;
+  for (const v of vehicles) {
+    if (v.type === 'police_car' && v.stationX === stationX && v.stationY === stationY) count++;
+  }
+  return count;
+}
+
 export function useVehicleSystems(
   refs: VehicleSystemRefs,
   systemState: VehicleSystemState
@@ -87,8 +139,6 @@ export function useVehicleSystems(
     emergencyVehiclesRef,
     emergencyVehicleIdRef,
     emergencyDispatchTimerRef,
-    activeFiresRef,
-    activeCrimesRef,
     activeCrimeIncidentsRef,
     crimeSpawnTimerRef,
     pedestriansRef,
@@ -143,16 +193,6 @@ export function useVehicleSystems(
     
     return false;
   }, [worldStateRef, carsRef, carIdRef, isMobile]);
-
-  const findResidentialBuildingsCallback = useCallback((): { x: number; y: number }[] => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findResidentialBuildings(currentGrid, currentGridSize);
-  }, [worldStateRef]);
-
-  const findPedestrianDestinationsCallback = useCallback((): { x: number; y: number; type: PedestrianDestType }[] => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findPedestrianDestinations(currentGrid, currentGridSize);
-  }, [worldStateRef]);
 
   const findBusStopsCallback = useCallback((): { x: number; y: number }[] => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
@@ -245,44 +285,17 @@ export function useVehicleSystems(
     return true;
   }, [worldStateRef, buildBusRoute, busesRef, busIdRef]);
 
-  // Find recreation areas
-  const findRecreationAreasCallback = useCallback(() => {
+  const spawnPedestrian = useCallback((candidates = getPedestrianCandidates(worldStateRef.current)) => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findRecreationAreas(currentGrid, currentGridSize);
-  }, [worldStateRef]);
-
-  // Find enterable buildings
-  const findEnterableBuildingsCallback = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findEnterableBuildings(currentGrid, currentGridSize);
-  }, [worldStateRef]);
-
-  // Find beach tiles (water tiles adjacent to land)
-  const findBeachTilesCallback = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findBeachTiles(currentGrid, currentGridSize);
-  }, [worldStateRef]);
-
-  const spawnPedestrian = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    if (!currentGrid || currentGridSize <= 0) return false;
-    
-    const residentials = findResidentialBuildingsCallback();
-    if (residentials.length === 0) {
-      return false;
-    }
-    
-    const destinations = findPedestrianDestinationsCallback();
-    if (destinations.length === 0) {
-      return false;
-    }
+    if (!candidates) return false;
+    const { residentials, destinations } = candidates;
     
     // Choose spawn type - more variety in pedestrian spawning
     const spawnType = Math.random();
     
     // 10% - Pedestrian at the beach (swimming or on mat)
     if (spawnType < 0.10) {
-      const beachTiles = findBeachTilesCallback();
+      const beachTiles = candidates.beaches;
       if (beachTiles.length > 0) {
         const beachInfo = getRandomBeachTile(beachTiles);
         if (beachInfo) {
@@ -391,7 +404,7 @@ export function useVehicleSystems(
     
     // 18% - Pedestrian already at a recreation area
     if (spawnType < 0.83) {
-      const recreationAreas = findRecreationAreasCallback();
+      const recreationAreas = candidates.recreation;
       if (recreationAreas.length === 0) return false;
       
       let area = recreationAreas[Math.floor(Math.random() * recreationAreas.length)];
@@ -426,7 +439,7 @@ export function useVehicleSystems(
     
     // 5% - Pedestrian already inside a shop/building (shopping, working, etc.)
     if (spawnType < 0.88) {
-      const enterableBuildings = findEnterableBuildingsCallback();
+      const enterableBuildings = candidates.enterable;
       if (enterableBuildings.length === 0) return false;
       
       // Prefer shops/commercial buildings for more visible shopping activity
@@ -457,7 +470,7 @@ export function useVehicleSystems(
     
     // 7% - Pedestrian approaching a shop (visible at entrance)
     if (spawnType < 0.95) {
-      const enterableBuildings = findEnterableBuildingsCallback();
+      const enterableBuildings = candidates.enterable;
       const shopBuildings = enterableBuildings.filter(b => 
         b.buildingType === 'shop_small' || b.buildingType === 'shop_medium' || b.buildingType === 'mall'
       );
@@ -485,7 +498,7 @@ export function useVehicleSystems(
     }
     
     // 5% - Pedestrian exiting from a building
-    const enterableBuildings = findEnterableBuildingsCallback();
+    const enterableBuildings = candidates.enterable;
     if (enterableBuildings.length === 0) return false;
     
     const building = enterableBuildings[Math.floor(Math.random() * enterableBuildings.length)];
@@ -506,7 +519,7 @@ export function useVehicleSystems(
       return true;
     }
     return false;
-  }, [worldStateRef, findResidentialBuildingsCallback, findPedestrianDestinationsCallback, findRecreationAreasCallback, findEnterableBuildingsCallback, findBeachTilesCallback, pedestriansRef, pedestrianIdRef]);
+  }, [worldStateRef, pedestriansRef, pedestrianIdRef]);
 
   const findStationsCallback = useCallback((type: 'fire_station' | 'police_station'): { x: number; y: number }[] => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
@@ -518,7 +531,7 @@ export function useVehicleSystems(
     return findFires(currentGrid, currentGridSize);
   }, [worldStateRef]);
 
-  const spawnCrimeIncidents = useCallback((delta: number) => {
+  const spawnCrimeIncidents = useCallback((delta: number, hour?: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) return;
     
@@ -552,6 +565,8 @@ export function useVehicleSystems(
     
     const avgCoverage = eligibleTiles.reduce((sum, t) => sum + t.policeCoverage, 0) / eligibleTiles.length;
     const baseChance = avgCoverage < 20 ? 0.4 : avgCoverage < 40 ? 0.25 : avgCoverage < 60 ? 0.15 : 0.08;
+    // 时段修正：深夜案件更频繁，清晨最少
+    const spawnChance = Math.min(0.65, baseChance * crimeTimeOfDayFactor(hour ?? 12));
     
     const population = state.stats.population;
     const maxActiveCrimes = Math.max(2, Math.floor(population / 500));
@@ -562,7 +577,7 @@ export function useVehicleSystems(
     
     for (let i = 0; i < crimesToSpawn; i++) {
       if (activeCrimeIncidentsRef.current.size >= maxActiveCrimes) break;
-      if (Math.random() > baseChance) continue;
+      if (Math.random() > spawnChance) continue;
       
       const weightedTiles = eligibleTiles.filter(t => {
         const key = `${t.x},${t.y}`;
@@ -576,14 +591,18 @@ export function useVehicleSystems(
       const target = weightedTiles[Math.floor(Math.random() * weightedTiles.length)];
       const key = `${target.x},${target.y}`;
       
-      const crimeType = getRandomCrimeType();
+      const crimeType = getRandomCrimeType(hour);
       const duration = getCrimeDuration(crimeType);
       
       activeCrimeIncidentsRef.current.set(key, {
         x: target.x,
         y: target.y,
         type: crimeType,
+        severity: getCrimeSeverity(crimeType),
         timeRemaining: duration,
+        totalTime: duration,
+        vehicleId: null,
+        dispatchSeconds: 0,
       });
     }
   }, [worldStateRef, crimeSpawnTimerRef, activeCrimeIncidentsRef, state.services.police, state.stats.population]);
@@ -597,11 +616,19 @@ export function useVehicleSystems(
     
     // PERF: Use for...of instead of forEach for Map iteration
     for (const [key, crime] of activeCrimeIncidentsRef.current) {
-      if (activeCrimesRef.current.has(key)) continue;
+      // 已派警的案件：嫌疑人逃离倒计时冻结，等警车到场处置
+      if (crime.vehicleId !== null) continue;
       
       const newTimeRemaining = crime.timeRemaining - delta * speedMultiplier;
       if (newTimeRemaining <= 0) {
         keysToDelete.push(key);
+        // 超时未出警：嫌疑人逃脱，上报模拟层折算治安压力
+        reportCrimeOutcome({
+          kind: 'escaped',
+          crimeType: crime.type,
+          x: crime.x,
+          y: crime.y,
+        });
       } else {
         activeCrimeIncidentsRef.current.set(key, { ...crime, timeRemaining: newTimeRemaining });
       }
@@ -611,24 +638,21 @@ export function useVehicleSystems(
     for (let i = 0; i < keysToDelete.length; i++) {
       activeCrimeIncidentsRef.current.delete(keysToDelete[i]);
     }
-  }, [worldStateRef, activeCrimeIncidentsRef, activeCrimesRef]);
-
-  const findCrimeIncidents = useCallback((): { x: number; y: number }[] => {
-    return Array.from(activeCrimeIncidentsRef.current.values()).map(c => ({ x: c.x, y: c.y }));
-  }, [activeCrimeIncidentsRef]);
+  }, [worldStateRef, activeCrimeIncidentsRef]);
 
   const dispatchEmergencyVehicle = useCallback((
     type: EmergencyVehicleType,
     stationX: number,
     stationY: number,
     targetX: number,
-    targetY: number
-  ): boolean => {
+    targetY: number,
+    precomputedPath?: { x: number; y: number }[] | null
+  ): number | null => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    if (!currentGrid || currentGridSize <= 0) return false;
+    if (!currentGrid || currentGridSize <= 0) return null;
 
-    const path = findPathOnRoads(currentGrid, currentGridSize, stationX, stationY, targetX, targetY);
-    if (!path || path.length === 0) return false;
+    const path = precomputedPath ?? findPathOnRoads(currentGrid, currentGridSize, stationX, stationY, targetX, targetY);
+    if (!path || path.length === 0) return null;
 
     const startTile = path[0];
     let direction: CarDirection = 'south';
@@ -639,14 +663,16 @@ export function useVehicleSystems(
       if (dir) direction = dir;
     }
 
+    const vehicleId = emergencyVehicleIdRef.current++;
+
     emergencyVehiclesRef.current.push({
-      id: emergencyVehicleIdRef.current++,
+      id: vehicleId,
       type,
       tileX: startTile.x,
       tileY: startTile.y,
       direction,
       progress: 0,
-      speed: type === 'fire_truck' ? 0.8 : 0.9,
+      speed: type === 'fire_truck' ? 0.8 : POLICE_CAR_SPEED,
       state: 'dispatching',
       stationX,
       stationY,
@@ -657,75 +683,121 @@ export function useVehicleSystems(
       respondTime: 0,
       laneOffset: 0,
       flashTimer: 0,
+      water: type === 'fire_truck' ? 1 : 0,
     });
 
-    return true;
+    return vehicleId;
   }, [worldStateRef, emergencyVehiclesRef, emergencyVehicleIdRef]);
 
   const updateEmergencyDispatch = useCallback(() => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) return;
-    
+
+    const vehicles = emergencyVehiclesRef.current;
+
+    // 消防出警：按建筑规模决定需要的消防车数量；选「已建成」且在编车辆未满、路程最近的消防局
     const fires = findFiresCallback();
-    const fireStations = findStationsCallback('fire_station');
-    
-    for (const fire of fires) {
-      const fireKey = `${fire.x},${fire.y}`;
-      if (activeFiresRef.current.has(fireKey)) continue;
-      
-      let nearestStation: { x: number; y: number } | null = null;
-      let nearestDist = Infinity;
-      
-      for (const station of fireStations) {
-        const dist = Math.abs(station.x - fire.x) + Math.abs(station.y - fire.y);
-        if (dist < nearestDist) {
-          nearestDist = dist;
-          nearestStation = station;
-        }
-      }
-      
-      if (nearestStation) {
-        if (dispatchEmergencyVehicle('fire_truck', nearestStation.x, nearestStation.y, fire.x, fire.y)) {
-          activeFiresRef.current.add(fireKey);
+    if (fires.length > 0) {
+      const stations = findStationsCallback('fire_station').filter((station) =>
+        isFireStationOperational(currentGrid[station.y]?.[station.x]?.building)
+      );
+
+      for (const fire of fires) {
+        const tile = currentGrid[fire.y]?.[fire.x];
+        if (!tile) continue;
+
+        const demand = fireTruckDemand(getBuildingSize(tile.building.type));
+        let need = demand - countAssignedTrucks(vehicles, fire.x, fire.y);
+
+        while (need > 0) {
+          let bestStation: { x: number; y: number } | null = null;
+          let bestPath: { x: number; y: number }[] | null = null;
+          let bestLength = Infinity;
+
+          for (const station of stations) {
+            if (countStationTrucks(vehicles, station.x, station.y) >= MAX_TRUCKS_PER_STATION) continue;
+            const manhattan = Math.abs(station.x - fire.x) + Math.abs(station.y - fire.y);
+            if (manhattan >= bestLength) continue;
+            const path = findPathOnRoads(currentGrid, currentGridSize, station.x, station.y, fire.x, fire.y);
+            if (!path || path.length === 0) continue;
+            if (path.length < bestLength) {
+              bestLength = path.length;
+              bestStation = station;
+              bestPath = path;
+            }
+          }
+
+          if (!bestStation || !bestPath) break;
+          if (dispatchEmergencyVehicle('fire_truck', bestStation.x, bestStation.y, fire.x, fire.y, bestPath) === null) break;
+          need -= 1;
         }
       }
     }
 
-    const crimes = findCrimeIncidents();
-    const policeStations = findStationsCallback('police_station');
-    
-    let dispatched = 0;
+    // 治安出警：只接尚未派警的案件；按严重度从高到低、剩余时间从短到长排序（110 优先级）
+    const pendingCrimes = Array.from(activeCrimeIncidentsRef.current.entries())
+      .filter(([, incident]) => incident.vehicleId === null)
+      .sort((a, b) => {
+        const rankDiff = CRIME_SEVERITY_RANK[b[1].severity] - CRIME_SEVERITY_RANK[a[1].severity];
+        return rankDiff !== 0 ? rankDiff : a[1].timeRemaining - b[1].timeRemaining;
+      });
+    if (pendingCrimes.length === 0) return;
+
+    // 只有建成、未废弃且在供电的警察局才能接警出车
+    const policeStations = findStationsCallback('police_station').filter((station) =>
+      isPoliceStationOperational(currentGrid[station.y]?.[station.x]?.building)
+    );
+    if (policeStations.length === 0) return;
+
     const maxDispatchPerCheck = Math.max(3, Math.min(6, policeStations.length * 2));
-    for (const crime of crimes) {
+    let dispatched = 0;
+    for (const [, crime] of pendingCrimes) {
       if (dispatched >= maxDispatchPerCheck) break;
-      
-      const crimeKey = `${crime.x},${crime.y}`;
-      if (activeCrimesRef.current.has(crimeKey)) continue;
-      
-      let nearestStation: { x: number; y: number } | null = null;
-      let nearestDist = Infinity;
-      
-      for (const station of policeStations) {
-        const dist = Math.abs(station.x - crime.x) + Math.abs(station.y - crime.y);
-        if (dist < nearestDist) {
-          nearestDist = dist;
-          nearestStation = station;
+
+      // 按路网实际路径长度挑最近且尚有空余巡逻车的警局（曼哈顿距离只用于排序剪枝）
+      const candidates = policeStations
+        .map((station) => ({
+          station,
+          manhattan: Math.abs(station.x - crime.x) + Math.abs(station.y - crime.y),
+        }))
+        .sort((a, b) => a.manhattan - b.manhattan);
+
+      let bestStation: { x: number; y: number } | null = null;
+      let bestPath: { x: number; y: number }[] | null = null;
+      let bestLength = Infinity;
+
+      for (const { station, manhattan } of candidates) {
+        if (manhattan >= bestLength) break; // 路网路径不会短于曼哈顿距离，后面的只会更远
+        if (countStationPoliceCars(vehicles, station.x, station.y) >= MAX_POLICE_CARS_PER_STATION) continue;
+        const path = findPathOnRoads(currentGrid, currentGridSize, station.x, station.y, crime.x, crime.y);
+        if (!path || path.length === 0) continue;
+        if (path.length < bestLength) {
+          bestLength = path.length;
+          bestStation = station;
+          bestPath = path;
         }
       }
-      
-      if (nearestStation) {
-        if (dispatchEmergencyVehicle('police_car', nearestStation.x, nearestStation.y, crime.x, crime.y)) {
-          activeCrimesRef.current.add(crimeKey);
-          dispatched++;
-        }
-      }
+
+      if (!bestStation || !bestPath) continue;
+
+      const vehicleId = dispatchEmergencyVehicle('police_car', bestStation.x, bestStation.y, crime.x, crime.y, bestPath);
+      if (vehicleId === null) continue;
+
+      crime.vehicleId = vehicleId;
+      crime.dispatchSeconds = Math.max(0, bestPath.length - 1) / POLICE_CAR_SPEED;
+      dispatched++;
     }
-  }, [worldStateRef, findFiresCallback, findCrimeIncidents, findStationsCallback, dispatchEmergencyVehicle, activeFiresRef, activeCrimesRef]);
+  }, [worldStateRef, emergencyVehiclesRef, findFiresCallback, findStationsCallback, dispatchEmergencyVehicle, activeCrimeIncidentsRef]);
 
   const updateEmergencyVehicles = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     if (!currentGrid || currentGridSize <= 0) {
       emergencyVehiclesRef.current = [];
+      // 事件随城市重载失效：释放所有已派警的案件，避免嫌疑人倒计时永久冻结
+      for (const incident of activeCrimeIncidentsRef.current.values()) {
+        incident.vehicleId = null;
+      }
+      clearAllFireSuppression();
       return;
     }
 
@@ -738,64 +810,105 @@ export function useVehicleSystems(
     }
 
     const updatedVehicles: EmergencyVehicle[] = [];
+
+    // 警车因断路/越界/道路被拆无法继续任务时：只释放案件（恢复嫌疑人倒计时、等待改派），
+    // 不删除案件——现实里警车到不了，案件仍然存在。
+    const releaseCrimeIncident = (vehicle: EmergencyVehicle) => {
+      if (vehicle.type !== 'police_car') return;
+      const incident = activeCrimeIncidentsRef.current.get(`${vehicle.targetX},${vehicle.targetY}`);
+      if (incident && incident.vehicleId === vehicle.id) {
+        incident.vehicleId = null;
+      }
+    };
+
+    // 从当前位置找路回消防局/警局；到不了（已在局门口）就返回 false 表示直接收队
+    const sendHome = (vehicle: EmergencyVehicle): boolean => {
+      const returnPath = findPathOnRoads(
+        currentGrid, currentGridSize,
+        vehicle.tileX, vehicle.tileY,
+        vehicle.stationX, vehicle.stationY
+      );
+
+      if (returnPath && returnPath.length >= 2) {
+        vehicle.path = returnPath;
+        vehicle.pathIndex = 0;
+        vehicle.state = 'returning';
+        vehicle.progress = 0;
+        vehicle.respondTime = 0;
+
+        const nextTile = returnPath[1];
+        const dir = getDirectionToTile(vehicle.tileX, vehicle.tileY, nextTile.x, nextTile.y);
+        if (dir) vehicle.direction = dir;
+        return true;
+      }
+
+      return false;
+    };
     
     for (const vehicle of [...emergencyVehiclesRef.current]) {
       vehicle.flashTimer += delta * 8;
+
+      // 消防车每帧先撤销上一帧的压制登记；只有仍在喷水的车会在下面重新登记
+      if (vehicle.type === 'fire_truck') {
+        clearTruckFireSuppression(vehicle.id);
+      }
       
       if (vehicle.state === 'responding') {
-        if (!isRoadTile(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY)) {
-          const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-          if (vehicle.type === 'fire_truck') {
-            activeFiresRef.current.delete(targetKey);
-          } else {
-            activeCrimesRef.current.delete(targetKey);
-            activeCrimeIncidentsRef.current.delete(targetKey);
+        if (vehicle.type === 'fire_truck') {
+          const targetTile = currentGrid[vehicle.targetY]?.[vehicle.targetX];
+          const stillBurning = !!targetTile?.building.onFire;
+
+          if (!stillBurning) {
+            // 明火已扑灭：原地确认片刻后归队
+            vehicle.respondTime += delta * speedMultiplier;
+            if (vehicle.respondTime >= FIRE_SCENE_LINGER_SECONDS) {
+              if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+              continue;
+            }
+            updatedVehicles.push(vehicle);
+            continue;
           }
+
+          if ((vehicle.water ?? 0) <= 0) {
+            // 水罐耗尽：回消防局补水；若火还没灭，调度会在归队后再次派车
+            if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+            continue;
+          }
+
+          // 喷射灭火：消耗水罐，并向模拟层登记压制力
+          vehicle.water = Math.max(0, (vehicle.water ?? 0) - (delta * speedMultiplier) / FIRE_TRUCK_WATER_SECONDS);
+          setTruckFireSuppression(vehicle.id, vehicle.targetX, vehicle.targetY, FIRE_TRUCK_POWER);
+          updatedVehicles.push(vehicle);
+          continue;
+        }
+
+        if (!isRoadTile(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY)) {
+          releaseCrimeIncident(vehicle);
           continue;
         }
         
         vehicle.respondTime += delta * speedMultiplier;
-        const respondDuration = vehicle.type === 'fire_truck' ? 8 : 5;
+        const sceneKey = `${vehicle.targetX},${vehicle.targetY}`;
+        const incident = activeCrimeIncidentsRef.current.get(sceneKey);
+        if (!incident) {
+          // 案件已消失（城市重置等）：直接归队
+          if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+          continue;
+        }
+        const sceneSeconds = policeSceneSeconds(incident.severity);
         
-        if (vehicle.respondTime >= respondDuration) {
-          const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-          
-          if (vehicle.type === 'police_car') {
-            activeCrimeIncidentsRef.current.delete(targetKey);
-          }
-          
-          const returnPath = findPathOnRoads(
-            currentGrid, currentGridSize,
-            vehicle.tileX, vehicle.tileY,
-            vehicle.stationX, vehicle.stationY
-          );
-          
-          if (returnPath && returnPath.length >= 2) {
-            vehicle.path = returnPath;
-            vehicle.pathIndex = 0;
-            vehicle.state = 'returning';
-            vehicle.progress = 0;
-            
-            const nextTile = returnPath[1];
-            const dir = getDirectionToTile(vehicle.tileX, vehicle.tileY, nextTile.x, nextTile.y);
-            if (dir) vehicle.direction = dir;
-          } else if (returnPath && returnPath.length === 1) {
-            const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-            if (vehicle.type === 'fire_truck') {
-              activeFiresRef.current.delete(targetKey);
-            } else {
-              activeCrimesRef.current.delete(targetKey);
-            }
-            continue;
-          } else {
-            const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-            if (vehicle.type === 'fire_truck') {
-              activeFiresRef.current.delete(targetKey);
-            } else {
-              activeCrimesRef.current.delete(targetKey);
-            }
-            continue;
-          }
+        if (vehicle.respondTime >= sceneSeconds) {
+          // 现场处置完毕：案件破获，上报模拟层
+          reportCrimeOutcome({
+            kind: 'resolved',
+            crimeType: incident.type,
+            x: incident.x,
+            y: incident.y,
+            responseSeconds: (incident.dispatchSeconds ?? 0) + sceneSeconds,
+          });
+          activeCrimeIncidentsRef.current.delete(sceneKey);
+          if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+          continue;
         }
         
         updatedVehicles.push(vehicle);
@@ -803,26 +916,23 @@ export function useVehicleSystems(
       }
       
       if (!isRoadTile(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY)) {
-        const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-        if (vehicle.type === 'fire_truck') {
-          activeFiresRef.current.delete(targetKey);
-        } else {
-          activeCrimesRef.current.delete(targetKey);
-          activeCrimeIncidentsRef.current.delete(targetKey);
-        }
+        releaseCrimeIncident(vehicle);
         continue;
       }
       
       if (vehicle.tileX < 0 || vehicle.tileX >= currentGridSize || 
           vehicle.tileY < 0 || vehicle.tileY >= currentGridSize) {
-        const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-        if (vehicle.type === 'fire_truck') {
-          activeFiresRef.current.delete(targetKey);
-        } else {
-          activeCrimesRef.current.delete(targetKey);
-          activeCrimeIncidentsRef.current.delete(targetKey);
-        }
+        releaseCrimeIncident(vehicle);
         continue;
+      }
+
+      // 消防车在途时若火已被扑灭或建筑被拆，直接掉头归队
+      if (vehicle.type === 'fire_truck' && vehicle.state === 'dispatching') {
+        const targetTile = currentGrid[vehicle.targetY]?.[vehicle.targetX];
+        if (!targetTile?.building.onFire) {
+          if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+          continue;
+        }
       }
       
       vehicle.progress += vehicle.speed * delta * speedMultiplier;
@@ -876,13 +986,7 @@ export function useVehicleSystems(
       }
       
       if (shouldRemove) {
-        const targetKey = `${vehicle.targetX},${vehicle.targetY}`;
-        if (vehicle.type === 'fire_truck') {
-          activeFiresRef.current.delete(targetKey);
-        } else {
-          activeCrimesRef.current.delete(targetKey);
-          activeCrimeIncidentsRef.current.delete(targetKey);
-        }
+        releaseCrimeIncident(vehicle);
         continue;
       }
       
@@ -890,7 +994,7 @@ export function useVehicleSystems(
     }
     
     emergencyVehiclesRef.current = updatedVehicles;
-  }, [worldStateRef, emergencyVehiclesRef, emergencyDispatchTimerRef, updateEmergencyDispatch, activeFiresRef, activeCrimesRef, activeCrimeIncidentsRef]);
+  }, [worldStateRef, emergencyVehiclesRef, emergencyDispatchTimerRef, updateEmergencyDispatch, activeCrimeIncidentsRef]);
 
   // Helper to check if a tile is an intersection (3+ connections)
   // PERF: Use cached intersection map to avoid repeated O(n) getDirectionOptions() calls per-car per-frame
@@ -918,14 +1022,15 @@ export function useVehicleSystems(
     return cachedIntersectionMapRef.current.map.get(key) ?? false;
   }, [gridVersionRef, cachedIntersectionMapRef]);
 
-  const updateCars = useCallback((delta: number) => {
+  const updateCars = useCallback((delta: number, roaming = false) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
     
     // Clear cars if zoomed out too far (use mobile threshold on mobile for better perf)
     // Also use far zoom threshold for desktop when very zoomed out (for large maps)
     const carMinZoom = isMobile ? CAR_MIN_ZOOM_MOBILE : CAR_MIN_ZOOM;
     const effectiveMinZoom = Math.max(carMinZoom, VEHICLE_FAR_ZOOM_THRESHOLD);
-    if (currentZoom < effectiveMinZoom) {
+    // The 3D camera has its own distance, independent of the last map zoom.
+    if (!roaming && currentZoom < effectiveMinZoom) {
       carsRef.current = [];
       return;
     }
@@ -1411,8 +1516,9 @@ export function useVehicleSystems(
       // Spawn pedestrians in batches - smaller batches on mobile
       const batchSize = isMobile ? PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE : PEDESTRIAN_SPAWN_BATCH_SIZE;
       const spawnBatch = Math.min(batchSize, maxPedestrians - pedestriansRef.current.length);
-      for (let i = 0; i < spawnBatch; i++) {
-        spawnPedestrian();
+      const candidates = getPedestrianCandidates(worldStateRef.current);
+      if (candidates) {
+        for (let i = 0; i < spawnBatch; i++) spawnPedestrian(candidates);
       }
       pedestrianSpawnTimerRef.current = isMobile ? PEDESTRIAN_SPAWN_INTERVAL_MOBILE : PEDESTRIAN_SPAWN_INTERVAL;
     }
@@ -1787,6 +1893,60 @@ export function useVehicleSystems(
       ctx.fillRect(-length * scale, -4 * scale, 2 * scale, 8 * scale);
       
       ctx.restore();
+
+      // 消防水柱：现场处置且水罐有余水时，从车顶喷向着火建筑
+      if (vehicle.type === 'fire_truck' && vehicle.state === 'responding' && (vehicle.water ?? 0) > 0) {
+        const targetTile = currentGrid[vehicle.targetY]?.[vehicle.targetX];
+        if (targetTile?.building.onFire) {
+          const targetScreen = gridToScreen(vehicle.targetX, vehicle.targetY, 0, 0);
+          const tx = targetScreen.screenX + TILE_WIDTH / 2;
+          const ty = targetScreen.screenY + TILE_HEIGHT / 2 - 10;
+          const sx = vehicleX;
+          const sy = vehicleY - 3;
+          const ctrlX = (sx + tx) / 2;
+          const ctrlY = Math.min(sy, ty) - 20;
+          const sprayT = vehicle.flashTimer * 0.5;
+
+          ctx.save();
+          // 弧线水带
+          ctx.strokeStyle = 'rgba(191, 219, 254, 0.85)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([3, 2]);
+          ctx.lineDashOffset = -sprayT * 8;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // 沿水柱飞行的水珠
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.95)';
+          for (let i = 0; i < 3; i++) {
+            const t = (sprayT * 0.9 + i / 3) % 1;
+            const inv = 1 - t;
+            const px = inv * inv * sx + 2 * inv * t * ctrlX + t * t * tx;
+            const py = inv * inv * sy + 2 * inv * t * ctrlY + t * t * ty;
+            ctx.beginPath();
+            ctx.arc(px, py, 1.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // 落点水花与水雾
+          const splash = 2 + Math.sin(sprayT * 4) * 0.8;
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
+          ctx.beginPath();
+          ctx.arc(tx, ty, splash, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(147, 197, 253, 0.55)';
+          ctx.beginPath();
+          ctx.arc(tx - 4, ty + 2, splash * 0.7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(tx + 4, ty - 1, splash * 0.55, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
     });
     
     ctx.restore();
@@ -1928,7 +2088,6 @@ export function useVehicleSystems(
     spawnPedestrian,
     spawnCrimeIncidents,
     updateCrimeIncidents,
-    findCrimeIncidents,
     dispatchEmergencyVehicle,
     updateEmergencyDispatch,
     updateEmergencyVehicles,

@@ -135,6 +135,9 @@ export interface YearbookEntry {
   satisfaction?: number;
   powerRatio?: number;
   waterRatio?: number;
+  /** 当月治安案件总数与破获数（旧存档年鉴无此字段） */
+  crimes?: number;
+  crimesResolved?: number;
 }
 
 export interface RealismFeatureSwitches {
@@ -173,6 +176,13 @@ export interface RealismMetrics {
   monthIncidents: number;
   monthResponseMinutes: number;
   monthResponseCount: number;
+  /** 当月治安案件：总数 / 破获 / 嫌疑人逃脱 / 破案总耗时（游戏秒） */
+  monthCrimes: number;
+  monthCrimesResolved: number;
+  monthCrimesEscaped: number;
+  monthCrimeResponseSec: number;
+  /** 治安压力 0~100：未破案件推高，破案与每日自然回落 */
+  crimePressure: number;
   lastMonthPopulation: number;
   monthInMigration: number;
   monthOutMigration: number;

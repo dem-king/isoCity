@@ -53,6 +53,8 @@ const MENU_CATEGORIES = [
   { key: 'decor_street', label: msg('街道家具') },
   { key: 'decor_nature', label: msg('景观树木') },
   { key: 'decor_vendor', label: msg('小吃与摊位') },
+  { key: 'decor_community', label: msg('小区设施') },
+  { key: 'decor_fence', label: msg('围栏围墙') },
   { key: 'utilities', label: msg('Utilities') },
   { key: 'special', label: msg('Special') },
   { key: 'panels', label: msg('Panels') },
@@ -251,6 +253,8 @@ function buildMenuItems(): MenuItem[] {
     { key: 'decor_street', category: 'street', keywords: ['bench', 'lamp', 'planter', 'decor', '长椅', '路灯', '花坛', '装饰'] },
     { key: 'decor_nature', category: 'nature', keywords: ['tree', 'flower', 'hedge', 'decor', '树', '花', '绿化', '装饰'] },
     { key: 'decor_vendor', category: 'vendor', keywords: ['food', 'kiosk', 'stall', 'decor', '小吃', '摊位', '售货亭', '餐车', '装饰'] },
+    { key: 'decor_community', category: 'community', keywords: ['gate', 'community', 'security', 'parcel', 'locker', 'charging', 'fitness', 'playground', 'pavilion', 'garage', '小区', '大门', '门禁', '岗亭', '快递', '垃圾', '充电', '健身', '滑梯', '凉亭', '车库', '设施'] },
+    { key: 'decor_fence', category: 'fence', keywords: ['fence', 'wall', 'hedge', 'hoarding', 'railing', 'balustrade', 'enclosure', '围栏', '围墙', '栅栏', '篱笆', '护栏', '围挡', '墙', '围合', '装饰'] },
   ];
   decorCategories.forEach(({ key, category, keywords }) => {
     getDecorToolsByCategory(category).forEach(tool => {

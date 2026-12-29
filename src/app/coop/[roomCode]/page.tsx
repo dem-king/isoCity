@@ -8,6 +8,7 @@ import { CoopModal } from '@/components/multiplayer/CoopModal';
 import { GameState } from '@/types/game';
 import { compressToUTF16 } from 'lz-string';
 import { useParams, useRouter } from 'next/navigation';
+import { saveGet, saveSet } from '@/lib/saveStorage';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITIES_INDEX_KEY = 'isocity-saved-cities-index';
@@ -16,7 +17,7 @@ const SAVED_CITIES_INDEX_KEY = 'isocity-saved-cities-index';
 function saveCityToIndex(state: GameState, roomCode?: string): void {
   if (typeof window === 'undefined') return;
   try {
-    const saved = localStorage.getItem(SAVED_CITIES_INDEX_KEY);
+    const saved = saveGet(SAVED_CITIES_INDEX_KEY);
     const cities = saved ? JSON.parse(saved) : [];
     
     const cityMeta = {
@@ -41,7 +42,7 @@ function saveCityToIndex(state: GameState, roomCode?: string): void {
       cities.unshift(cityMeta);
     }
     
-    localStorage.setItem(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities.slice(0, 20)));
+    saveSet(SAVED_CITIES_INDEX_KEY, JSON.stringify(cities.slice(0, 20)));
   } catch (e) {
     console.error('Failed to save city to index:', e);
   }
@@ -72,7 +73,7 @@ export default function CoopPage() {
     if (isHost && initialState) {
       try {
         const compressed = compressToUTF16(JSON.stringify(initialState));
-        localStorage.setItem(STORAGE_KEY, compressed);
+        saveSet(STORAGE_KEY, compressed);
         if (code) {
           saveCityToIndex(initialState, code);
         }
@@ -85,7 +86,7 @@ export default function CoopPage() {
     } else if (initialState) {
       try {
         const compressed = compressToUTF16(JSON.stringify(initialState));
-        localStorage.setItem(STORAGE_KEY, compressed);
+        saveSet(STORAGE_KEY, compressed);
         if (code) {
           saveCityToIndex(initialState, code);
         }

@@ -11,6 +11,7 @@ import type { DestType, RoadSegmentState, Trip, TripMode, WorldClock } from '../
 import type { GameState } from '../types/game';
 import { COMMERCIAL_BUILDINGS } from '../types/buildings';
 import { isCarRoadType, isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
+import { isVehicleGateType } from '../types/orientation';
 import {
   departureProbability,
   type RealismConfig,
@@ -51,6 +52,9 @@ const PARK_TYPES = new Set<string>([
   'go_kart_track', 'amphitheater', 'greenhouse_garden', 'animal_pens_farm', 'cabin_house',
   'campground', 'marina_docks_small', 'pier_large', 'roller_coaster_small', 'community_garden',
   'pond_park', 'park_gate', 'mountain_lodge', 'mountain_trailhead', 'plaza', 'fountain',
+  // 小区休闲设施也会吸引居民驾车/步行前往
+  'community_plot', 'fitness_equipment', 'kids_slide', 'community_pavilion',
+  'pet_corner', 'half_basketball', 'parcel_station', 'parcel_lockers',
 ]);
 
 function isOperational(tile: Tile): boolean {
@@ -84,6 +88,7 @@ function speedAtTile(
   if (st && st.speed > 0) return st.speed;
   const type = grid[y]?.[x]?.building.type;
   if (type === 'bridge') return BRIDGE_FREE_SPEED * weatherFactor;
+  if (isVehicleGateType(type)) return 3.0 * weatherFactor;
   if (type && isCarRoadType(type) && isRoadType(type)) return ROAD_TYPE_META[type].freeSpeed * weatherFactor;
   return 6 * weatherFactor;
 }
