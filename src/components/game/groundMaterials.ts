@@ -1,4 +1,5 @@
 import { DECOR_DEFINITIONS, type DecorCategory } from '@/games/isocity/types/decorations';
+import { CITY_BUILDINGS } from '@/games/isocity/types/cityBuildings';
 import { isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
 import { isCarRoadType, isSlowRoadType } from '@/lib/roadTypes';
 import type { BuildingType } from '@/types/game';
@@ -24,7 +25,18 @@ const groundByType: Partial<Record<BuildingType, GroundMaterial>> = {
   tree: 'planting',
   pond_koi: 'soil',
   pond_lily: 'soil',
+  pond_bridge: 'soil',
+  pond_reed: 'soil',
+  pond_stepping_stones: 'soil',
   waterfall_rock: 'soil',
+  waterfall_pool: 'soil',
+  waterfall_cliff: 'soil',
+  stream_shallow: 'soil',
+  stream_rapids: 'soil',
+  dune_beach: 'sand',
+  weathered_pier: 'wood',
+  cargo_wharf: 'concrete',
+  sailing_museum: 'wood',
   lighthouse: 'paving',
   water_steps: 'paving',
   beach_umbrella: 'sand',
@@ -67,6 +79,14 @@ const groundByType: Partial<Record<BuildingType, GroundMaterial>> = {
   heavy_factory: 'concrete',
   tank_factory: 'concrete',
 };
+
+const buildingGround: Partial<Record<typeof CITY_BUILDINGS[number]['group'], GroundMaterial>> = {
+  residential: 'garden', commercial: 'paving', industrial: 'concrete', agriculture: 'soil',
+  parks: 'grass', sports: 'grass', community: 'paving', research: 'paving',
+};
+for (const { type, group } of CITY_BUILDINGS) {
+  groundByType[type] ??= buildingGround[group];
+}
 
 for (const { type, category } of DECOR_DEFINITIONS) {
   // Gate passages are surfaced by the road renderer.

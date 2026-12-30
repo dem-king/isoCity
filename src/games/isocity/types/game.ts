@@ -5,6 +5,7 @@
 import { msg } from 'gt-next';
 import { Building } from './buildings';
 import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
+import { LANDMARK_DEFINITION_LIST, type LandmarkBuildingType } from './landmarks';
 import { ZoneType } from './zones';
 import { Stats, Budget, CityEconomy, HistoryPoint } from './economy';
 import { ServiceCoverage } from './services';
@@ -46,6 +47,8 @@ export type Tool =
   | 'sewage_treatment' | 'water_treatment' | 'water_recycling' | 'green_energy_plant' | 'desalination_plant'
   | 'military_base' | 'army_barracks' | 'tank_factory' | 'military_airport' | 'shield_dome'
   | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex'
+  // 摩天大楼与城市地标
+  | LandmarkBuildingType
   // 可放置装饰元素
   | DecorBuildingType;
 
@@ -68,6 +71,19 @@ const DECOR_TOOL_INFO = Object.fromEntries(
     },
   ])
 ) as Record<DecorBuildingType, ToolInfo>;
+
+// 摩天大楼/地标的工具信息由地标目录统一生成
+const LANDMARK_TOOL_INFO = Object.fromEntries(
+  LANDMARK_DEFINITION_LIST.map((definition) => [
+    definition.type,
+    {
+      name: definition.name,
+      cost: definition.cost,
+      description: definition.description,
+      size: definition.size,
+    },
+  ])
+) as Record<LandmarkBuildingType, ToolInfo>;
 
 export const TOOL_INFO: Record<Tool, ToolInfo> = {
   select: { name: msg('Select'), cost: 0, description: msg('Click to view tile info') },
@@ -178,6 +194,8 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   construction_site: { name: msg('建筑工地'), cost: 1200, description: msg('1x1 施工中的工地'), size: 1 },
   aircraft_hangar: { name: msg('飞机库'), cost: 4500, description: msg('1x1 大型机库'), size: 1 },
   high_tech_complex: { name: msg('高科技园区'), cost: 12000, description: msg('2x2 未来科技园区'), size: 2 },
+  // 摩天大楼与城市地标
+  ...LANDMARK_TOOL_INFO,
   // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
   ...DECOR_TOOL_INFO,
 };

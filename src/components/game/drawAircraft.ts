@@ -7,204 +7,76 @@ import { Airplane, Helicopter, Seaplane, TILE_WIDTH, TILE_HEIGHT, PlaneType } fr
 import {
   AIRPLANE_SPRITE_COLS,
   AIRPLANE_SPRITE_ROWS,
+  AIRPLANE_SPRITE_SRC,
+  AIRPLANE_SPRITE_ALT_SRC,
   PLANE_TYPE_ROWS,
-  PLANE_DIRECTION_COLS,
-  COL1_OVERRIDE_PLANE_TYPES,
-  COL1_DIRECTION_OVERRIDES,
+  PLANE_ROW_EDGES,
+  PLANE_TOP_ROW_EDGES,
   PLANE_SCALES,
 } from './constants';
 import { getCachedImage } from './imageLoader';
+import { planeScale } from './aircraftGeometry';
 
-// Cache key for the planes sprite sheet (no red filter needed)
-const AIRPLANE_SPRITE_CACHE_KEY = '/assets/sprites_red_water_new_planes.png';
+const directions = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'] as const;
+const lastSector = new WeakMap<Airplane | Seaplane, number>();
 
-// Cache for last direction to prevent rapid flipping (hysteresis)
-const lastDirectionCache = new WeakMap<any, string>();
-
-// Helper for boundary angles
-const boundaryOrder: Record<string, number[]> = {
-  'e': [337.5, 22.5],
-  'se': [22.5, 67.5],
-  's': [67.5, 112.5],
-  'sw': [112.5, 157.5],
-  'w': [157.5, 202.5],
-  'nw': [202.5, 247.5],
-  'n': [247.5, 292.5],
-  'ne': [292.5, 337.5],
-};
-
-/**
- * Convert an angle (radians) to one of 8 compass directions
- * Uses hysteresis to prevent rapid direction flips
- */
-function angleToDirection(angle: number, cacheKey?: any): string {
-  // Normalize angle to 0-2PI
-  let normalizedAngle = angle % (Math.PI * 2);
-  if (normalizedAngle < 0) normalizedAngle += Math.PI * 2;
-  
-  // Convert to degrees for easier understanding
-  const degrees = (normalizedAngle * 180) / Math.PI;
-  
-  // Map to 8 directions (each direction covers 45 degrees)
-  // In isometric screen coords:
-  // - Right (+X) is East
-  // - Down (+Y) is South  
-  // - Angle 0 is East (right)
-  // - Angle PI/2 is South (down)
-  // - Angle PI is West (left)
-  // - Angle 3*PI/2 is North (up)
-  
-  let newDirection: string;
-  if (degrees >= 337.5 || degrees < 22.5) newDirection = 'e';
-  else if (degrees >= 22.5 && degrees < 67.5) newDirection = 'se';
-  else if (degrees >= 67.5 && degrees < 112.5) newDirection = 's';
-  else if (degrees >= 112.5 && degrees < 157.5) newDirection = 'sw';
-  else if (degrees >= 157.5 && degrees < 202.5) newDirection = 'w';
-  else if (degrees >= 202.5 && degrees < 247.5) newDirection = 'nw';
-  else if (degrees >= 247.5 && degrees < 292.5) newDirection = 'n';
-  else newDirection = 'ne'; // 292.5 to 337.5
-  
-  // Apply hysteresis: if we have a cached direction and the new direction is adjacent,
-  // only switch if we've moved significantly past the boundary (5 degree deadband)
-  if (cacheKey && lastDirectionCache.has(cacheKey)) {
-    const lastDirection = lastDirectionCache.get(cacheKey)!;
-    if (lastDirection !== newDirection) {
-      // Check if this is an adjacent direction (could cause flickering)
-      const directionOrder = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'];
-      const lastIdx = directionOrder.indexOf(lastDirection);
-      const newIdx = directionOrder.indexOf(newDirection);
-      
-      // Calculate if this is an adjacent direction (including wraparound)
-      const isAdjacent = Math.abs(newIdx - lastIdx) === 1 || 
-                        (lastIdx === 0 && newIdx === 7) || 
-                        (lastIdx === 7 && newIdx === 0);
-      
-      if (isAdjacent) {
-        const deadband = 5; // degrees
-        const [boundaryLow, boundaryHigh] = boundaryOrder[lastDirection] || [0, 360];
-        
-        // Check if we're far enough from the boundary to switch
-        const distFromLowBoundary = Math.min(
-          Math.abs(degrees - boundaryLow),
-          Math.abs(degrees - (boundaryLow + 360))
-        );
-        const distFromHighBoundary = Math.min(
-          Math.abs(degrees - boundaryHigh),
-          Math.abs(degrees - (boundaryHigh - 360))
-        );
-        
-        // Only switch if we're more than deadband degrees away from the boundary
-        if (distFromLowBoundary < deadband || distFromHighBoundary < deadband) {
-          return lastDirection; // Keep previous direction
-        }
-      }
-    }
+// 只给选图加 5° 滞回，机头旋转始终跟随实际航向。跨越 0° 时按最短角差判断。
+function planeDirection(plane: Airplane | Seaplane) {
+  const sector = (plane.angle / (Math.PI / 4) % 8 + 8) % 8;
+  const previous = lastSector.get(plane);
+  if (previous !== undefined) {
+    const distance = Math.abs(sector - previous);
+    if (Math.min(distance, 8 - distance) < 0.5 + 5 / 45) return directions[previous];
   }
-  
-  // Update cache if provided
-  if (cacheKey) {
-    lastDirectionCache.set(cacheKey, newDirection);
-  }
-  
-  return newDirection;
+  const nearest = Math.round(sector) % 8;
+  lastSector.set(plane, nearest);
+  return directions[nearest];
 }
 
-/**
- * Calculate the rotation offset needed to fine-tune sprite to exact angle
- * Uses the baseAngle from the sprite config which accounts for the actual sprite orientation
- */
-function getRotationOffset(angle: number, baseAngle: number): number {
-  // Normalize angle to 0-2PI
-  let normalizedAngle = angle % (Math.PI * 2);
-  if (normalizedAngle < 0) normalizedAngle += Math.PI * 2;
-  
-  // Calculate difference between target angle and sprite's base angle
-  let diff = normalizedAngle - baseAngle;
-  
-  // Normalize to -PI to PI range
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  
-  return diff;
-}
+function drawPlaneSprite(
+  ctx: CanvasRenderingContext2D,
+  plane: Airplane | Seaplane,
+  image: HTMLImageElement,
+  scale: number,
+  alternate = false,
+) {
+  const type: PlaneType = 'planeType' in plane ? plane.planeType : 'seaplane';
+  const row = PLANE_TYPE_ROWS[type];
+  const direction = planeDirection(plane);
 
-/**
- * Get sprite coordinates for a plane type and direction
- * For seaplanes, uses special overrides to avoid using col 1 (NE asset)
- */
-function getPlaneSprite(
-  planeType: PlaneType,
-  direction: string,
-  spriteWidth: number,
-  spriteHeight: number
-): { sx: number; sy: number; sw: number; sh: number; mirrorX: boolean; mirrorY: boolean; baseAngle: number } | null {
-  const row = PLANE_TYPE_ROWS[planeType];
-  if (row === undefined) return null;
-  
-  // For seaplanes and g650, check if we need to use direction overrides (avoid col 1)
-  let dirInfo = PLANE_DIRECTION_COLS[direction];
-  if (COL1_OVERRIDE_PLANE_TYPES.includes(planeType) && COL1_DIRECTION_OVERRIDES[direction]) {
-    dirInfo = COL1_DIRECTION_OVERRIDES[direction];
+  // 以素材中机头的真实朝向为基准。没有对应斜视图时，用朝北的俯视图旋转。
+  let col = 3;
+  let noseAngle = -Math.PI / 2;
+  let mirrorX = false;
+  if (direction === 'e' || direction === 'w') {
+    col = 2;
+    noseAngle = Math.PI;
+    mirrorX = direction === 'e';
+  } else if (direction === 'sw' || direction === 'se') {
+    col = alternate ? 1 : 0;
+    noseAngle = (alternate ? 152 : 150) * Math.PI / 180;
+    mirrorX = direction === 'se';
+  } else if ((direction === 'ne' || direction === 'nw') && !alternate && row < 3) {
+    // 仅主图的 737、777、747 在第 1 列有东北向机头。
+    col = 1;
+    noseAngle = -29 * Math.PI / 180;
+    mirrorX = direction === 'nw';
   }
-  if (!dirInfo) return null;
-  
-  const tileWidth = spriteWidth / AIRPLANE_SPRITE_COLS;
-  const tileHeight = spriteHeight / AIRPLANE_SPRITE_ROWS;
-  
-  // Crop adjustments for specific plane types and directions
-  let topCrop = 0;
-  let bottomCrop = 0;
-  if (planeType === '737') {
-    // Row 0 (737) has tail cut off, extend reading area downward
-    if (dirInfo.col === 3) {
-      bottomCrop = -70; // Extend reading area downward for N-facing
-    } else {
-      bottomCrop = -8; // Slight extension for other directions
-    }
-  }
-  if (planeType === '777') {
-    // Column 3 (North-facing) has overlap with row above (737)
-    if (dirInfo.col === 3) {
-      topCrop = 70;
-      bottomCrop = -70; // Extend reading area downward to compensate
-    } else {
-      topCrop = 8;
-    }
-  }
-  if (planeType === '747') {
-    // Column 3 (North-facing) has severe overlap with row above (777)
-    if (dirInfo.col === 3) {
-      topCrop = 70;
-      bottomCrop = -70; // Extend reading area downward to compensate
-    } else {
-      topCrop = 8;
-    }
-  }
-  if (planeType === 'g650') {
-    topCrop = 12; // Pixels to crop from top to remove artifact from row above
-  }
-  if (planeType === 'seaplane') {
-    // Seaplane crops vary by direction - only SW needs less crop to show wing tops
-    // Other directions (including SE which mirrors SW) need higher crop to avoid tail showing
-    if (direction === 'sw') {
-      // SW uses col 0 - reduce crop to show wing tops
-      topCrop = 40;
-      bottomCrop = -40; // Extend reading area downward to compensate
-    } else {
-      // All other directions - keep higher crop to avoid tail artifacts
-      topCrop = 120;
-    }
-  }
-  
-  return {
-    sx: dirInfo.col * tileWidth,
-    sy: row * tileHeight + topCrop,
-    sw: tileWidth,
-    sh: tileHeight - topCrop - bottomCrop,
-    mirrorX: dirInfo.mirrorX,
-    mirrorY: dirInfo.mirrorY,
-    baseAngle: dirInfo.baseAngle,
-  };
+
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  const edges = col === 3 ? PLANE_TOP_ROW_EDGES : PLANE_ROW_EDGES;
+  const sy = height * (alternate ? row / AIRPLANE_SPRITE_ROWS : edges[row] / 2048);
+  const bottom = height * (alternate ? (row + 1) / AIRPLANE_SPRITE_ROWS : edges[row + 1] / 2048);
+  const sw = width / AIRPLANE_SPRITE_COLS;
+  const sh = bottom - sy;
+
+  ctx.save();
+  ctx.translate(plane.x, plane.y);
+  ctx.rotate(plane.angle - (mirrorX ? Math.PI - noseAngle : noseAngle));
+  ctx.scale(mirrorX ? -scale : scale, scale);
+  ctx.drawImage(image, col * sw, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+  ctx.restore();
 }
 
 /**
@@ -220,8 +92,9 @@ export function drawAirplanes(
 ): void {
   if (airplanes.length === 0) return;
 
-  // Try to get the cached planes sprite sheet
-  const planeSprite = getCachedImage(AIRPLANE_SPRITE_CACHE_KEY, false);
+  // Try to get the cached planes sprite sheets (primary + alternate livery)
+  const planeSprite = getCachedImage(AIRPLANE_SPRITE_SRC);
+  const planeSpriteAlt = getCachedImage(AIRPLANE_SPRITE_ALT_SRC);
 
   for (const plane of airplanes) {
     // Draw contrails first (behind plane)
@@ -259,9 +132,6 @@ export function drawAirplanes(
       continue;
     }
 
-    // Get direction from angle (with hysteresis to prevent flickering)
-    const direction = angleToDirection(plane.angle, plane);
-    
     // Draw shadow (when low altitude)
     if (plane.altitude < 0.8) {
       const shadowOffset = (1 - plane.altitude) * 18;
@@ -282,61 +152,17 @@ export function drawAirplanes(
       ctx.restore();
     }
 
-    // Draw airplane sprite
-    if (planeSprite) {
-      const spriteInfo = getPlaneSprite(
-        plane.planeType,
-        direction,
-        planeSprite.naturalWidth || planeSprite.width,
-        planeSprite.naturalHeight || planeSprite.height
-      );
-      
-      if (spriteInfo) {
-        ctx.save();
-        ctx.translate(plane.x, plane.y);
-        
-        // Calculate rotation offset to fine-tune to exact angle
-        // Use the baseAngle from sprite config which accounts for the actual sprite orientation
-        const rotationOffset = getRotationOffset(plane.angle, spriteInfo.baseAngle);
-        ctx.rotate(rotationOffset);
-        
-        // Scale based on altitude and plane type
-        const baseScale = PLANE_SCALES[plane.planeType] || 0.3;
-        const altitudeScale = 0.7 + plane.altitude * 0.5;
-        const totalScale = baseScale * altitudeScale;
-        
-        // Apply mirroring if needed (mirrorX = horizontal flip, mirrorY = vertical flip)
-        const scaleX = spriteInfo.mirrorX ? -totalScale : totalScale;
-        const scaleY = spriteInfo.mirrorY ? -totalScale : totalScale;
-        ctx.scale(scaleX, scaleY);
-        
-        // Draw the sprite centered
-        ctx.drawImage(
-          planeSprite,
-          spriteInfo.sx,
-          spriteInfo.sy,
-          spriteInfo.sw,
-          spriteInfo.sh,
-          -spriteInfo.sw / 2,
-          -spriteInfo.sh / 2,
-          spriteInfo.sw,
-          spriteInfo.sh
-        );
-        
-        ctx.restore();
-        
-        // Draw navigation lights at night (on top of sprite)
-        const isNight = hour >= 20 || hour < 6;
-        if (isNight) {
-          drawNavigationLights(ctx, plane, navLightFlashTimer, isMobile, totalScale, spriteInfo.baseAngle, spriteInfo.mirrorX, spriteInfo.mirrorY);
-        }
-      } else {
-        // Fallback to simple drawing if sprite info not found
-        drawFallbackAirplane(ctx, plane, hour, navLightFlashTimer, isMobile);
-      }
-    } else {
-      // Fallback to simple drawing if sprite not loaded
+    // 备用图未加载时沿用主图和主图的裁剪规则。
+    const sprite = plane.id % 2 === 1 && planeSpriteAlt ? planeSpriteAlt : planeSprite;
+    if (!sprite || PLANE_TYPE_ROWS[plane.planeType] === undefined) {
       drawFallbackAirplane(ctx, plane, hour, navLightFlashTimer, isMobile);
+      continue;
+    }
+
+    const scale = planeScale(plane);
+    drawPlaneSprite(ctx, plane, sprite, scale, sprite === planeSpriteAlt);
+    if (hour >= 20 || hour < 6) {
+      drawNavigationLights(ctx, plane, navLightFlashTimer, isMobile, scale);
     }
   }
 }
@@ -351,10 +177,7 @@ function drawNavigationLights(
   plane: Airplane,
   navLightFlashTimer: number,
   isMobile: boolean,
-  scale: number,
-  _baseAngle: number,
-  _mirrorX: boolean,
-  _mirrorY: boolean
+  scale: number
 ): void {
   const strobeOn = Math.sin(navLightFlashTimer * 8) > 0.85;
   const beaconOn = Math.sin(navLightFlashTimer * 4) > 0.7;
@@ -946,7 +769,7 @@ export function drawSeaplanes(
   if (seaplanes.length === 0) return;
 
   // Try to get the cached planes sprite sheet (seaplane is row 4)
-  const planeSprite = getCachedImage(AIRPLANE_SPRITE_CACHE_KEY, false);
+  const planeSprite = getCachedImage(AIRPLANE_SPRITE_SRC);
 
   for (const seaplane of seaplanes) {
     // Draw wake particles first (when on water)
@@ -1010,9 +833,6 @@ export function drawSeaplanes(
       continue;
     }
 
-    // Get direction from angle (with hysteresis to prevent flickering)
-    const direction = angleToDirection(seaplane.angle, seaplane);
-    
     // Draw shadow (when flying at altitude)
     if (seaplane.altitude > 0.1 && seaplane.altitude < 0.8) {
       const shadowOffset = (1 - seaplane.altitude) * 18;
@@ -1062,60 +882,15 @@ export function drawSeaplanes(
       ctx.restore();
     }
 
-    // Draw seaplane sprite
-    if (planeSprite) {
-      const spriteInfo = getPlaneSprite(
-        'seaplane' as PlaneType,
-        direction,
-        planeSprite.naturalWidth || planeSprite.width,
-        planeSprite.naturalHeight || planeSprite.height
-      );
-      
-      if (spriteInfo) {
-        ctx.save();
-        ctx.translate(seaplane.x, seaplane.y);
-        
-        // Calculate rotation offset to fine-tune to exact angle
-        const rotationOffset = getRotationOffset(seaplane.angle, spriteInfo.baseAngle);
-        ctx.rotate(rotationOffset);
-        
-        // Scale based on altitude and plane type
-        const baseScale = PLANE_SCALES['seaplane'] || 0.16;
-        const altitudeScale = seaplane.altitude > 0.1 ? 0.7 + seaplane.altitude * 0.5 : 0.85; // Slightly smaller when on water
-        const totalScale = baseScale * altitudeScale;
-        
-        // Apply mirroring if needed
-        const scaleX = spriteInfo.mirrorX ? -totalScale : totalScale;
-        const scaleY = spriteInfo.mirrorY ? -totalScale : totalScale;
-        ctx.scale(scaleX, scaleY);
-        
-        // Draw the sprite centered
-        ctx.drawImage(
-          planeSprite,
-          spriteInfo.sx,
-          spriteInfo.sy,
-          spriteInfo.sw,
-          spriteInfo.sh,
-          -spriteInfo.sw / 2,
-          -spriteInfo.sh / 2,
-          spriteInfo.sw,
-          spriteInfo.sh
-        );
-        
-        ctx.restore();
-        
-        // Draw navigation lights at night (on top of sprite)
-        const isNight = hour >= 20 || hour < 6;
-        if (isNight) {
-          drawSeaplaneNavigationLights(ctx, seaplane, navLightFlashTimer, isMobile, totalScale);
-        }
-      } else {
-        // Fallback to simple drawing
-        drawFallbackSeaplane(ctx, seaplane, hour, navLightFlashTimer, isMobile);
-      }
-    } else {
-      // Fallback to simple drawing if sprite not loaded
+    if (!planeSprite) {
       drawFallbackSeaplane(ctx, seaplane, hour, navLightFlashTimer, isMobile);
+      continue;
+    }
+
+    const scale = planeScale(seaplane);
+    drawPlaneSprite(ctx, seaplane, planeSprite, scale);
+    if (hour >= 20 || hour < 6) {
+      drawSeaplaneNavigationLights(ctx, seaplane, navLightFlashTimer, isMobile, scale);
     }
   }
 }

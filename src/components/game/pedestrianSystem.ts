@@ -11,6 +11,8 @@
 
 import { Tile, BuildingType } from '@/types/game';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
+import { getLandmarkToolsByCategory, LANDMARK_RECREATION, LANDMARK_VISITOR_TYPES } from '@/games/isocity/types/landmarks';
+import { getPedestrianDestinationType } from './gridFinders';
 import {
   Pedestrian,
   PedestrianState,
@@ -87,6 +89,7 @@ const RECREATION_BUILDINGS: BuildingType[] = [
   'amphitheater', 'community_center', 'campground', 'marina_docks_small',
   'pier_large', 'amusement_park', 'stadium', 'museum',
   ...DECOR_RECREATION_BUILDINGS,
+  ...LANDMARK_RECREATION,
 ];
 
 // Buildings pedestrians can enter and spend time inside
@@ -96,11 +99,15 @@ const ENTERABLE_BUILDINGS: BuildingType[] = [
   'factory_small', 'factory_medium', 'factory_large', 'warehouse',
   'police_station', 'fire_station', 'city_hall', 'rail_station',
   'subway_station', 'mountain_lodge',
+  // 文化场馆与访客类地标：行人可进入参观/办事并逗留一段时间
+  ...LANDMARK_VISITOR_TYPES,
 ];
 
 // Shop buildings where pedestrians visibly approach and shop
 const SHOP_BUILDINGS: BuildingType[] = [
   'shop_small', 'shop_medium', 'mall',
+  ...getLandmarkToolsByCategory('commercial').filter(type => type !== 'glass_office' && type !== 'pool_resort'),
+  'farmers_market', ...getDecorToolsByCategory('vendor'),
 ];
 
 // Map building types to possible activities
@@ -110,6 +117,8 @@ const BUILDING_ACTIVITIES: Partial<Record<BuildingType, PedestrianActivity[]>> =
   // Sports - ONLY at dedicated facilities
   'basketball_courts': ['playing_basketball', 'watching_game'],
   'tennis': ['playing_tennis', 'watching_game'],
+  'clay_tennis_court': ['playing_tennis', 'watching_game'],
+  'twin_tennis_courts': ['playing_tennis', 'watching_game'],
   'soccer_field_small': ['playing_soccer', 'watching_game'],
   'baseball_field_small': ['playing_baseball', 'watching_game'],
   'football_field': ['playing_soccer', 'watching_game'],
@@ -132,6 +141,9 @@ const BUILDING_ACTIVITIES: Partial<Record<BuildingType, PedestrianActivity[]>> =
   'park_large': ['sitting_bench', 'picnicking', 'walking_dog'],
   'community_garden': ['sitting_bench', 'picnicking'],
   'pond_park': ['sitting_bench', 'picnicking', 'walking_dog'],
+  'woodland_pond': ['sitting_bench', 'picnicking', 'walking_dog'],
+  'dune_beach': ['picnicking', 'walking_dog'],
+  'weathered_pier': ['sitting_bench'],
   'campground': ['sitting_bench', 'picnicking'],
   'amphitheater': ['watching_game', 'sitting_bench'],
   'greenhouse_garden': ['sitting_bench'],
@@ -907,7 +919,7 @@ export function spawnPedestrianInsideBuilding(
     homeY,
     buildingX,
     buildingY,
-    getDestTypeForBuilding(tile.building.type),
+    getPedestrianDestinationType(tile.building.type) ?? 'home',
     path,
     0,
     'south'
@@ -983,25 +995,6 @@ export function spawnPedestrianApproachingShop(
   ped.tileY = roadTile.y;
   
   return ped;
-}
-
-/**
- * Get destination type for a building type
- */
-function getDestTypeForBuilding(buildingType: BuildingType): PedestrianDestType {
-  if (buildingType === 'school' || buildingType === 'university') {
-    return 'school';
-  }
-  if (buildingType === 'shop_small' || buildingType === 'shop_medium' || 
-      buildingType === 'mall' || buildingType === 'office_low' || 
-      buildingType === 'office_high') {
-    return 'commercial';
-  }
-  if (buildingType === 'factory_small' || buildingType === 'factory_medium' || 
-      buildingType === 'factory_large' || buildingType === 'warehouse') {
-    return 'industrial';
-  }
-  return 'home';
 }
 
 /**

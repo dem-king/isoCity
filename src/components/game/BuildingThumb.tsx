@@ -2,9 +2,9 @@
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import { BuildingType, Tool } from '@/types/game';
-import { SpritePack } from '@/lib/renderConfig';
+import { getSpriteCoords, resolveBuildingArtPack, type SpritePack } from '@/lib/renderConfig';
 import { loadSpriteImage, type SpriteSheet } from './imageLoader';
-import { getCellCalibration } from './spriteCalibration';
+import { getBuildingCalibration, getCellCalibration, getExtraSpriteRect } from './spriteCalibration';
 import { isRoadTool, type RoadBuildingType } from '@/lib/roadTypes';
 import { isFenceType } from '@/games/isocity/types/decorations';
 import { FenceThumb } from './FenceThumb';
@@ -96,8 +96,10 @@ interface ThumbSource {
   rows: number;
   col: number;
   row: number;
-  /** 附加精灵表（装饰素材）单元格：可按内容包围盒自动取景居中 */
+  main?: { pack: SpritePack; type: BuildingType };
+  /** 附加图集按与地图相同的裁剪框取景。 */
   extra?: {
+    landmark: boolean;
     insetRatio?: number;
     cropTop?: number;
     cropBottom?: number;
@@ -109,8 +111,9 @@ interface ThumbSource {
  * Construction/abandoned/dense variants are intentionally ignored so the icon always
  * matches the base building artwork.
  */
-function resolveThumbSource(tool: Tool, pack: SpritePack): ThumbSource | null {
+function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
   const type = tool as BuildingType;
+  const pack = resolveBuildingArtPack(style, type);
 
   const parkCell = pack.parksBuildings?.[type];
   if (parkCell && pack.parksSrc) {
@@ -125,7 +128,7 @@ function resolveThumbSource(tool: Tool, pack: SpritePack): ThumbSource | null {
 
   // Services-2 / infrastructure variants (research, utility, industry, military)
   const infraCell = pack.infrastructureVariants?.[type]?.[0];
-  if (infraCell && pack.infrastructureSrc) {
+  if (infraCell && pack.infrastructureSrc && !(pack.mainRowBounds && pack.buildingToSprite[type])) {
     return {
       src: pack.infrastructureSrc,
       cols: pack.infrastructureCols ?? 5,
@@ -148,6 +151,7 @@ function resolveThumbSource(tool: Tool, pack: SpritePack): ThumbSource | null {
           col: cell.col,
           row: cell.row,
           extra: {
+            landmark: sheet.id.startsWith('landmark-'),
             insetRatio: sheet.insetRatio ?? 0,
             cropTop: crop?.top ?? 0,
             cropBottom: crop?.bottom ?? 0,
@@ -169,6 +173,7 @@ function resolveThumbSource(tool: Tool, pack: SpritePack): ThumbSource | null {
     rows: pack.rows,
     col: index % pack.cols,
     row: Math.floor(index / pack.cols),
+    main: style.mainRowBounds ? { pack, type } : undefined,
   };
 }
 
@@ -229,7 +234,7 @@ const SpriteBuildingThumb = React.memo(function SpriteBuildingThumb({
   );
 });
 
-/** 只截取当前单元格，避免放大装饰素材后露出相邻单元格。 */
+/** 按地图实际取图框绘制，避免露出邻格或截断跨行素材。 */
 function drawThumb(
   ctx: CanvasRenderingContext2D,
   sheet: SpriteSheet,
@@ -237,23 +242,41 @@ function drawThumb(
   size: number,
 ) {
   const { src, cols, rows, col, row, extra } = source;
-  const cellW = sheet.width / cols;
-  const cellH = sheet.height / rows;
-  const sx = col * cellW;
-  const sy = row * cellH;
-  const calibration = extra && getCellCalibration(src, { cols, rows, col, row, ...extra });
-  if (!calibration) {
-    ctx.drawImage(sheet, sx, sy, cellW, cellH, 0, 0, size, size);
+  if (source.main) {
+    // 按画布的逐行边界取图，不把相邻楼顶和底座带进缩略图。
+    const rect = getSpriteCoords(source.main.type, sheet.width, sheet.height, source.main.pack);
+    if (!rect) return;
+    const { sx, sy, sw, sh } = rect;
+    const scale = size / Math.max(sw, sh);
+    ctx.drawImage(sheet, sx, sy, sw, sh, (size - sw * scale) / 2, (size - sh * scale) / 2, sw * scale, sh * scale);
+    return;
+  }
+  if (!extra) {
+    const cellW = sheet.width / cols;
+    const cellH = sheet.height / rows;
+    ctx.drawImage(sheet, col * cellW, row * cellH, cellW, cellH, 0, 0, size, size);
     return;
   }
 
-  // 装饰素材按主体包围盒居中，保留原有的 84% 取景比例。
-  const boxW = Math.max(1, calibration.maxX - calibration.minX + 1);
-  const boxH = Math.max(1, calibration.maxY - calibration.minY + 1);
+  const geometry = { cols, rows, col, row, ...extra };
+  const rect = getExtraSpriteRect(sheet.width, sheet.height, geometry);
+  const { sx, sy, sw, sh } = rect;
+  if (sw <= 0 || sh <= 0) return;
+  const calibration = extra.landmark
+    ? getBuildingCalibration(src, rect, false)
+    : getCellCalibration(src, geometry);
+
+  // 地标的包围盒相对裁剪框，装饰则相对原始单元格。统一换算后居中，主体占 84%。
+  const originX = extra.landmark ? sx : col * Math.floor(sheet.width / cols);
+  const originY = extra.landmark ? sy : row * Math.floor(sheet.height / rows);
+  const left = calibration ? originX + calibration.minX - sx : 0;
+  const top = calibration ? originY + calibration.minY - sy : 0;
+  const boxW = calibration ? calibration.maxX - calibration.minX + 1 : sw;
+  const boxH = calibration ? calibration.maxY - calibration.minY + 1 : sh;
   const scale = size * 0.84 / Math.max(boxW, boxH);
-  const dx = size / 2 - (calibration.minX + boxW / 2) * scale;
-  const dy = size / 2 - (calibration.minY + boxH / 2) * scale;
-  ctx.drawImage(sheet, sx, sy, cellW, cellH, dx, dy, cellW * scale, cellH * scale);
+  const dx = size / 2 - (left + boxW / 2) * scale;
+  const dy = size / 2 - (top + boxH / 2) * scale;
+  ctx.drawImage(sheet, sx, sy, sw, sh, dx, dy, sw * scale, sh * scale);
 }
 
 /**

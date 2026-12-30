@@ -1,8 +1,10 @@
-import { removeRedBackdrop } from './spriteFilter';
+import { HD_BUILDINGS_SRC } from '@/lib/renderConfig';
+import { LANDMARK_SHEETS } from '@/games/isocity/types/landmarks';
+import { removeRedBackdrop, type SpriteFilterOptions } from './spriteFilter';
 
 // Raw images are used by water and aircraft. Building sprites and thumbnails
 // share the same transparent bitmap, including while it is being prepared.
-export type SpriteSheet = HTMLCanvasElement | ImageBitmap;
+export type SpriteSheet = HTMLCanvasElement | ImageBitmap | HTMLImageElement;
 const images = new Map<string, HTMLImageElement>();
 const sheets = new Map<string, SpriteSheet>();
 const imageRequests = new Map<string, Promise<HTMLImageElement>>();
@@ -79,14 +81,14 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 /** Keep the filtered pixels directly drawable. No full-size PNG encoding or second image decode. */
-export function filterBackgroundColor(img: HTMLImageElement, threshold?: number): HTMLCanvasElement {
+export function filterBackgroundColor(img: HTMLImageElement, options?: SpriteFilterOptions): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = img.naturalWidth || img.width;
   canvas.height = img.naturalHeight || img.height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Could not get canvas context');
 
-  removeRedBackdrop(ctx, img, threshold);
+  removeRedBackdrop(ctx, img, options);
   return canvas;
 }
 
@@ -103,10 +105,10 @@ export function canPrepareSpritesInBackground(): boolean {
     typeof createImageBitmap !== 'undefined';
 }
 
-async function prepareSheet(img: HTMLImageElement): Promise<SpriteSheet> {
+async function prepareSheet(img: HTMLImageElement, options?: SpriteFilterOptions): Promise<SpriteSheet> {
   if (!canPrepareSpritesInBackground()) {
     await img.decode?.();
-    return filterBackgroundColor(img);
+    return filterBackgroundColor(img, options);
   }
   const limit = Math.min(3, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
   if (busyWorkers >= limit) await new Promise<void>(resolve => waiting.push(resolve));
@@ -118,7 +120,7 @@ async function prepareSheet(img: HTMLImageElement): Promise<SpriteSheet> {
       await img.decode?.();
       const bitmap = await createImageBitmap(img);
       worker = idleWorkers.pop() ?? new Worker(new URL('./spriteWorker.ts', import.meta.url));
-      const sheet = await filterInWorker(worker, bitmap);
+      const sheet = await filterInWorker(worker, bitmap, options);
       idleWorkers.push(worker);
       return sheet;
     }
@@ -134,10 +136,10 @@ async function prepareSheet(img: HTMLImageElement): Promise<SpriteSheet> {
       }, 15_000);
     }
   }
-  return filterBackgroundColor(img);
+  return filterBackgroundColor(img, options);
 }
 
-function filterInWorker(worker: Worker, bitmap: ImageBitmap): Promise<ImageBitmap> {
+function filterInWorker(worker: Worker, bitmap: ImageBitmap, options?: SpriteFilterOptions): Promise<ImageBitmap> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(reject, 3500);
     worker.onmessage = ({ data }: MessageEvent<ImageBitmap | null>) => {
@@ -149,15 +151,21 @@ function filterInWorker(worker: Worker, bitmap: ImageBitmap): Promise<ImageBitma
       clearTimeout(timer);
       reject();
     };
-    worker.postMessage(bitmap, [bitmap]);
+    worker.postMessage({ image: bitmap, options }, [bitmap]);
   });
 }
 
 export function loadSpriteImage(src: string, applyFilter?: true): Promise<SpriteSheet>;
 export function loadSpriteImage(src: string, applyFilter: false): Promise<HTMLImageElement>;
-export function loadSpriteImage(src: string, applyFilter = true): Promise<SpriteSheet | HTMLImageElement> {
+export function loadSpriteImage(src: string, applyFilter = true): Promise<SpriteSheet> {
   if (!applyFilter) return loadImage(src);
-  return loadOnce(src, sheets, sheetRequests, true, async () => prepareSheet(await loadImage(src)));
+  return loadOnce(src, sheets, sheetRequests, true, async () => {
+    const image = await loadImage(src);
+    // PNG 和 WebP 均自带透明通道，抠红会抹掉消防站、校舍和医院标志。
+    if (src === HD_BUILDINGS_SRC) return image;
+    // 农场图集里的南瓜、番茄和红色拖拉机与背景色接近，默认阈值会把它们挖空。
+    return prepareSheet(image, src === LANDMARK_SHEETS.farm.src ? { threshold: 95, edgeRadius: 5 } : undefined);
+  });
 }
 
 export function isImageCached(src: string, filtered = false): boolean {

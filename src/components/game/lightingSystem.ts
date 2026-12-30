@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import type { Tile } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
 import { DECOR_JOB_TYPES, isDecorBuildingType } from '@/games/isocity/types/decorations';
+import { isLandmarkBuildingType, LANDMARK_BY_TYPE } from '@/games/isocity/types/landmarks';
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
   NON_LIT_BUILDING_TYPES,
@@ -189,8 +190,10 @@ function drawLights(
 
       if (!building.powered || building.abandoned || building.constructionProgress < 100 ||
           NON_LIT_BUILDING_TYPES.has(type) || type === 'rail' || type === 'bridge') continue;
-      if (isDecorBuildingType(type) && !DECOR_JOB_TYPES.has(type) &&
-          type !== 'lighthouse' && type !== 'lamp_vintage') continue;
+      const lamp = type.startsWith('lamp_');
+      if (isDecorBuildingType(type) && !DECOR_JOB_TYPES.has(type) && type !== 'lighthouse' && !lamp) continue;
+      const landmark = isLandmarkBuildingType(type) ? LANDMARK_BY_TYPE[type] : undefined;
+      if (landmark?.group === 'agriculture' && landmark.pollution < 0) continue;
 
       // Origins move to different corners as the camera rotates. Project the
       // center of the whole world footprint, keeping the seed on its origin.
@@ -199,9 +202,9 @@ function drawLights(
       const { screenX, screenY } = viewGridToScreen(center.x, center.y, 0, 0);
       const cx = screenX + w / 2;
       const cy = screenY + h / 2;
-      const residential = RESIDENTIAL_BUILDING_TYPES.has(type);
-      const commercial = COMMERCIAL_BUILDING_TYPES.has(type);
-      const tower = type === 'apartment_high' || type === 'office_high';
+      const residential = RESIDENTIAL_BUILDING_TYPES.has(type) || (landmark?.maxPop ?? 0) > 0;
+      const commercial = COMMERCIAL_BUILDING_TYPES.has(type) || landmark?.group === 'commercial';
+      const tower = type === 'apartment_high' || type === 'office_high' || landmark?.group === 'skyscraper';
       const span = (width + height) / 2;
       const glow = residential ? sprites.residence : commercial ? sprites.business : sprites.utility;
       const brightness = pseudoRandom(seed, 0);
@@ -213,7 +216,7 @@ function drawLights(
       // map scale. Use restrained, smaller points on close-up facades.
       const beacon = type === 'police_station' ? sprites.blue
         : type === 'hospital' || type === 'fire_station' ? sprites.red
-        : type === 'lamp_vintage' || type === 'lighthouse' || type === 'power_plant' ? sprites.warm
+        : lamp || type === 'lighthouse' || type === 'power_plant' ? sprites.warm
         : null;
       if (beacon) {
         const r = Math.max(pointRadius, 10);

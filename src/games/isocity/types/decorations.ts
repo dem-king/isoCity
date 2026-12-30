@@ -8,6 +8,9 @@
  */
 
 import { msg } from 'gt-next';
+import { EXTRA_DECOR_DEFINITIONS } from './extraDecorations';
+
+export { EXTRA_DECOR_DEFINITIONS };
 
 export type DecorCategory = 'water' | 'waterfront' | 'street' | 'nature' | 'vendor' | 'community' | 'fence';
 
@@ -78,7 +81,7 @@ export interface DecorDefinition {
 
 export const DECOR_CATEGORY_ORDER: DecorCategory[] = ['water', 'waterfront', 'street', 'nature', 'vendor', 'community', 'fence'];
 
-export const DECOR_DEFINITIONS = [
+export const BASE_DECOR_DEFINITIONS = [
   // ===== 水景与喷泉 =====
   {
     type: 'fountain_plaza',
@@ -1322,6 +1325,8 @@ export const DECOR_DEFINITIONS = [
     landValue: 9,
   },
 ] as const satisfies readonly DecorDefinition[];
+
+export const DECOR_DEFINITIONS = [...BASE_DECOR_DEFINITIONS, ...EXTRA_DECOR_DEFINITIONS] as const;
 
 export type DecorBuildingType = (typeof DECOR_DEFINITIONS)[number]['type'];
 

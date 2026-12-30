@@ -16,6 +16,7 @@ import {
   ZoneType,
 } from '@/types/game';
 import { DECOR_TOOL_BUILDING_MAP, isFenceType } from '@/games/isocity/types/decorations';
+import { LANDMARK_TOOL_BUILDING_MAP } from '@/games/isocity/types/landmarks';
 import { isOrientedDecorType, type DecorOrientation } from '@/games/isocity/types/orientation';
 import {
   bulldozeTile,
@@ -264,6 +265,8 @@ const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   park_gate: 'park_gate',
   mountain_lodge: 'mountain_lodge',
   mountain_trailhead: 'mountain_trailhead',
+  // 摩天大楼与城市地标
+  ...LANDMARK_TOOL_BUILDING_MAP,
   // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
   ...DECOR_TOOL_BUILDING_MAP,
 };

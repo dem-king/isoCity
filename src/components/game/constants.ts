@@ -102,6 +102,8 @@ export const CONTRAIL_SPAWN_INTERVAL = 0.02; // seconds between contrail particl
 
 // Airplane sprite sheet configuration
 export const AIRPLANE_SPRITE_SRC = '/assets/sprites_red_water_new_planes.png';
+// 两套透明图集的机型顺序相同，斜向机头和行边界不同。
+export const AIRPLANE_SPRITE_ALT_SRC = '/assets/sprites_red_water_new_planes1.png';
 export const AIRPLANE_SPRITE_COLS = 5; // 5 columns per row
 export const AIRPLANE_SPRITE_ROWS = 6; // 6 rows total
 // Plane types by row (0-indexed): 737, 777, 747, a380, seaplane, g650
@@ -115,35 +117,9 @@ export const PLANE_TYPE_ROWS: Record<string, number> = {
 };
 // Available plane types (weighted toward smaller planes for variety)
 export const PLANE_TYPES: Array<'737' | '777' | '747' | 'a380' | 'g650'> = ['737', '737', '737', '777', '777', '747', 'g650'];
-// Column mapping for each direction
-// Col 0: SW (South West), Col 1: NE (North East), Col 2: W (West), Col 3: N (North top-down), Col 4: unused
-// For opposite directions, mirror the sprite appropriately:
-// - W→E: horizontal flip (mirrorX)
-// - N→S: vertical flip (mirrorY)
-// - SE: use NE sprite (col 1) with vertical flip
-// - NW: use SW sprite (col 0) with vertical flip
-// baseAngle = the angle the sprite visually faces; rotationOffset = planeAngle - baseAngle
-export const PLANE_DIRECTION_COLS: Record<string, { col: number; mirrorX: boolean; mirrorY: boolean; baseAngle: number }> = {
-  // Original sprites - baseAngle is what direction the sprite is drawn facing
-  'sw': { col: 0, mirrorX: false, mirrorY: false, baseAngle: (3 * Math.PI) / 4 + 0.26 },  // ~150° - South West (col 0)
-  'ne': { col: 1, mirrorX: false, mirrorY: false, baseAngle: -Math.PI / 4 + 0.17 },        // ~-35° - North East (col 1)
-  'w': { col: 2, mirrorX: false, mirrorY: false, baseAngle: Math.PI },                    // 180° - West (col 2)
-  'n': { col: 3, mirrorX: false, mirrorY: false, baseAngle: (3 * Math.PI) / 2 },          // 270° - North top-down (col 3)
-  // Derived directions through mirroring
-  'se': { col: 0, mirrorX: true, mirrorY: false, baseAngle: Math.PI / 4 - 0.26 },         // SW mirrored horizontally = SE
-  'nw': { col: 1, mirrorX: false, mirrorY: true, baseAngle: Math.PI / 4 - 0.26 },         // NE mirrored vertically then rotated = NW (~30°)
-  'e': { col: 2, mirrorX: true, mirrorY: false, baseAngle: 0 },                           // 0° - East (W mirrored horizontally)
-  's': { col: 3, mirrorX: false, mirrorY: true, baseAngle: Math.PI / 2 },                 // 90° - South (N mirrored vertically)
-};
-
-// Direction overrides for planes that cannot use col 1 (NE): seaplane and g650
-// Use col 3 (N) instead
-export const COL1_OVERRIDE_PLANE_TYPES = ['seaplane', 'g650'];
-export const COL1_DIRECTION_OVERRIDES: Record<string, { col: number; mirrorX: boolean; mirrorY: boolean; baseAngle: number }> = {
-  'ne': { col: 3, mirrorX: true, mirrorY: false, baseAngle: -Math.PI / 4 - 0.69 },        // Use N sprite rotated for NE
-  'se': { col: 3, mirrorX: true, mirrorY: true, baseAngle: (3 * Math.PI) / 4 - 0.78 },    // Use N sprite rotated for SE (30° clockwise)
-  'nw': { col: 3, mirrorX: false, mirrorY: false, baseAngle: (3 * Math.PI) / 2 },         // Use N sprite (facing 270°) without mirroring, rotation handles NW
-};
+// 主图的俯视列与侧视列不等高，分界取自 2048px 原图的透明间隙。备用图按行等分。
+export const PLANE_ROW_EDGES = [0, 390, 746, 1090, 1418, 1728, 2048] as const;
+export const PLANE_TOP_ROW_EDGES = [0, 394, 749, 1094, 1460, 1733, 2048] as const;
 // Plane scale factors by type (larger planes are bigger)
 // Scaled down 20% from previous values
 export const PLANE_SCALES: Record<string, number> = {
@@ -183,8 +159,51 @@ export const HELICOPTER_COLORS = ['#dc2626', '#ffffff', '#1e3a8a', '#f97316', '#
 export const ROTOR_WASH_MAX_AGE = 1.0; // seconds - shorter than plane contrails
 export const ROTOR_WASH_SPAWN_INTERVAL = 0.04; // seconds between rotor wash particles
 
-// Water asset path
+// Water asset path（默认水面纹理；CoasterGrid 等旧引用仍使用此常量）
 export const WATER_ASSET_PATH = '/assets/water.png';
+
+// 可选水面材质：三张同用途的可平铺波纹纹理（water / water2 / water3）
+export type WaterMaterial = 'waves' | 'emerald' | 'deep';
+export const WATER_MATERIAL_PATHS: Record<WaterMaterial, string> = {
+  waves: '/assets/water.png',
+  emerald: '/assets/water2.png',
+  deep: '/assets/water3.png',
+};
+export const WATER_MATERIAL_STORAGE_KEY = 'isocity-water-material';
+
+// 渲染循环每帧读取当前材质；模块级缓存避免每帧访问 localStorage。
+let activeWaterMaterial: WaterMaterial | null = null;
+
+export function getStoredWaterMaterial(): WaterMaterial {
+  if (typeof window === 'undefined') return 'waves';
+  try {
+    const saved = window.localStorage.getItem(WATER_MATERIAL_STORAGE_KEY);
+    if (saved === 'waves' || saved === 'emerald' || saved === 'deep') return saved;
+  } catch {
+    // localStorage 不可用时回退默认材质
+  }
+  return 'waves';
+}
+
+export function getActiveWaterMaterial(): WaterMaterial {
+  if (!activeWaterMaterial) activeWaterMaterial = getStoredWaterMaterial();
+  return activeWaterMaterial;
+}
+
+/** 当前选中材质对应的纹理路径 */
+export function getActiveWaterPath(): string {
+  return WATER_MATERIAL_PATHS[getActiveWaterMaterial()] ?? WATER_ASSET_PATH;
+}
+
+export function setActiveWaterMaterial(material: WaterMaterial): void {
+  activeWaterMaterial = material;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WATER_MATERIAL_STORAGE_KEY, material);
+  } catch {
+    // 持久化失败不影响当次会话切换
+  }
+}
 
 // Boat system constants
 export const BOAT_COLORS = ['#ffffff', '#1e3a5f', '#8b4513', '#2f4f4f', '#c41e3a', '#1e90ff']; // Various boat hull colors

@@ -8,7 +8,8 @@ import path from 'path';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const SAVES_DIR = path.join(process.cwd(), '.data', 'saves');
+// 运行时应用目录只读，存档写入实例临时目录（TMPDIR，回退 /tmp）
+const SAVES_DIR = path.join(process.env.TMPDIR || '/tmp', 'isocity-data', 'saves');
 const MAX_VALUE_LENGTH = 8 * 1024 * 1024;
 const MAX_ENTRIES_PER_REQUEST = 64;
 

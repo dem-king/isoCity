@@ -2,6 +2,7 @@
 
 import { isInfiniteMoney } from './money';
 import { DECOR_DEFINITION_LIST } from '@/games/isocity/types/decorations';
+import { LANDMARK_DEFINITION_LIST } from '@/games/isocity/types/landmarks';
 
 export const BUILDING_NAMES: Record<string, string> = {
   empty: '空地',
@@ -105,6 +106,8 @@ export const BUILDING_NAMES: Record<string, string> = {
   high_tech_complex: '高科技园区',
   // 装饰元素
   ...Object.fromEntries(DECOR_DEFINITION_LIST.map((definition) => [definition.type, definition.name])),
+  // 摩天大楼与城市地标
+  ...Object.fromEntries(LANDMARK_DEFINITION_LIST.map((definition) => [definition.type, definition.name])),
 };
 
 export const ZONE_NAMES: Record<string, string> = {

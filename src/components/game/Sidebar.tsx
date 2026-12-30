@@ -9,6 +9,7 @@ import { ToolThumb } from '@/components/game/ToolThumb';
 import { StylePicker } from '@/components/game/StylePicker';
 import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
+import { AGRICULTURE_KEYWORDS, getLandmarkToolsByCategory } from '@/games/isocity/types/landmarks';
 import { useRecentTools } from '@/lib/recentTools';
 import { useFavoriteTools, toggleFavoriteTool } from '@/lib/favoriteTools';
 
@@ -24,6 +25,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   residential: msg('住宅'),
   commercial: msg('商业'),
   industrial: msg('工业'),
+  agriculture: msg('农田与牧场'),
   research: msg('科研'),
   military: msg('军事'),
   buildings: msg('建筑'),
@@ -37,6 +39,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   community: msg('Community'),
   utilities: msg('Utilities'),
   special: msg('Special'),
+  landmarks: msg('摩天楼与地标'),
   decorWater: msg('水景喷泉'),
   decorWaterfront: msg('滨水设施'),
   decorStreet: msg('街道家具'),
@@ -420,22 +423,27 @@ export const Sidebar = React.memo(function Sidebar({
     {
       key: 'residential',
       label: CATEGORY_LABELS.residential,
-      tools: ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high'] as Tool[]
+      tools: ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high', ...getLandmarkToolsByCategory('residential')] as Tool[]
     },
     {
       key: 'commercial',
       label: CATEGORY_LABELS.commercial,
-      tools: ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'] as Tool[]
+      tools: ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall', ...getLandmarkToolsByCategory('commercial')] as Tool[]
     },
     {
       key: 'industrial',
       label: CATEGORY_LABELS.industrial,
-      tools: ['factory_small', 'factory_medium', 'factory_large', 'warehouse', 'industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar'] as Tool[]
+      tools: ['factory_small', 'factory_medium', 'factory_large', 'warehouse', 'industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar', ...getLandmarkToolsByCategory('industrial')] as Tool[]
+    },
+    {
+      key: 'agriculture',
+      label: CATEGORY_LABELS.agriculture,
+      tools: getLandmarkToolsByCategory('agriculture'),
     },
     {
       key: 'research',
       label: CATEGORY_LABELS.research,
-      tools: ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex'] as Tool[]
+      tools: ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex', ...getLandmarkToolsByCategory('research')] as Tool[]
     },
     {
       key: 'military',
@@ -450,22 +458,22 @@ export const Sidebar = React.memo(function Sidebar({
     {
       key: 'parks',
       label: CATEGORY_LABELS.parks,
-      tools: ['tree', 'park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead'] as Tool[]
+      tools: ['tree', 'park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead', ...getLandmarkToolsByCategory('parks')] as Tool[]
     },
     {
       key: 'sports',
       label: CATEGORY_LABELS.sports,
-      tools: ['basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field'] as Tool[]
+      tools: ['basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field', ...getLandmarkToolsByCategory('sports')] as Tool[]
     },
     {
       key: 'waterfront',
       label: CATEGORY_LABELS.waterfront,
-      tools: ['marina_docks_small', 'pier_large'] as Tool[]
+      tools: ['marina_docks_small', 'pier_large', ...getLandmarkToolsByCategory('waterfront')] as Tool[]
     },
     {
       key: 'community',
       label: CATEGORY_LABELS.community,
-      tools: ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[]
+      tools: ['community_center', 'animal_pens_farm', 'office_building_small', ...getLandmarkToolsByCategory('community')] as Tool[]
     },
     // 可放置装饰元素（复用 coaster 精灵素材）
     {
@@ -513,6 +521,11 @@ export const Sidebar = React.memo(function Sidebar({
       label: CATEGORY_LABELS.special,
       tools: ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
     },
+    {
+      key: 'landmarks',
+      label: CATEGORY_LABELS.landmarks,
+      tools: [...getLandmarkToolsByCategory('landmarks')] as Tool[],
+    },
   ], []);
 
   // 分类展开时，数字键 1-9 直接选第 N 个卡片（捕获阶段拦截，避免被全局 1/2/3 道路快捷键抢走）
@@ -551,7 +564,8 @@ export const Sidebar = React.memo(function Sidebar({
     const results: Tool[] = [];
     for (const category of submenuCategories) {
       const categoryLabel = String(m(category.label as Parameters<typeof m>[0])).toLowerCase();
-      const categoryMatch = categoryLabel.includes(query);
+      const categoryMatch = categoryLabel.includes(query) ||
+        (category.key === 'agriculture' && AGRICULTURE_KEYWORDS.some(keyword => keyword.includes(query)));
       for (const tool of category.tools) {
         if (seen.has(tool)) continue;
         const info = TOOL_INFO[tool];
@@ -734,7 +748,7 @@ export const Sidebar = React.memo(function Sidebar({
             buildingType="house_medium"
             selectedStyleId={currentStyle.id}
             onSelect={setCurrentStyle}
-            columns={4}
+            columns={3}
             size={30}
           />
           <p className="px-2 pt-1.5 text-[10px] leading-snug text-muted-foreground/70">

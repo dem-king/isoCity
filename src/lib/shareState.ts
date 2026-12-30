@@ -1,7 +1,9 @@
 // Share state utility - compress game state for URL sharing
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
 import { GameState, Tile, Building, ZoneType, BuildingType } from '@/types/game';
-import { DECOR_BUILDING_TYPES } from '@/games/isocity/types/decorations';
+import { BASE_DECOR_DEFINITIONS, EXTRA_DECOR_DEFINITIONS } from '@/games/isocity/types/decorations';
+import { BASE_LANDMARK_DEFINITIONS } from '@/games/isocity/types/landmarks';
+import { CITY_BUILDINGS } from '@/games/isocity/types/cityBuildings';
 import { BUILDING_STYLE_IDS, normalizeBuildingStyleId } from '@/lib/renderConfig';
 
 // Short key mappings for maximum compression
@@ -31,8 +33,11 @@ const BUILDING_TYPES: BuildingType[] = [
   'prison', 'heavy_factory', 'construction_site', 'aircraft_hangar', 'high_tech_complex',
   'road_oneway', 'pedestrian_path',
   'bike_lane', 'highway', 'avenue', 'cobblestone_road', 'dirt_road', 'road_ramp',
-  // 装饰元素
-  ...DECOR_BUILDING_TYPES,
+  // v3 分享码的原装饰占 99–179，原地标占 180–203。新目录按批次追加，独立于菜单排序。
+  ...BASE_DECOR_DEFINITIONS.map(({ type }) => type),
+  ...BASE_LANDMARK_DEFINITIONS.map(({ type }) => type),
+  ...EXTRA_DECOR_DEFINITIONS.map(({ type }) => type),
+  ...CITY_BUILDINGS.map(({ type }) => type),
 ];
 
 const BUILDING_MAP: Record<BuildingType, number> = BUILDING_TYPES.reduce((acc, type, idx) => {

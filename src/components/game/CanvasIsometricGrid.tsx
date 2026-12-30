@@ -41,8 +41,10 @@ import {
   SKIP_SMALL_ELEMENTS_ZOOM_THRESHOLD,
   ZOOM_MIN,
   ZOOM_MAX,
-  WATER_ASSET_PATH,
   AIRPLANE_SPRITE_SRC,
+  AIRPLANE_SPRITE_ALT_SRC,
+  WATER_MATERIAL_PATHS,
+  getActiveWaterPath,
   TRAIN_MIN_ZOOM,
 } from '@/components/game/constants';
 import {
@@ -1187,14 +1189,18 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
 
   // 水面和飞机用原图。建筑只在透明图集可用后重绘，不为每次原图下载重画全城。
   useEffect(() => {
-    loadImage(WATER_ASSET_PATH).catch(console.error);
+    // 预加载全部可选水面材质与两套飞机涂装，切换时即时可用
+    Object.values(WATER_MATERIAL_PATHS).forEach((path) => loadImage(path).catch(console.error));
     loadImage(AIRPLANE_SPRITE_SRC).catch(console.error);
+    loadImage(AIRPLANE_SPRITE_ALT_SRC).catch(console.error);
   }, []);
 
   useEffect(() => {
     if (!imagesLoaded) return;
     return onImageLoaded((src, filtered) => {
-      if (filtered || src === WATER_ASSET_PATH) setImageLoadVersion(v => v + 1);
+      if (filtered || (Object.values(WATER_MATERIAL_PATHS) as string[]).includes(src)) {
+        setImageLoadVersion(v => v + 1);
+      }
     });
   }, [imagesLoaded]);
 
@@ -1628,7 +1634,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
             if (cell) footprint.push({ tile: cell, ...viewGridToScreen(cell.x, cell.y, 0, 0) });
           }
         }
-        drawWaterSurface(ctx, footprint, () => false, getCachedImage(WATER_ASSET_PATH), sceneHour, zoom);
+        drawWaterSurface(ctx, footprint, () => false, getCachedImage(getActiveWaterPath()), sceneHour, zoom);
       }
 
       // 围栏/围墙：程序化绘制，按四邻连接自动拼接（直段、转角、丁字口、十字口、端头、独立柱）
@@ -1816,7 +1822,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     
     // Paint the lake as one continuous surface, including the spans below bridges.
     for (const bridge of bridgeQueue) waterQueue.push(bridge);
-    drawWaterSurface(ctx, waterQueue, isLand, getCachedImage(WATER_ASSET_PATH), sceneHour, zoom);
+    drawWaterSurface(ctx, waterQueue, isLand, getCachedImage(getActiveWaterPath()), sceneHour, zoom);
 
     // PERF: Pre-compute tile dimensions once outside loops
     const tileWidth = TILE_WIDTH;

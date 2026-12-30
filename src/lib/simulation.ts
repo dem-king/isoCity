@@ -74,6 +74,8 @@ import {
   DECOR_LAND_VALUE_TYPES,
   isDecorBuildingType,
 } from '@/games/isocity/types/decorations';
+import { getLandmarkToolsByCategory, LANDMARK_BUILDING_SIZES, LANDMARK_AURA_TABLE } from '@/games/isocity/types/landmarks';
+import { CITY_BUILDINGS } from '@/games/isocity/types/cityBuildings';
 import { isOrientedDecorType, isPedestrianGateType, isVehicleGateType, type DecorOrientation } from '@/games/isocity/types/orientation';
 
 // Default grid size for new games
@@ -102,7 +104,12 @@ function isStarterBuilding(x: number, y: number, buildingType: string): boolean 
   return false;
 }
 
+const GREEN_CITY_BUILDINGS = new Set<BuildingType>(
+  CITY_BUILDINGS.filter(building => building.pollution < 0).map(building => building.type)
+);
+
 const GREEN_POLLUTION_REDUCERS = new Set<BuildingType>([
+  ...GREEN_CITY_BUILDINGS,
   'tree',
   'park',
   'park_large',
@@ -146,6 +153,8 @@ const LAND_VALUE_AURA: Partial<Record<BuildingType, { radius: number; bonus: num
   green_energy_plant: { radius: 7, bonus: 10 },
   power_plant: { radius: 6, bonus: -10 },
   nuclear_plant: { radius: 7, bonus: -5 },
+  // 摩天楼/地标目录声明的地价光环（科技馆/大剧院/体育场等）
+  ...LANDMARK_AURA_TABLE,
 };
 
 function isBuildingOperational(building: Building): boolean {
@@ -685,6 +694,7 @@ const WATERFRONT_BUILDINGS: BuildingType[] = [
   'marina_docks_small', 'pier_large', 'desalination_plant',
   'pier_wood', 'dock_floating', 'sailboat_mooring', 'speedboat_jetty',
   'lighthouse', 'water_steps', 'lifeguard_tower', 'swan_pedal_boat',
+  ...getLandmarkToolsByCategory('waterfront'),
 ];
 
 // Check if a building type requires water adjacency
@@ -1481,8 +1491,10 @@ export function getBuildingEffectSummary(type: BuildingType, level: number = 1):
   if (stats && type !== 'empty' && type !== 'grass' && type !== 'water' && type !== 'tree' &&
       !isRoadType(type) && !isPathTile(type) && !isDecorBuildingType(type) &&
       (stats.maxJobs > 0 || stats.maxPop > 0)) {
-    if (!lines.some(l => l.includes('岗位'))) {
-      lines.push(`提供就业岗位（当前约 ${computeBuildingWorkforce(type, level, true, true).jobs} 个）`);
+    const workforce = computeBuildingWorkforce(type, level, true, true);
+    if (workforce.population > 0) lines.push(`可容纳居民（约 ${workforce.population} 人）`);
+    if (workforce.jobs > 0 && !lines.some(l => l.includes('岗位'))) {
+      lines.push(`提供就业岗位（当前约 ${workforce.jobs} 个）`);
     }
   }
 
@@ -2037,7 +2049,7 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
       if (building.type === 'water') { waterCount++; continue; }
       if (building.type === 'park' || building.type === 'park_large') parkCount++;
       if (building.type === 'tennis') parkCount++; // Tennis courts count as parks
-      if (DECOR_GREEN_TYPES.has(building.type)) parkCount++; // 绿化/水景装饰计入环境评分
+      if (DECOR_GREEN_TYPES.has(building.type) || GREEN_CITY_BUILDINGS.has(building.type)) parkCount++;
       if (building.type === 'subway_station') subwayStations++;
       if (building.type === 'rail_station') railStations++;
       
@@ -3387,6 +3399,8 @@ const BUILDING_SIZES: Partial<Record<BuildingType, { width: number; height: numb
       .filter((definition) => definition.size > 1)
       .map((definition) => [definition.type, { width: definition.size, height: definition.size }])
   ) as Partial<Record<BuildingType, { width: number; height: number }>>,
+  // 摩天大楼、地标、农田和各类可独立建造的设施。
+  ...LANDMARK_BUILDING_SIZES,
 };
 
 // Get the size of a building (how many tiles it spans)

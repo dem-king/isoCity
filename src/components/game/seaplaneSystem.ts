@@ -27,6 +27,7 @@ import {
 } from './constants';
 import { getWaterFeatures, getRandomBayTile, isOverWater, BayInfo, findAdjacentWaterTile, DockInfo } from './gridFinders';
 import { gridToScreen } from './utils';
+import { createContrailParticle } from './aircraftGeometry';
 
 export interface SeaplaneSystemRefs {
   seaplanesRef: React.MutableRefObject<Seaplane[]>;
@@ -219,12 +220,7 @@ export function useSeaplaneSystem(
         seaplane.stateProgress += delta;
         if (seaplane.stateProgress >= contrailSpawnInterval) {
           seaplane.stateProgress -= contrailSpawnInterval;
-          // Single contrail particle - offset behind plane
-          const behindOffset = 25; // Distance behind the plane
-          const downOffset = -2; // Vertical offset up
-          const contrailX = seaplane.x - Math.cos(seaplane.angle) * behindOffset;
-          const contrailY = seaplane.y - Math.sin(seaplane.angle) * behindOffset + downOffset;
-          seaplane.contrail.push({ x: contrailX, y: contrailY, age: 0, opacity: 1 });
+          seaplane.contrail.push(createContrailParticle(seaplane));
         }
       }
 

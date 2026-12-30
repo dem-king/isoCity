@@ -3,6 +3,7 @@
  */
 
 import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
+import { LANDMARK_DEFINITION_LIST, type LandmarkBuildingType } from './landmarks';
 import type { DecorOrientation } from './orientation';
 
 export type BuildingType =
@@ -36,6 +37,8 @@ export type BuildingType =
   | 'sewage_treatment' | 'water_treatment' | 'water_recycling' | 'green_energy_plant' | 'desalination_plant'
   | 'military_base' | 'army_barracks' | 'tank_factory' | 'military_airport' | 'shield_dome'
   | 'prison' | 'heavy_factory' | 'construction_site' | 'aircraft_hangar' | 'high_tech_complex'
+  // 摩天大楼与城市地标（独立精选包，素材来自 dense/modern/water1/new1 图集）
+  | LandmarkBuildingType
   // 可放置装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
   | DecorBuildingType;
 
@@ -86,6 +89,19 @@ const DECOR_BUILDING_STATS = Object.fromEntries(
     },
   ])
 ) as Record<DecorBuildingType, { maxPop: number; maxJobs: number; pollution: number; landValue: number }>;
+
+// 摩天大楼/地标属性由地标目录统一生成
+const LANDMARK_BUILDING_STATS = Object.fromEntries(
+  LANDMARK_DEFINITION_LIST.map((definition) => [
+    definition.type,
+    {
+      maxPop: definition.maxPop,
+      maxJobs: definition.maxJobs,
+      pollution: definition.pollution,
+      landValue: definition.landValue,
+    },
+  ])
+) as Record<LandmarkBuildingType, { maxPop: number; maxJobs: number; pollution: number; landValue: number }>;
 
 export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: number; pollution: number; landValue: number }> = {
   empty: { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 0 },
@@ -188,4 +204,5 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   aircraft_hangar: { maxPop: 0, maxJobs: 90, pollution: 10, landValue: 15 },
   high_tech_complex: { maxPop: 0, maxJobs: 200, pollution: 0, landValue: 85 },
   ...DECOR_BUILDING_STATS,
+  ...LANDMARK_BUILDING_STATS,
 };

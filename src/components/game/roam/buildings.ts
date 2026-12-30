@@ -3,6 +3,7 @@ import type { Tile } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
 import { isRoadType } from '@/lib/roadTypes';
 import { isFenceType } from '@/games/isocity/types/decorations';
+import { isLandmarkBuildingType, LANDMARK_BY_TYPE } from '@/games/isocity/types/landmarks';
 import { isPedestrianGateType } from '@/games/isocity/types/orientation';
 import type { TileRegion } from './landscape';
 
@@ -155,7 +156,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
     return undefined;
   }
 
-  function dock(x: number, z: number, s: number, powered: boolean) {
+  function dock(x: number, z: number, s: number, powered: boolean, exhibit = false) {
     // The local u-axis runs from shore to the head of the pier. For a 2×2
     // marina the only dry neighbour may be off-centre, so give the gangway
     // its own lane and join it to the central walkway via a transverse pier.
@@ -196,13 +197,17 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
     };
     const uEnd = 0.36 * s;
     const start = s === 2 ? -0.72 : -0.8;
-    const abutment = -s / 2 - 0.24;
-    box(px(abutment, lane), -0.075, pz(abutment, lane), 0.19, 0.097, 0.24, 0x918579, yaw);
+    // 帆船展池建在岸上，不延伸栈桥到相邻道路。
+    if (exhibit) box(x, 0, z, 1.86, 0.012, 1.86, 0x54aebf);
+    else {
+      const abutment = -s / 2 - 0.24;
+      box(px(abutment, lane), -0.075, pz(abutment, lane), 0.19, 0.097, 0.24, 0x918579, yaw);
+    }
     timber((start + uEnd) * 0.5, 0, uEnd - start, 0.17);
     timber(uEnd, 0, 0.17, 0.78 * s);
     if (s === 2) {
       timber(start, 0, 0.17, 1.56);
-      timber(-1.03, lane, 0.62, 0.19);
+      if (!exhibit) timber(-1.03, lane, 0.62, 0.19);
     }
     for (const sign of [-1, 1]) {
       for (const u of [uEnd, start + 0.04]) {
@@ -236,7 +241,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
     }
   }
   function tree(x: number, z: number, height: number, seed: number, type = '') {
-    if (type === 'tree_palm') {
+    if (type === 'tree_palm' || type === 'tree_coconut' || type === 'tree_banana') {
       box(x, 0, z, 0.045, height, 0.045, 0x8b6842);
       for (let i = 0; i < 5; i++) {
         const yaw = i * 2 * Math.PI / 5 + seed;
@@ -245,8 +250,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       }
       return;
     }
-    const pine = type === 'tree_pine' || (!type && seed < 0.23);
-    const color = type === 'tree_cherry' ? 0xe6a8b0 : type === 'tree_jacaranda' ? 0xae94ca
+    const pine = /^tree_(pine|fir|spruce|cedar|redwood)$/.test(type) || (!type && seed < 0.23);
+    const color = type === 'tree_cherry' ? 0xe6a8b0 : type === 'tree_jacaranda' || type === 'tree_wisteria' ? 0xae94ca
+      : type === 'tree_dogwood' || type === 'tree_magnolia' ? 0xece3d6
       : pine ? 0x3d7054 : greens[Math.floor(seed * greens.length)];
     const radius = height * (type === 'tree_willow' ? 0.84 : 0.66);
     box(x, 0, z, height * 0.105, height * 0.55, height * 0.105, 0x695343);
@@ -312,7 +318,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         : b.style === 'sprites4-industrial' ? 0xb5785b : pick(walls, 1);
       const roof = chinese ? 0x465b62 : gothic ? charcoal : pick(roofs, 7);
 
-      if (t === 'tree' || t.startsWith('tree_') || t === 'topiary_spiral') {
+      if (t === 'tree' || t.startsWith('tree_') || t.startsWith('topiary_')) {
         tree(x, z, 0.46 + rand(4) * 0.17, rand(3), t === 'tree' ? '' : t);
         continue;
       }
@@ -336,8 +342,36 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      if (t === 'house_small' || t === 'house_medium' || t === 'mansion' ||
-          t === 'cabin_house' || t === 'mountain_lodge') {
+      const design = isLandmarkBuildingType(t) ? LANDMARK_BY_TYPE[t] : undefined;
+      const category = design?.group;
+      // 低矮作物以成行田垄区分，果园和蜂箱沿用现有树冠与箱体。
+      if (category === 'agriculture' && /_field$|_patch$|vineyard|fruit_orchard|apiary/.test(t)) {
+        const crop = t === 'wheat_field' ? 0xe4bd55 : t === 'sunflower_field' ? 0xf3cb32
+          : t === 'pumpkin_patch' ? 0xde8032 : t === 'tomato_patch' ? 0xb64c3c : 0x769743;
+        box(x, 0, z, 0.96, 0.024, 0.96, 0x94684a);
+        if (t === 'fruit_orchard' || t === 'apiary') {
+          for (const dx of [-0.23, 0.23]) for (const dz of [-0.23, 0.23]) {
+            if (t === 'fruit_orchard') tree(x + dx, z + dz, 0.34, rand(4), 'tree_fruit');
+            else box(x + dx, 0.024, z + dz, 0.21, 0.18, 0.16, 0xe4b45c);
+          }
+        } else {
+          for (let i = -2; i <= 2; i++) box(x + i * 0.18, 0.024, z, 0.13, 0.08 + rand(i) * 0.05, 0.88, crop);
+        }
+        continue;
+      }
+      if (t === 'windmill' || t === 'grain_silo') {
+        part('drum', x, 0, z, 0.43, 0.57, 0.43, t === 'windmill' ? stone : 0xaab5ba);
+        part('cone', x, 0.57, z, 0.49, 0.18, 0.49, roof);
+        if (t === 'windmill') {
+          for (const sign of [-1, 1]) beam(x - 0.29, 0.46 - sign * 0.29, z + 0.24, 0.58, sign * 0.58, 0.05, charcoal);
+        }
+        continue;
+      }
+      const apartment = t.startsWith('apartment_') || t === 'brick_apartments' || t === 'color_block_homes';
+      const farmstead = category === 'agriculture' &&
+        /barn|coop|pasture|pig_pen|stable|farmhouse|tractor_shed|watermill|smokehouse|winery/.test(t);
+      if (t === 'house_small' || t === 'house_medium' || t === 'mansion' || farmstead ||
+          t === 'cabin_house' || t === 'mountain_lodge' || (category === 'residential' && !apartment)) {
         const w = (0.51 + rand(5) * 0.15) * s, d = (0.43 + rand(6) * 0.12) * s;
         const h = s > 1 ? 0.4 : t === 'house_medium' ? 0.29 : rand(8) + level * 0.08 > 0.67 ? 0.24 : 0.16;
         const yaw = rand(9) > 0.5 ? quarterTurn : 0;
@@ -364,12 +398,13 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      if (t.startsWith('apartment_') || t === 'office_low' || t === 'office_high' || t === 'future_city') {
-        const office = !t.startsWith('apartment_');
-        const tall = t.endsWith('_high') || t === 'future_city';
+      if (apartment || t === 'office_low' || t === 'office_high' || t === 'future_city' ||
+          t === 'glass_office' || t === 'tech_campus' || t === 'pool_resort' || category === 'skyscraper') {
+        const office = !apartment && !design?.maxPop;
+        const tall = t.endsWith('_high') || t === 'future_city' || category === 'skyscraper';
         // Narrow curtain-wall towers, terraced blocks and twin slabs use the
         // same instanced geometry. Keep a neighbourhood's style after edits.
-        const variant = chinese || gothic ? 0 : Math.floor(rand(35) * 6);
+        const variant = t === 'sky_garden_towers' || t === 'tech_campus' ? 3 : chinese || gothic ? 0 : Math.floor(rand(35) * 6);
         const slender = variant === 1 || variant === 5;
         const stepped = variant === 2 || variant === 5;
         const twins = variant === 3;
@@ -440,7 +475,27 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      if (/factory|plant|industrial|warehouse|recycling|sewage|water_treatment|logistics|desalination/.test(t)) {
+      // 先处理街道小物，避免花盆和回收箱误入工厂的 plant、recycling 匹配。
+      if (t.startsWith('bin_') || t === 'street_bollard') {
+        const n = t === 'bin_recycling' ? 3 : t === 'bin_dual' ? 2 : 1;
+        const w = t === 'street_bollard' ? 0.06 : 0.15;
+        for (let i = 0; i < n; i++) {
+          const px = x + (i - (n - 1) / 2) * 0.18;
+          box(px, 0, z, w, 0.18, w, [steel, 0x4c8965, 0x5983ba][i]);
+          box(px, 0.18, z, w + 0.01, 0.025, w + 0.01, charcoal);
+        }
+        continue;
+      }
+      if (t.startsWith('planter_') || t.startsWith('flower_')) {
+        const potted = t.startsWith('planter_') || t === 'flower_pot';
+        const h = potted ? 0.16 : 0.04, w = potted ? 0.27 : 0.76;
+        part('drum', x, 0, z, w, h, w, potted ? 0xb06c49 : 0x547846);
+        for (let i = 0; i < 5; i++) part('crown', x + Math.cos(i * 1.26) * w * 0.3, h, z + Math.sin(i * 1.26) * w * 0.3,
+          w * 0.45, 0.12, w * 0.45, t === 'planter_shrub' || i % 2 ? greens[i] : 0xe8a3ab);
+        continue;
+      }
+      if (category === 'industrial' || t === 'mill_arts_center' || t === 'feed_mill' || t === 'cargo_wharf' ||
+          /factory|plant|industrial|warehouse|recycling|sewage|water_treatment|logistics|desalination/.test(t)) {
         const h = 0.24 + rand(5) * 0.21;
         const color = pick([0xb38266, 0xc3b7a5, 0x9ea9ac, 0xa66552], 3);
         part('wall', x - 0.1 * s, 0, z, 0.6 * s, h, 0.72 * s, color, 0, WORKSHOP * power);
@@ -449,7 +504,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
           part('roof', x - 0.1 * s, h, rz, 0.636 * s, 0.093, 0.244 * s, i === 1 ? steel : 0x849294);
           box(x - 0.1 * s, h + 0.074, rz, 0.36 * s, 0.028, 0.064, 0xbcced3);
         }
-        if (t !== 'warehouse') {
+        if (t === 'cargo_wharf') {
+          for (const sign of [-1, 1]) box(x + 0.57, 0, z - 0.35 + sign * 0.18, 0.61, 0.27, 0.29, sign > 0 ? 0x3f8395 : 0xb75643);
+        } else if (t !== 'warehouse' && t !== 'freight_depot' && t !== 'vehicle_workshop') {
           const stackH = t === 'power_plant' ? 1.68 : 0.52 + s * rand(8) * 0.4;
           for (let i = 0; i < 2; i++) {
             const pz = z - (0.1 + i * 0.18) * s;
@@ -464,7 +521,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      if (t === 'lighthouse' || t === 'water_tower' || t === 'lifeguard_tower') {
+      if (t === 'lighthouse' || t === 'water_tower' || t === 'lifeguard_tower' || t === 'observation_tower') {
         const light = t === 'lighthouse';
         part('drum', x, 0, z, 0.24, 0.82, 0.24, stone);
         part('drum', x, 0.43, z, 0.246, 0.18, 0.246, light ? 0xba4841 : steel);
@@ -485,7 +542,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      if (t === 'space_program') {
+      if (t === 'space_program' || t === 'space_exhibition') {
         part('drum', x, 0, z, 1.6, 0.19, 1.6, steel);
         part('drum', x, 0.19, z, 0.39, 2.32, 0.39, trim);
         part('drum', x, 1.75, z, 0.4, 0.21, 0.4, charcoal);
@@ -498,8 +555,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         for (const h of [0.51, 1.12, 1.72, 2.28]) box(x, h, z - 0.49, 0.29, 0.074, 0.64, steel);
         continue;
       }
-      if (t === 'amusement_park') {
-        const radius = 1.15, center = 1.45;
+      if (t === 'amusement_park' || t === 'ferris_wheel' || t === 'carnival_park') {
+        // 独立摩天轮仅占 2×2，缩小轮圈并去掉两侧帐篷。
+        const radius = Math.min(1.15, s * 0.41), center = radius + 0.3;
         for (const sign of [-1, 1]) {
           beam(x, center, z + 0.17, sign * 0.56, -center, 0.078, steel);
           beam(x, center, z - 0.17, sign * 0.56, -center, 0.078, steel);
@@ -515,17 +573,19 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
             if (power > 0) part('lamp', x + u, center + v - 0.107, z, 0.194, 0.052, 0.268, 0xffdd85);
           }
         }
+        if (t === 'ferris_wheel') continue;
         for (const sign of [-1, 1]) {
-          part('cone', x + sign * 1.15, 0.31, z + 1.04, 0.91, 0.49, 0.91, 0xd85b43);
-          part('drum', x + sign * 1.15, 0, z + 1.04, 0.81, 0.32, 0.81, stone);
-          tree(x + sign * 1.5, z - 1.42, 0.64, rand(7 + sign));
+          part('cone', x + sign * 0.2875 * s, 0.31, z + 0.26 * s, 0.91, 0.49, 0.91, 0xd85b43);
+          part('drum', x + sign * 0.2875 * s, 0, z + 0.26 * s, 0.81, 0.32, 0.81, stone);
+          tree(x + sign * 0.375 * s, z - 0.355 * s, 0.64, rand(7 + sign));
         }
         continue;
       }
 
-      if (/^(stadium|tennis|soccer|football|baseball|basketball|half_basketball|bleachers_field|swimming_pool)/.test(t)) {
+      if (category === 'sports' || t === 'modern_football_stadium' || t === 'splash_playground' ||
+          /^(stadium|tennis|soccer|football|baseball|basketball|half_basketball|bleachers_field|swimming_pool)/.test(t)) {
         const stadium = t.includes('stadium');
-        const water = t === 'swimming_pool';
+        const water = t === 'swimming_pool' || t === 'splash_playground';
         if (stadium) part('drum', x, 0, z, s * 0.96, 0.36, s * 0.88, 0xa1b0b3);
         const y = stadium ? 0.36 : 0.012;
         const w = s * (stadium ? 0.62 : 0.84), d = w * 0.64;
@@ -539,9 +599,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      if (/park|pond|garden|fountain|playground|flower|planter|golf|campground|trailhead|community_plot|hedge|waterfall/.test(t)) {
-        const fountain = /pond|fountain|waterfall/.test(t);
-        const count = t.startsWith('fountain') ? 0 : s * s * 3;
+      const fountain = /pond|fountain|waterfall|stream_|log_flume|river_rapids/.test(t);
+      if (fountain || /park|bench_|garden|playground|golf|campground|trailhead|community_plot|hedge/.test(t)) {
+        const count = t.startsWith('fountain') || t.startsWith('bench_') ? 0 : s * s * 3;
         for (let i = 0; i < count; i++) {
           const angle = 6.28 * i / count;
           const radius = (0.25 + 0.14 * rand(18 + i)) * s;
@@ -555,14 +615,21 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
           part('drum', x, 0.091, z, 0.086, 0.22, 0.086, stone);
           part('drum', x, 0.29, z, 0.32, 0.043, 0.32, 0x86c8cb);
         } else {
-          box(x, 0.06, z, 0.31, 0.04, 0.087, 0x926443);
-          box(x, 0.04, z - 0.035, 0.31, 0.14, 0.033, 0x926443);
+          const seat = t === 'bench_concrete' ? stone : t === 'bench_metal' || t === 'bench_ornate' ? steel : 0x926443;
+          box(x, 0.06, z, 0.31, 0.04, 0.087, seat);
+          for (const sign of [-1, 1]) box(x + sign * 0.11, 0, z, 0.033, 0.06, 0.075, seat);
+          if (t !== 'bench_concrete' && t !== 'bench_log') box(x, 0.04, z - 0.035, 0.31, 0.14, 0.033, seat);
         }
         continue;
       }
 
-      if (t === 'marina_docks_small' || t === 'pier_large') {
-        dock(x, z, s, power > 0);
+      if (t === 'dune_beach') {
+        box(x, 0, z, 0.96, 0.028, 0.96, 0xe9cf9b);
+        for (const sign of [-1, 1]) part('crown', x + sign * 0.31, 0.028, z - 0.21, 0.16, 0.12, 0.15, 0x829958);
+        continue;
+      }
+      if (t === 'marina_docks_small' || t === 'pier_large' || t === 'sailing_museum') {
+        dock(x, z, s, power > 0, t === 'sailing_museum');
         continue;
       }
       if (/pier|dock|boardwalk|sailboat|speedboat|viewing_deck|water_steps|kayak|swan_pedal/.test(t)) {
@@ -572,16 +639,20 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         box(x, 0.17, z, s * 0.7, 0.042, 0.06, 0x8e7154);
         continue;
       }
-      if (t === 'lamp_vintage' || t.includes('signpost') || t === 'notice_board') {
-        box(x, 0, z, 0.027, 0.34, 0.027, charcoal);
-        if (t === 'lamp_vintage') part('lamp', x, 0.34, z, 0.073, 0.1, 0.073, 0xffdb94);
+      if (t.startsWith('lamp_') || t.includes('signpost') || t === 'notice_board') {
+        const h = t === 'lamp_path' ? 0.14 : 0.34;
+        box(x, 0, z, 0.027, h, 0.027, charcoal);
+        if (t === 'lamp_double') {
+          box(x, h - 0.02, z, 0.27, 0.02, 0.021, charcoal);
+          for (const sign of [-1, 1]) part('lamp', x + sign * 0.12, h, z, 0.073, 0.1, 0.073, 0xffdb94);
+        } else if (t.startsWith('lamp_')) part('lamp', x, h, z, 0.073, 0.1, 0.073, 0xffdb94);
         else box(x, 0.24, z, 0.28, 0.13, 0.06, steel);
         continue;
       }
 
       // Retail, civic and other service buildings.
-      const small = t.startsWith('food_') || t.startsWith('kiosk_') || t === 'security_booth';
-      const retail = small || t.startsWith('shop_') || t === 'mall';
+      const small = t.startsWith('food_') || t.startsWith('kiosk_') || t === 'security_booth' || t === 'farmers_market';
+      const retail = small || t.startsWith('shop_') || t === 'mall' || category === 'commercial' || t === 'grand_department_store';
       const w = (small ? 0.39 : 0.77) * s, d = (small ? 0.36 : 0.62) * s;
       const h = small ? 0.18 : retail ? 0.24 + 0.10 * (s - 1) : 0.33 + rand(14) * 0.27;
       const accent = t === 'fire_station' || t === 'hospital' ? 0xb84439
@@ -595,7 +666,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       if (t === 'hospital') {
         box(x, h + 0.072, z, 0.62, 0.022, 0.21, accent);
         box(x, h + 0.072, z, 0.21, 0.024, 0.62, accent);
-      } else if (t === 'city_hall' || t === 'museum' || t === 'university') {
+      } else if (t === 'city_hall' || t === 'museum' || t === 'university' || design?.culturalVenue) {
         for (let i = -2; i <= 2; i++) {
           part('drum', x + i * w * 0.173, 0, z + d * 0.59, 0.093, h + 0.04, 0.093, stone);
         }

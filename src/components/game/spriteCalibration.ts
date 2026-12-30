@@ -51,10 +51,21 @@ export interface CellGeometry {
   col: number;
   /** 单元格四周内缩比例（裁掉网格线） */
   insetRatio?: number;
-  /** 顶部裁剪比例（0-1） */
+  /** 顶部裁剪比例，负数向上扩展 */
   cropTop?: number;
-  /** 底部裁剪比例（0-1） */
+  /** 底部裁剪比例，负数向下扩展 */
   cropBottom?: number;
+}
+
+/** 地图、缩略图与校准共用实际取图框，允许跨行取回伸出单元格的部分。 */
+export function getExtraSpriteRect(sheetWidth: number, sheetHeight: number, geometry: CellGeometry): SpriteCoords {
+  const { cols, rows, col, row, insetRatio = 0, cropTop = 0, cropBottom = 0 } = geometry;
+  const cellW = Math.floor(sheetWidth / cols);
+  const cellH = Math.floor(sheetHeight / rows);
+  const inset = Math.round(Math.min(cellW, cellH) * insetRatio);
+  const sy = Math.max(0, row * cellH + inset + Math.round(cellH * cropTop));
+  const bottom = Math.min(sheetHeight, (row + 1) * cellH - inset - Math.round(cellH * cropBottom));
+  return { sx: col * cellW + inset, sy, sw: cellW - inset * 2, sh: bottom - sy };
 }
 
 export interface AnalyzeOptions {
@@ -526,20 +537,24 @@ export function calibrateImageCell(image: SpriteSheet | HTMLImageElement, geomet
   const height = 'naturalHeight' in image ? image.naturalHeight || image.height : image.height;
   if (!width || !height) return null;
 
-  const cols = Math.max(1, geometry.cols);
-  const rows = Math.max(1, geometry.rows);
-  const cellW = Math.floor(width / cols);
-  const cellH = Math.floor(height / rows);
-  if (cellW < 8 || cellH < 8) return null;
-  if (geometry.row < 0 || geometry.row >= rows || geometry.col < 0 || geometry.col >= cols) return null;
-
-  return analyzeRegion(image, {
-    sx: geometry.col * cellW, sy: geometry.row * cellH, sw: cellW, sh: cellH,
-  }, cellW, cellH, {
-    insetPx: Math.round(Math.min(cellW, cellH) * (geometry.insetRatio ?? 0)),
-    cropTopPx: Math.round(cellH * (geometry.cropTop ?? 0)),
-    cropBottomPx: Math.round(cellH * (geometry.cropBottom ?? 0)),
+  const { row, col, rows, cols } = geometry;
+  if (row < 0 || row >= rows || col < 0 || col >= cols) return null;
+  const rect = getExtraSpriteRect(width, height, geometry);
+  if (rect.sw < 8 || rect.sh < 8) return null;
+  const result = analyzeRegion(image, rect, rect.sw, rect.sh, {
+    insetPx: 0, cropTopPx: 0, cropBottomPx: 0,
   });
+  if (!result) return null;
+
+  // 装饰锚点以原始单元格左上角为原点，与手填锚点使用相同坐标系。
+  const dx = rect.sx - col * Math.floor(width / cols);
+  const dy = rect.sy - row * Math.floor(height / rows);
+  return {
+    ...result,
+    anchorX: result.anchorX + dx, anchorY: result.anchorY + dy,
+    minX: result.minX + dx, minY: result.minY + dy,
+    maxX: result.maxX + dx, maxY: result.maxY + dy,
+  };
 }
 
 /** 主表和变体的裁剪框可能跨行或不等高，直接分析 drawImage 使用的区域。 */

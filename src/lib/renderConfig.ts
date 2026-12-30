@@ -1,5 +1,6 @@
 // Rendering configuration
 import { DECOR_DEFINITION_LIST, DECOR_SHEETS, type DecorSheetId } from '@/games/isocity/types/decorations';
+import { LANDMARK_DEFINITION_LIST, LANDMARK_SHEETS, type LandmarkSheetId } from '@/games/isocity/types/landmarks';
 
 // ============================================================================
 // SPRITE PACK TYPE DEFINITION
@@ -32,6 +33,8 @@ export interface SpritePack {
   parksSrc?: string;
   // Path to the parks construction sprite sheet (same layout as parks, but under construction)
   parksConstructionSrc?: string;
+  // Path to the parks abandoned sprite sheet (same layout as parks, but derelict/overgrown)
+  parksAbandonedSrc?: string;
   // Parks layout configuration (columns and rows for the parks sheet)
   parksCols?: number;
   parksRows?: number;
@@ -46,6 +49,12 @@ export interface SpritePack {
   layout: 'row' | 'column';
   // The order of sprites in the sprite sheet (maps to grid positions)
   spriteOrder: readonly string[];
+  /** 主图逐行纵向像素范围 [起点, 终点)，末行终点为原图高度。 */
+  mainRowBounds?: readonly (readonly [number, number])[];
+  /** 按主图精灵名补偿单元格中额外的透明留白。 */
+  mainScales?: Record<string, number>;
+  /** 同位置不是对应建筑时，整套渲染逻辑沿用原版。 */
+  fallbackTypes?: readonly string[];
   // Per-sprite vertical offset adjustments (positive = down, negative = up)
   // Values are multiplied by tile height for consistent scaling
   verticalOffsets: Record<string, number>;
@@ -253,6 +262,44 @@ function buildDecorExtraSheets(): ExtraSpriteSheet[] {
 
 const DECOR_EXTRA_SHEETS: ExtraSpriteSheet[] = buildDecorExtraSheets();
 
+// 特色建筑和地标按实测行边界裁剪，避免带入相邻建筑的屋顶或底座。
+function buildLandmarkExtraSheets(): ExtraSpriteSheet[] {
+  return (Object.keys(LANDMARK_SHEETS) as LandmarkSheetId[]).map((sheetId) => {
+    const sheet = LANDMARK_SHEETS[sheetId];
+    const definitions = LANDMARK_DEFINITION_LIST.filter((definition) => definition.sheet === sheetId);
+    const buildings: Record<string, { row: number; col: number }> = {};
+    const scales: Record<string, number> = {};
+    const crops: Record<string, { top: number; bottom: number }> = {};
+
+    for (const definition of definitions) {
+      buildings[definition.type] = { row: definition.row, col: definition.col };
+      if (sheet.rowEdges) {
+        const row = definition.row;
+        const cellH = Math.floor(2048 / sheet.rows);
+        crops[definition.type] = {
+          top: (sheet.rowEdges[row] - row * cellH) / cellH,
+          bottom: ((row + 1) * cellH - sheet.rowEdges[row + 1]) / cellH,
+        };
+      }
+      if (definition.scale !== undefined) {
+        scales[definition.type] = definition.scale;
+      }
+    }
+
+    return {
+      id: `landmark-${sheetId}`,
+      src: sheet.src,
+      cols: sheet.cols,
+      rows: sheet.rows,
+      buildings,
+      crops,
+      scales,
+    };
+  });
+}
+
+const LANDMARK_EXTRA_SHEETS: ExtraSpriteSheet[] = buildLandmarkExtraSheets();
+
 // ============================================================================
 // SPRITE PACK: SPRITES4 (Default)
 // ============================================================================
@@ -262,7 +309,7 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
   src: '/assets/sprites_red_water_new.png',
   constructionSrc: '/assets/sprites_red_water_new_construction.png',
   abandonedSrc: '/assets/sprites_red_water_new_abandoned.png',
-  denseSrc: '/assets/sprites_red_water_new_dense.png',
+  denseSrc: LANDMARK_SHEETS.dense.src,
   denseVariants: {
     // Residential high density (apartment_high) - Row 1, columns 2, 3, 4 (0-indexed: 1, 2, 3)
     apartment_high: [
@@ -439,7 +486,7 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     office_high: 1.3, // Dense office_high scaled up 30%
   },
   // Modern sprite sheet configuration (same layout as dense: 5 cols, 6 rows)
-  modernSrc: '/assets/sprites_red_water_new_modern.png',
+  modernSrc: LANDMARK_SHEETS.modern.src,
   modernVariants: {
     // High density residential (apartment_high) - Row 1, columns 1-2 (0-indexed: row 0, cols 0-1)
     apartment_high: [
@@ -464,8 +511,9 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     apartment_high: 0.90,
   },
   // Parks sprite sheet configuration (same offsets/scaling approach as dense)
-  parksSrc: '/assets/sprites_red_water_new_parks.png',
+  parksSrc: LANDMARK_SHEETS.parks.src,
   parksConstructionSrc: '/assets/sprites_red_water_new_parks_construction.png',
+  parksAbandonedSrc: '/assets/sprites_red_water_new_parks_abandoned.png',
   parksCols: 5,
   parksRows: 6,
   parksBuildings: {
@@ -553,7 +601,7 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     mountain_lodge: -0.55,  // shifted down 0.3 from normal -0.85
   },
   // Farms sprite sheet configuration (variants for low-density industrial)
-  farmsSrc: '/assets/sprites_red_water_new_farm.png',
+  farmsSrc: LANDMARK_SHEETS.farm.src,
   farmsCols: 5,
   farmsRows: 6,
   farmsVariants: {
@@ -575,7 +623,7 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
   farmsHorizontalOffsets: {},
   farmsScales: {},
   // Shops sprite sheet configuration (variants for shop_small and shop_medium)
-  shopsSrc: '/assets/sprites_red_water_new_shops.png',
+  shopsSrc: LANDMARK_SHEETS.shops.src,
   shopsCols: 5,
   shopsRows: 6,
   shopsVariants: {
@@ -613,20 +661,21 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
   stationsCols: 5,
   stationsRows: 6,
   stationsVariants: {
-    // Rail station sprites (2x2 buildings)
-    // Row 2 (3rd row): cols 0, 1, 2
-    // Row 3 (4th row): cols 2, 3
-    // Row 4 (5th row): cols 1, 2, 3
-    // Row 5 (6th row): cols 0, 1
+    // Rail station sprites (2x2 buildings)；整张 5x6 表 30 格全部启用，
+    // 运行时按 tile 坐标确定性挑选，绘制端对 row 2/3/4 有逐行 bleeding 补偿。
     rail_station: [
-      // Third row, columns 1-3 (0-indexed: row 2, cols 0-2)
-      { row: 2, col: 0 }, { row: 2, col: 1 }, { row: 2, col: 2 },
-      // Fourth row, columns 3-4 (0-indexed: row 3, cols 2-3)
-      { row: 3, col: 2 }, { row: 3, col: 3 },
-      // Fifth row, columns 2-4 (0-indexed: row 4, cols 1-3)
-      { row: 4, col: 1 }, { row: 4, col: 2 }, { row: 4, col: 3 },
-      // Sixth row, columns 1-2 (0-indexed: row 5, cols 0-1)
-      { row: 5, col: 0 }, { row: 5, col: 1 },
+      // Row 0: 大型玻璃穹顶/古典总站
+      { row: 0, col: 0 }, { row: 0, col: 1 }, { row: 0, col: 2 }, { row: 0, col: 3 }, { row: 0, col: 4 },
+      // Row 1: 中小型站房（含乡村木站）
+      { row: 1, col: 0 }, { row: 1, col: 1 }, { row: 1, col: 2 }, { row: 1, col: 3 }, { row: 1, col: 4 },
+      // Row 2: 现代拱顶/红砖车站
+      { row: 2, col: 0 }, { row: 2, col: 1 }, { row: 2, col: 2 }, { row: 2, col: 3 }, { row: 2, col: 4 },
+      // Row 3: 站房与站前广场
+      { row: 3, col: 0 }, { row: 3, col: 1 }, { row: 3, col: 2 }, { row: 3, col: 3 }, { row: 3, col: 4 },
+      // Row 4: 古典/砖砌车站
+      { row: 4, col: 0 }, { row: 4, col: 1 }, { row: 4, col: 2 }, { row: 4, col: 3 }, { row: 4, col: 4 },
+      // Row 5: 尽头式站台/货站
+      { row: 5, col: 0 }, { row: 5, col: 1 }, { row: 5, col: 2 }, { row: 5, col: 3 }, { row: 5, col: 4 },
     ],
   },
   stationsVerticalOffsets: {
@@ -888,8 +937,8 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     city_hall: 'city_hall',
     amusement_park: 'amusement_park',
   },
-  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）
-  extraSheets: DECOR_EXTRA_SHEETS,
+  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）+ 摩天楼/地标附加图集
+  extraSheets: [...DECOR_EXTRA_SHEETS, ...LANDMARK_EXTRA_SHEETS],
 };
 
 // ============================================================================
@@ -965,6 +1014,34 @@ const SPRITE_PACK_ERA_MEDEIVAL: SpritePack = {
   src: '/assets/ages/medeival.png',
 };
 
+export const HD_BUILDINGS_SRC = '/assets/hd_buildings.png';
+
+const SPRITE_PACK_HD: SpritePack = {
+  ...SPRITE_PACK_SPRITES4,
+  id: 'hd-buildings',
+  name: '精致小镇',
+  src: HD_BUILDINGS_SRC,
+  // 2045×2046 透明底，第四、五行之间有三个孤立的底座碎片。
+  mainRowBounds: [[0, 341], [341, 682], [682, 992], [1023, 1350], [1379, 1705], [1705, 2046]],
+  mainScales: {
+    residential: 1.35, commercial: 1.65, fire_station: 1.12, hospital: 1.2, police_station: 1.25,
+    park: 1.25, tennis: 1.2, school: 1.15, university: 1.2, power_plant: 1.2,
+    stadium: 1.25, space_program: 1.2, house_medium: 1.23, mansion: 1.23, house_small: 1.23, warehouse: 1.2,
+  },
+};
+
+const modernRows = LANDMARK_SHEETS.modern.rowEdges;
+const SPRITE_PACK_FUTURE: SpritePack = {
+  ...SPRITE_PACK_SPRITES4,
+  id: 'future-city',
+  name: '未来都市',
+  src: LANDMARK_SHEETS.modern.src,
+  // 2048×2048 红底，首行双塔和第三行场馆的底座均超出六等分行界。
+  mainRowBounds: modernRows?.slice(1).map((end, row) => [modernRows[row], end]),
+  // 这两格分别是扭曲高塔和商业综合体。
+  fallbackTypes: ['water_tower', 'tree'],
+};
+
 // ============================================================================
 // SPRITE PACKS REGISTRY
 // ============================================================================
@@ -979,7 +1056,14 @@ export const SPRITE_PACKS: SpritePack[] = [
   SPRITE_PACK_ERA_ENLIGHTENMENT,
   SPRITE_PACK_ERA_INDUSTRIAL,
   SPRITE_PACK_ERA_MEDEIVAL,
+  // 分享码使用风格下标，新风格只能追加。各主题通过展开原版继承装饰与地标图集。
+  SPRITE_PACK_HD,
+  SPRITE_PACK_FUTURE,
 ];
+
+export function resolveBuildingArtPack(pack: SpritePack, type: string): SpritePack {
+  return pack.fallbackTypes?.includes(type) ? SPRITE_PACK_SPRITES4 : pack;
+}
 
 // Default sprite pack ID
 export const DEFAULT_SPRITE_PACK_ID = 'sprites4';
@@ -994,7 +1078,7 @@ export const BUILDING_STYLES: SpritePack[] = SPRITE_PACKS;
 export const DEFAULT_BUILDING_STYLE_ID = DEFAULT_SPRITE_PACK_ID;
 export const BUILDING_STYLE_IDS: string[] = SPRITE_PACKS.map((pack) => pack.id);
 
-// 主表里存在的建筑类型（只有这些建筑在每套风格素材里都有对应外观）
+// 主表里存在的建筑类型，个别主题缺少的外观由 resolveBuildingArtPack 回退到原版。
 const STYLEABLE_BUILDING_TYPES = new Set(Object.keys(SPRITE_PACK_SPRITES4.buildingToSprite));
 
 /** 该建筑类型是否拥有多风格外观（主表上的建筑；水面等特殊元素除外） */
@@ -1036,6 +1120,7 @@ export function getAllBuildingStyleSheetPaths(): string[] {
       pack.modernSrc,
       pack.parksSrc,
       pack.parksConstructionSrc,
+      pack.parksAbandonedSrc,
       pack.farmsSrc,
       pack.shopsSrc,
       pack.stationsSrc,
@@ -1120,7 +1205,7 @@ export function getSpriteCoords(
   spriteSheetHeight: number,
   pack?: SpritePack
 ): { sx: number; sy: number; sw: number; sh: number } | null {
-  const activePack = pack || _activeSpritePack;
+  const activePack = resolveBuildingArtPack(pack || _activeSpritePack, buildingType);
   
   // First, map building type to sprite key
   const spriteKey = activePack.buildingToSprite[buildingType];
@@ -1145,6 +1230,13 @@ export function getSpriteCoords(
     row = Math.floor(index / activePack.cols);
   }
   
+  const bounds = activePack.mainRowBounds;
+  if (bounds?.[row]) {
+    const scale = spriteSheetHeight / bounds[bounds.length - 1][1];
+    const sy = Math.round(bounds[row][0] * scale);
+    return { sx: col * tileWidth, sy, sw: tileWidth, sh: Math.round(bounds[row][1] * scale) - sy };
+  }
+
   // Special handling for sprites4-based packs: rows 1-4 include content from rows above, shift source Y down
   // This applies to sprites4 and all its themed variants (harry, china, etc.)
   const isSprites4Based = activePack.id.startsWith('sprites4');

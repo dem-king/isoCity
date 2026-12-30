@@ -11,6 +11,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
 import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
 import { getDecorToolsByCategory, type DecorCategory } from '@/games/isocity/types/decorations';
+import { AGRICULTURE_KEYWORDS, getLandmarkCategory, LANDMARK_TOOL_TYPES } from '@/games/isocity/types/landmarks';
 import * as VisuallyHidden from '@radix-ui/react-visually-hidden';
 
 // Global callback to open the command menu
@@ -42,6 +43,7 @@ const MENU_CATEGORIES = [
   { key: 'residential', label: msg('住宅') },
   { key: 'commercial', label: msg('商业') },
   { key: 'industrial', label: msg('工业') },
+  { key: 'agriculture', label: msg('农田与牧场') },
   { key: 'research', label: msg('科研') },
   { key: 'military', label: msg('军事') },
   { key: 'parks', label: msg('Parks') },
@@ -57,6 +59,7 @@ const MENU_CATEGORIES = [
   { key: 'decor_fence', label: msg('围栏围墙') },
   { key: 'utilities', label: msg('Utilities') },
   { key: 'special', label: msg('Special') },
+  { key: 'landmarks', label: msg('摩天楼与地标') },
   { key: 'panels', label: msg('Panels') },
 ] as const;
 
@@ -301,6 +304,24 @@ function buildMenuItems(): MenuItem[] {
       cost: info.cost,
       category: 'special',
       keywords: [info.name.toLowerCase(), tool, 'special', 'landmark', 'attraction'],
+    });
+  });
+
+  // 特色建筑的分类与桌面和移动建造栏保持一致。
+  LANDMARK_TOOL_TYPES.forEach((tool) => {
+    const info = TOOL_INFO[tool];
+    const category = getLandmarkCategory(tool);
+    items.push({
+      id: tool,
+      type: 'tool',
+      tool,
+      name: info.name,
+      description: info.description,
+      cost: info.cost,
+      category,
+      keywords: [tool, ...(category === 'landmarks'
+        ? ['landmark', 'skyscraper', 'tower', '摩天楼', '摩天大楼', '地标', '高楼']
+        : category === 'agriculture' ? AGRICULTURE_KEYWORDS : [])],
     });
   });
 

@@ -10,8 +10,7 @@ import {
 import { BuildingThumb } from './BuildingThumb';
 
 /**
- * 建筑风格选择器：把全部风格（原版 / 魔法学院 / 中国风 / 古典 / 启蒙 / 工业 / 中世纪）
- * 的同一建筑素材一次性平铺展示，点选即可。
+ * 建筑风格选择器：按风格目录平铺同一建筑的不同外观。
  *
  * - 侧边栏：切换「新建筑」的画笔风格（buildingType 取代表建筑 house_medium）
  * - 地块信息面板：给选中的单栋建筑换风格（buildingType 取该建筑自身）

@@ -15,6 +15,7 @@ import { SpriteTestPanel } from './SpriteTestPanel';
 import { SavedCityMeta } from '@/types/game';
 import { isInfiniteMoney } from '@/lib/money';
 import type { RealismFeatureSwitches, RealismIntensity } from '@/games/isocity/types/realism';
+import { getActiveWaterMaterial, setActiveWaterMaterial, type WaterMaterial } from '@/components/game/constants';
 
 // Translatable UI labels
 const UI_LABELS = {
@@ -160,6 +161,7 @@ export function SettingsPanel() {
   const [importError, setImportError] = useState(false);
   const [importSuccess, setImportSuccess] = useState(false);
   const [savedCityInfo, setSavedCityInfo] = useState(getSavedCityInfo());
+  const [waterMaterial, setWaterMaterialState] = useState<WaterMaterial>(() => getActiveWaterMaterial());
   
   // Refresh saved city info when panel opens
   React.useEffect(() => {
@@ -695,6 +697,34 @@ export function SettingsPanel() {
                     {material === 'asphalt' && m(UI_LABELS.asphalt)}
                     {material === 'concrete' && m(UI_LABELS.concrete)}
                     {material === 'brick' && m(UI_LABELS.brick)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-border">
+              <Label>水面材质</Label>
+              <p className="text-muted-foreground text-xs mb-2">切换河流、湖泊与海湾的波纹纹理，全图即时生效</p>
+              <div className="flex rounded-md border border-border overflow-hidden">
+                {([
+                  ['waves', '蔚蓝海浪'],
+                  ['emerald', '碧绿波纹'],
+                  ['deep', '深蓝夜潮'],
+                ] as Array<[WaterMaterial, string]>).map(([material, label]) => (
+                  <button
+                    key={material}
+                    type="button"
+                    onClick={() => {
+                      setActiveWaterMaterial(material);
+                      setWaterMaterialState(material);
+                    }}
+                    className={`flex-1 px-3 py-2 text-sm font-medium transition-colors ${
+                      waterMaterial === material
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {label}
                   </button>
                 ))}
               </div>

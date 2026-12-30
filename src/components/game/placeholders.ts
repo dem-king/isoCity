@@ -5,6 +5,7 @@
 // Based on zone/category for visual consistency
 
 import { DECOR_DEFINITION_LIST, type DecorCategory } from '@/games/isocity/types/decorations';
+import { LANDMARK_DEFINITION_LIST, type LandmarkGroup } from '@/games/isocity/types/landmarks';
 
 export interface PlaceholderColor {
   top: string;
@@ -70,6 +71,25 @@ const DECOR_PLACEHOLDER_COLORS: Record<DecorCategory, PlaceholderColor> = {
 
 for (const definition of DECOR_DEFINITION_LIST) {
   PLACEHOLDER_COLORS[definition.type] = DECOR_PLACEHOLDER_COLORS[definition.category];
+}
+
+// 摩天楼/地标占位色（精灵图加载前短暂显示）：摩天楼用深蓝高盒，地标用金色
+const LANDMARK_PLACEHOLDER_COLORS: Record<LandmarkGroup, PlaceholderColor> = {
+  skyscraper: { top: '#60a5fa', left: '#1d4ed8', right: '#93c5fd', height: 2.0 },
+  landmark: { top: '#fcd34d', left: '#b45309', right: '#fde68a', height: 1.2 },
+  residential: PLACEHOLDER_COLORS.house_medium,
+  commercial: PLACEHOLDER_COLORS.shop_medium,
+  industrial: PLACEHOLDER_COLORS.factory_medium,
+  research: PLACEHOLDER_COLORS.university,
+  agriculture: { top: '#bbd986', left: '#75994c', right: '#91b75e', height: 0.35 },
+  parks: PLACEHOLDER_COLORS.park,
+  sports: PLACEHOLDER_COLORS.tennis,
+  waterfront: DECOR_PLACEHOLDER_COLORS.waterfront,
+  community: DECOR_PLACEHOLDER_COLORS.community,
+};
+
+for (const definition of LANDMARK_DEFINITION_LIST) {
+  PLACEHOLDER_COLORS[definition.type] = LANDMARK_PLACEHOLDER_COLORS[definition.group];
 }
 
 /**

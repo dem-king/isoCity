@@ -7,11 +7,11 @@
  */
 
 import { Building, BuildingType } from '@/types/game';
-import { SpritePack, getActiveSpritePack, getDefaultBuildingStylePack, getPackForBuilding, getSpriteCoords } from '@/lib/renderConfig';
+import { SpritePack, getActiveSpritePack, getDefaultBuildingStylePack, getPackForBuilding, getSpriteCoords, resolveBuildingArtPack } from '@/lib/renderConfig';
 import { getBuildingSize, requiresWaterAdjacency } from '@/lib/simulation';
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
 import { getOrientedMirror } from '@/games/isocity/types/orientation';
-import { getBuildingCalibration, getCellCalibration } from './spriteCalibration';
+import { getBuildingCalibration, getCellCalibration, getExtraSpriteRect } from './spriteCalibration';
 import { getOrLoadSprite } from './imageLoader';
 import { getViewBuildingSize, type ViewRotation } from './viewRotation';
 import { groundSeed, isLandscapeTree } from './groundMaterials';
@@ -32,7 +32,7 @@ export interface SpriteSourceResult {
   /** Path to the sprite sheet to use */
   source: string;
   /** Type of variant being used */
-  variantType: 'normal' | 'construction' | 'abandoned' | 'parks' | 'parksConstruction' | 'dense' | 'modern' | 'farm' | 'shop' | 'station' | 'services' | 'infrastructure' | 'mansion' | 'extra';
+  variantType: 'normal' | 'construction' | 'abandoned' | 'parks' | 'parksConstruction' | 'parksAbandoned' | 'dense' | 'modern' | 'farm' | 'shop' | 'station' | 'services' | 'infrastructure' | 'mansion' | 'extra';
   /** Variant coordinates if using a variant sheet (row, col) */
   variant: { row: number; col: number } | null;
   /** 使用附加精灵表时的表 ID */
@@ -117,8 +117,9 @@ export function selectSpriteSource(
   building: SpriteBuilding,
   tileX: number,
   tileY: number,
-  activePack: SpritePack = getActiveSpritePack()
+  pack: SpritePack = getActiveSpritePack()
 ): SpriteSourceResult {
+  const activePack = resolveBuildingArtPack(pack, buildingType);
   const isUnderConstruction = building.constructionProgress !== undefined &&
                               building.constructionProgress < 100;
   const constructionProgress = building.constructionProgress ?? 100;
@@ -179,6 +180,17 @@ export function selectSpriteSource(
     };
   }
   
+  // Parks abandoned state: dedicated derelict parks sheet, same cell layout.
+  // Buildings that also exist in the main sheet were already handled by the
+  // generic abandoned branch above; parks-only types land here.
+  if (isAbandoned && isParksBuilding && activePack.parksAbandonedSrc) {
+    return {
+      source: activePack.parksAbandonedSrc,
+      variantType: 'parksAbandoned',
+      variant: activePack.parksBuildings![buildingType],
+    };
+  }
+
   // Parks buildings
   if (isParksBuilding && activePack.parksSrc) {
     return {
@@ -374,8 +386,8 @@ export function calculateSpriteCoords(
 ): SpriteCoords | null {
   const { variantType, variant } = source;
   
-  // Parks buildings (including parks construction)
-  if ((variantType === 'parks' || variantType === 'parksConstruction') && variant) {
+  // Parks buildings (including parks construction & abandoned)
+  if ((variantType === 'parks' || variantType === 'parksConstruction' || variantType === 'parksAbandoned') && variant) {
     const parksCols = activePack.parksCols || 5;
     const parksRows = activePack.parksRows || 6;
     const tileWidth = Math.floor(sheetWidth / parksCols);
@@ -575,22 +587,11 @@ export function calculateSpriteCoords(
     const sheet = activePack.extraSheets?.find((s) => s.id === source.extraSheetId);
     const cols = sheet?.cols ?? 5;
     const rows = sheet?.rows ?? 6;
-    const tileWidth = Math.floor(sheetWidth / cols);
-    const tileHeight = Math.floor(sheetHeight / rows);
-
-    // 裁掉单元格边线（部分精灵图自带浅色网格线）
-    const inset = Math.round(Math.min(tileWidth, tileHeight) * (sheet?.insetRatio ?? 0));
-    // 裁掉相邻行溢出的碎片
     const crop = sheet?.crops?.[buildingType];
-    const cropTop = Math.round(tileHeight * (crop?.top ?? 0));
-    const cropBottom = Math.round(tileHeight * (crop?.bottom ?? 0));
-
-    return {
-      sx: variant.col * tileWidth + inset,
-      sy: variant.row * tileHeight + inset + cropTop,
-      sw: tileWidth - inset * 2,
-      sh: tileHeight - inset * 2 - cropTop - cropBottom,
-    };
+    return getExtraSpriteRect(sheetWidth, sheetHeight, {
+      cols, rows, row: variant.row, col: variant.col,
+      insetRatio: sheet?.insetRatio, cropTop: crop?.top, cropBottom: crop?.bottom,
+    });
   }
 
   // Services variants
@@ -627,7 +628,7 @@ export function calculateSpriteCoords(
   const coords = getSpriteCoords(buildingType, sheetWidth, sheetHeight, activePack);
   
   // Special handling for factory_large base sprite
-  if (buildingType === 'factory_large' && coords) {
+  if (buildingType === 'factory_large' && coords && !activePack.mainRowBounds) {
     const tileHeight = Math.floor(sheetHeight / activePack.rows);
     coords.sh = coords.sh - tileHeight * 0.08;
   }
@@ -679,6 +680,10 @@ export function calculateSpriteScale(
   
   if (buildingType in buildingScales) {
     scaleMultiplier *= buildingScales[buildingType];
+  }
+
+  if (variantType === 'normal' && activePack.mainScales) {
+    scaleMultiplier *= activePack.mainScales[activePack.buildingToSprite[buildingType]] ?? 1;
   }
   
   // Variant-specific scale adjustments
@@ -738,7 +743,7 @@ export function calculateSpriteScale(
     }
   }
 
-  if ((variantType === 'parks' || variantType === 'parksConstruction') &&
+  if ((variantType === 'parks' || variantType === 'parksConstruction' || variantType === 'parksAbandoned') &&
       activePack.parksScales && buildingType in activePack.parksScales) {
     scaleMultiplier *= activePack.parksScales[buildingType];
   }
@@ -777,7 +782,7 @@ export function calculateSpriteOffsets(
                               building.constructionProgress >= 40 && 
                               building.constructionProgress < 100;
   const isAbandoned = building.abandoned === true;
-  const isParksBuilding = variantType === 'parks' || variantType === 'parksConstruction';
+  const isParksBuilding = variantType === 'parks' || variantType === 'parksConstruction' || variantType === 'parksAbandoned';
   
   let verticalOffset = 0;
   let horizontalOffset = 0;
@@ -934,7 +939,7 @@ export function getCalibratedAnchorFraction(
   sheetHeight: number,
   activePack: SpritePack = getActiveSpritePack()
 ): CalibratedAnchorFraction | null {
-  if (source.variantType !== 'extra') {
+  if (source.variantType !== 'extra' || source.extraSheetId?.startsWith('landmark-')) {
     const base = getBuildingCalibration(source.source, coords, buildingType === 'tree');
     if (!base) return null;
     return {

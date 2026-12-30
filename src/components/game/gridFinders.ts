@@ -11,6 +11,9 @@ import { gridToScreen } from './utils';
 import { getRotationGridSize, getViewRotation, viewToWorld } from './viewRotation';
 import { isRoadType } from '@/lib/roadTypes';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
+import {
+  getLandmarkToolsByCategory, LANDMARK_HOMES, LANDMARK_RECREATION, LANDMARK_VISITOR_TYPES, LANDMARK_WORKPLACES,
+} from '@/games/isocity/types/landmarks';
 
 // 可作为休闲目的地的装饰元素（水景与景观树木）
 const DECOR_RECREATION_TYPES: BuildingType[] = [
@@ -24,23 +27,26 @@ const DECOR_RECREATION_TYPES: BuildingType[] = [
 
 // PERF: Building type Sets for O(1) lookup instead of O(n) array.includes()
 const RESIDENTIAL_BUILDING_TYPES = new Set<BuildingType>([
-  'house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high'
+  'house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high', ...LANDMARK_HOMES,
 ]);
 
 const SCHOOL_TYPES = new Set<BuildingType>(['school', 'university']);
 
 const COMMERCIAL_TYPES = new Set<BuildingType>([
-  'shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'
+  'shop_small', 'shop_medium', 'office_low', 'office_high', 'mall', ...getLandmarkToolsByCategory('commercial'),
+  'farmers_market', ...getDecorToolsByCategory('vendor'),
 ]);
 
 const INDUSTRIAL_TYPES = new Set<BuildingType>([
-  'factory_small', 'factory_medium', 'factory_large', 'warehouse'
+  'factory_small', 'factory_medium', 'factory_large', 'warehouse', ...LANDMARK_WORKPLACES, 'cargo_wharf',
 ]);
 
 const BUS_STOP_TYPES = new Set<BuildingType>([
   'school', 'university', 'hospital', 'mall', 'office_low', 'office_high',
   'city_hall', 'museum', 'stadium', 'rail_station', 'subway_station', 'airport',
-  'community_center', 'park', 'park_large', 'park_gate'
+  'community_center', 'park', 'park_large', 'park_gate',
+  // 文化类地标与交通/商业/市政访客地标（剧院/车站/港口/百货等）享受公交站覆盖
+  ...LANDMARK_VISITOR_TYPES,
 ]);
 
 const PARK_TYPES = new Set<BuildingType>([
@@ -51,21 +57,21 @@ const PARK_TYPES = new Set<BuildingType>([
   'amphitheater', 'greenhouse_garden', 'animal_pens_farm', 'cabin_house',
   'campground', 'marina_docks_small', 'pier_large', 'roller_coaster_small',
   'community_garden', 'pond_park', 'park_gate', 'mountain_lodge', 'mountain_trailhead',
-  ...DECOR_RECREATION_TYPES
+  ...DECOR_RECREATION_TYPES, ...LANDMARK_RECREATION,
 ]);
 
 // Sports facilities where pedestrians play sports
 export const SPORTS_TYPES: BuildingType[] = [
   'basketball_courts', 'tennis', 'soccer_field_small', 'baseball_field_small',
   'football_field', 'baseball_stadium', 'stadium', 'swimming_pool', 'skate_park',
-  'half_basketball',
+  'half_basketball', ...getLandmarkToolsByCategory('sports'),
 ];
 
 // Recreation areas where pedestrians relax
 export const RELAXATION_TYPES: BuildingType[] = [
   'park', 'park_large', 'community_garden', 'pond_park', 'greenhouse_garden',
   'amphitheater', 'campground', 'marina_docks_small', 'pier_large',
-  ...DECOR_RECREATION_TYPES
+  ...DECOR_RECREATION_TYPES, 'woodland_pond', 'dune_beach', 'weathered_pier',
 ];
 
 // Active recreation (not sitting)
@@ -73,6 +79,7 @@ export const ACTIVE_RECREATION_TYPES: BuildingType[] = [
   'playground_small', 'playground_large', 'mini_golf_course', 'go_kart_track',
   'roller_coaster_small', 'amusement_park', 'mountain_trailhead',
   'fitness_equipment', 'kids_slide', 'half_basketball',
+  'carnival_park', 'ferris_wheel', 'log_flume', 'river_rapids',
 ];
 
 // Enterable buildings (pedestrians go inside)
@@ -81,7 +88,9 @@ const ENTERABLE_BUILDING_TYPES: BuildingType[] = [
   'school', 'university', 'hospital', 'museum', 'community_center',
   'factory_small', 'factory_medium', 'factory_large', 'warehouse',
   'police_station', 'fire_station', 'city_hall', 'rail_station',
-  'subway_station', 'mountain_lodge'
+  'subway_station', 'mountain_lodge',
+  // 文化场馆与访客类地标：行人可走到门口进入
+  ...LANDMARK_VISITOR_TYPES,
 ];
 
 // Recreation area types for more specific destination finding
@@ -133,9 +142,14 @@ export function findResidentialBuildings(
   return residentials;
 }
 
-/**
- * Find destinations for pedestrians (schools, commercial, industrial, parks)
- */
+/** 从建筑里走出来的行人和从街上出发的行人，对同一地点使用相同的目的地分类。 */
+export function getPedestrianDestinationType(type: BuildingType): PedestrianDestType | undefined {
+  if (SCHOOL_TYPES.has(type)) return 'school';
+  if (COMMERCIAL_TYPES.has(type)) return 'commercial';
+  if (INDUSTRIAL_TYPES.has(type)) return 'industrial';
+  if (PARK_TYPES.has(type)) return 'park';
+}
+
 export function findPedestrianDestinations(
   grid: Tile[][],
   gridSize: number
@@ -145,16 +159,8 @@ export function findPedestrianDestinations(
   const destinations: PedestrianDestination[] = [];
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
-      const buildingType = grid[y][x].building.type;
-      if (SCHOOL_TYPES.has(buildingType)) {
-        destinations.push({ x, y, type: 'school' });
-      } else if (COMMERCIAL_TYPES.has(buildingType)) {
-        destinations.push({ x, y, type: 'commercial' });
-      } else if (INDUSTRIAL_TYPES.has(buildingType)) {
-        destinations.push({ x, y, type: 'industrial' });
-      } else if (PARK_TYPES.has(buildingType)) {
-        destinations.push({ x, y, type: 'park' });
-      }
+      const type = getPedestrianDestinationType(grid[y][x].building.type);
+      if (type) destinations.push({ x, y, type });
     }
   }
   return destinations;

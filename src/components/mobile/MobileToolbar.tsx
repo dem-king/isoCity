@@ -11,6 +11,7 @@ import { StylePicker } from '@/components/game/StylePicker';
 import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
 import type { OverlayMode } from '@/components/game/types';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
+import { getLandmarkToolsByCategory } from '@/games/isocity/types/landmarks';
 import {
   CloseIcon,
   RoadIcon,
@@ -102,6 +103,15 @@ const CategoryIcons: Record<string, React.ReactNode> = {
   'SPECIAL': (
     <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
       <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+    </svg>
+  ),
+  'LANDMARKS': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M3 21h18" />
+      <path d="M5 21V7l5-4v18" />
+      <path d="M10 21V3l6 4v14" />
+      <path d="M16 21V11h3v10" />
+      <path d="M7.5 9h.01M7.5 12h.01M7.5 15h.01M12.5 9h.01M12.5 12h.01M12.5 15h.01" />
     </svg>
   ),
   'DECOR_WATER': (
@@ -267,6 +277,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'RESIDENTIAL': msg('住宅'),
   'COMMERCIAL': msg('商业'),
   'INDUSTRIAL': msg('工业'),
+  'AGRICULTURE': msg('农田与牧场'),
   'RESEARCH': msg('科研'),
   'MILITARY': msg('军事'),
   'PARKS': msg('Parks'),
@@ -274,6 +285,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'WATERFRONT': msg('Waterfront'),
   'COMMUNITY': msg('Community'),
   'SPECIAL': msg('Special'),
+  'LANDMARKS': msg('摩天楼与地标'),
   'DECOR_WATER': msg('水景喷泉'),
   'DECOR_WATERFRONT': msg('滨水设施'),
   'DECOR_STREET': msg('街道家具'),
@@ -306,15 +318,16 @@ const toolCategories = {
   'ZONING': ['zone_dezone', 'zone_water', 'zone_land'] as Tool[],
   'UTILITIES': ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
   'SERVICES': ['police_station', 'fire_station', 'hospital', 'school', 'university'] as Tool[],
-  'RESIDENTIAL': ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high'] as Tool[],
-  'COMMERCIAL': ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall'] as Tool[],
-  'INDUSTRIAL': ['factory_small', 'factory_medium', 'factory_large', 'warehouse', 'industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar'] as Tool[],
-  'RESEARCH': ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex'] as Tool[],
+  'RESIDENTIAL': ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high', ...getLandmarkToolsByCategory('residential')] as Tool[],
+  'COMMERCIAL': ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall', ...getLandmarkToolsByCategory('commercial')] as Tool[],
+  'INDUSTRIAL': ['factory_small', 'factory_medium', 'factory_large', 'warehouse', 'industrial_complex', 'chemical_plant', 'eco_factory', 'heavy_factory', 'construction_site', 'aircraft_hangar', ...getLandmarkToolsByCategory('industrial')] as Tool[],
+  'AGRICULTURE': getLandmarkToolsByCategory('agriculture'),
+  'RESEARCH': ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex', ...getLandmarkToolsByCategory('research')] as Tool[],
   'MILITARY': ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'] as Tool[],
-  'PARKS': ['park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead'] as Tool[],
-  'SPORTS': ['tennis', 'basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field'] as Tool[],
-  'WATERFRONT': ['marina_docks_small', 'pier_large'] as Tool[],
-  'COMMUNITY': ['community_center', 'animal_pens_farm', 'office_building_small'] as Tool[],
+  'PARKS': ['park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead', ...getLandmarkToolsByCategory('parks')] as Tool[],
+  'SPORTS': ['tennis', 'basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field', ...getLandmarkToolsByCategory('sports')] as Tool[],
+  'WATERFRONT': ['marina_docks_small', 'pier_large', ...getLandmarkToolsByCategory('waterfront')] as Tool[],
+  'COMMUNITY': ['community_center', 'animal_pens_farm', 'office_building_small', ...getLandmarkToolsByCategory('community')] as Tool[],
   'DECOR_WATER': getDecorToolsByCategory('water') as Tool[],
   'DECOR_WATERFRONT': getDecorToolsByCategory('waterfront') as Tool[],
   'DECOR_STREET': getDecorToolsByCategory('street') as Tool[],
@@ -323,6 +336,7 @@ const toolCategories = {
   'DECOR_COMMUNITY': getDecorToolsByCategory('community') as Tool[],
   'DECOR_FENCE': getDecorToolsByCategory('fence') as Tool[],
   'SPECIAL': ['stadium', 'museum', 'airport', 'space_program', 'city_hall', 'amusement_park', 'prison'] as Tool[],
+  'LANDMARKS': [...getLandmarkToolsByCategory('landmarks')] as Tool[],
 };
 
 interface MobileToolbarProps {
@@ -470,7 +484,7 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
       {showMenu && (
         <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm" onClick={() => setShowMenu(false)}>
           <Card
-            className="absolute bottom-20 left-2 right-2 max-h-[70vh] overflow-hidden rounded-xl flex flex-col"
+            className="absolute bottom-20 left-2 right-2 max-h-[70vh] overflow-y-auto overscroll-contain rounded-xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* City Management section at top */}
@@ -539,7 +553,7 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
                 buildingType="house_medium"
                 selectedStyleId={currentStyle.id}
                 onSelect={setCurrentStyle}
-                columns={4}
+                columns={3}
                 size={34}
               />
             </div>
@@ -619,7 +633,7 @@ export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMod
               </div>
             )}
 
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain" style={{ WebkitOverflowScrolling: 'touch' }}>
+            <div>
               <div className="p-2 space-y-1 pb-4">
                 {/* Category buttons */}
                 {Object.entries(toolCategories).map(([category, tools]) => (

@@ -1,5 +1,6 @@
 // 在 Node 中验证镜头投影与场景数据，不依赖浏览器或 WebGL 上下文。
 import assert from 'node:assert/strict';
+import './test-city-assets';
 import * as THREE from 'three';
 import type { Tile } from '@/types/game';
 import { DECOR_DEFINITIONS } from '@/games/isocity/types/decorations';
