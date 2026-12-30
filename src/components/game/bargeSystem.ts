@@ -89,8 +89,9 @@ export function useBargeSystem(
       // Pick a random spawn point on ocean edge
       const spawnPoint = spawnPoints[Math.floor(Math.random() * spawnPoints.length)];
       
-      // Pick a random ocean-connected marina as destination
+      // Pick a random ocean-connected marina/port as destination（集装箱港口优先接大型集装箱船）
       const targetMarina = oceanMarinas[Math.floor(Math.random() * oceanMarinas.length)];
+      const isContainerPort = targetMarina.type === 'port';
       
       // Find the water tile adjacent to the marina (2x2) for docking position
       const waterTile = findAdjacentWaterTileForMarinaCallback(targetMarina.x, targetMarina.y);
@@ -122,10 +123,13 @@ export function useBargeSystem(
           color: BARGE_COLORS[Math.floor(Math.random() * BARGE_COLORS.length)],
           wake: [],
           wakeSpawnProgress: 0,
-          cargoType: Math.floor(Math.random() * 3), // 0 = containers, 1 = bulk, 2 = tanker
-          cargoValue: Math.floor(BARGE_CARGO_VALUE_MIN + Math.random() * (BARGE_CARGO_VALUE_MAX - BARGE_CARGO_VALUE_MIN)),
+          cargoType: isContainerPort ? 0 : Math.floor(Math.random() * 3), // 0 = containers, 1 = bulk, 2 = tanker
+          cargoValue: Math.floor(
+            (BARGE_CARGO_VALUE_MIN + Math.random() * (BARGE_CARGO_VALUE_MAX - BARGE_CARGO_VALUE_MIN)) *
+            (isContainerPort ? 2.4 : 1)
+          ),
           dockTime: 0,
-          maxDockTime: BARGE_DOCK_TIME_MIN + Math.random() * (BARGE_DOCK_TIME_MAX - BARGE_DOCK_TIME_MIN),
+          maxDockTime: (isContainerPort ? 1.7 : 1) * (BARGE_DOCK_TIME_MIN + Math.random() * (BARGE_DOCK_TIME_MAX - BARGE_DOCK_TIME_MIN)),
         });
       }
       

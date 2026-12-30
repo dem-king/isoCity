@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { TILE_WIDTH, TILE_HEIGHT } from '@/components/game/types';
 import { ViewRotation, viewToWorld } from '@/components/game/viewRotation';
 import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
+import { isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
 
 // Service buildings for minimap color mapping
 const SERVICE_BUILDINGS = new Set([
@@ -88,6 +89,8 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
           // Prioritized color checks using Set for common cases
           if (buildingType === 'water') color = '#0ea5e9';
           else if (isRoadType(buildingType)) color = ROAD_TYPE_META[buildingType].minimapColor;
+          // 可通行门道按路面着色，保持小地图上的道路连续不断线
+          else if (isVehicleGateType(buildingType) || isPedestrianGateType(buildingType)) color = ROAD_TYPE_META.road.minimapColor;
           else if (buildingType === 'tree') color = '#166534';
           else if (tile.building.onFire) color = '#ef4444';
           else if (tile.zone === 'residential' && buildingType !== 'grass') color = '#22c55e';

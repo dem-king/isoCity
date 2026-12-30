@@ -52,6 +52,11 @@ for (const [i, type] of types.entries()) {
     assert.equal(placeBuilding(city, x, y, type, null), city, type);
     city.grid[y][x - 1].building.type = 'water';
   }
+  // 公交站牌必须紧邻机动车道：先验证不临路被拒，再临时铺一格路验证可落位
+  if (type === 'bus_stop') {
+    assert.equal(placeBuilding(city, x, y, type, null), city, type);
+    city.grid[y][x - 1].building.type = 'road';
+  }
   const placed = placeBuilding(city, x, y, type, null);
   const building = placed.grid[y][x].building;
   assert.equal(building.type, type);
@@ -70,6 +75,7 @@ for (const [i, type] of types.entries()) {
     }
   }
   city.grid[10 + Math.floor(i / 32)][i % 32].building.type = type;
+  if (type === 'bus_stop') city.grid[y][x - 1].building.type = 'grass';
 }
 for (const [x, pack] of SPRITE_PACKS.entries()) {
   city.grid[1][x].building.type = 'house_medium';

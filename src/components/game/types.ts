@@ -11,6 +11,25 @@ export const KEY_PAN_SPEED = 520;
 // Car/Vehicle types - alias CardinalDirection for backward compatibility
 export type CarDirection = CardinalDirection;
 
+/** 停车场相关环境车辆的状态（驶入 / 驶入车位动画 / 驶离车位） */
+export type CarParkingPhase = 'toLot' | 'parking' | 'exiting';
+
+export type CarParkingState = {
+  /** 目标停车场（世界原点 `x,y`） */
+  lotKey: string;
+  /** 目标车位在 ParkingSpec.slots 中的下标 */
+  slot: number;
+  phase: CarParkingPhase;
+  /** toLot：从出发格到停车场入口的路径 */
+  path?: { x: number; y: number }[];
+  pathIndex?: number;
+  /** parking / exiting：车位进出动画进度 0..1 */
+  progress?: number;
+  /** 停车场入口（路径终点）道路格 */
+  accessX?: number;
+  accessY?: number;
+};
+
 export type Car = {
   id: number;
   tileX: number;
@@ -22,6 +41,8 @@ export type Car = {
   maxAge: number;
   color: string;
   laneOffset: number;
+  /** 若存在：这辆车正在驶向 / 驶入 / 驶出停车场 */
+  parking?: CarParkingState;
 };
 
 export type Bus = {
@@ -35,10 +56,16 @@ export type Bus = {
   maxAge: number;
   color: string;
   laneOffset: number;
+  /** 固定环线路径（path[0] = path[last] = 车场出入口道路格），公交循环行驶 */
   path: { x: number; y: number }[];
   pathIndex: number;
   stopTimer: number;
   stops: { x: number; y: number }[];
+  /** 所属公交线路 id 与名称（如「1路」） */
+  lineId?: number;
+  lineName?: string;
+  /** 路径中需要停靠的站牌下标（升序） */
+  stopPathIndices?: number[];
 };
 
 // Airplane types for airport animation
@@ -525,23 +552,26 @@ export type WorldRenderState = {
   zoom: number;
   speed: number;
   canvasSize: { width: number; height: number };
+  /** 最新停车状态（模拟层每 tick 更新，供停车场可视化同步占用率） */
+  parking?: import('@/games/isocity/types/realism').ParkingState | null;
 };
 
 // Overlay modes for visualization
 export type OverlayMode =
   | 'none' | 'power' | 'water' | 'fire' | 'police' | 'health' | 'education' | 'subway'
   // 写实图层（ISOCITY_REALISM_PLAN.md §6）
-  | 'traffic' | 'landValue' | 'noise' | 'accessibility';
+  | 'traffic' | 'landValue' | 'noise' | 'accessibility' | 'parking' | 'transit';
 
 // ============================================================================
 // Train Types
 // ============================================================================
 
 /** Train carriage type */
-export type CarriageType = 'locomotive' | 'passenger' | 'freight_box' | 'freight_tank' | 'freight_flat' | 'caboose';
+export type CarriageType = 'locomotive' | 'passenger' | 'freight_box' | 'freight_tank' | 'freight_flat' | 'caboose'
+  | 'emu_nose' | 'emu_coach' | 'emu_pantograph';
 
-/** Train type (passenger or freight) */
-export type TrainType = 'passenger' | 'freight';
+/** Train type (passenger / freight / high-speed EMU) */
+export type TrainType = 'passenger' | 'freight' | 'high_speed';
 
 /** Smoke particle for freight train locomotives */
 export type TrainSmokeParticle = {
@@ -591,4 +621,7 @@ export type Train = {
   // Smoke particles for freight locomotives
   smokeParticles: TrainSmokeParticle[];
   smokeSpawnTimer: number;
+  /** 高铁动车组站间交路（依次经过的地块，含起终点站占地）；到终点站停靠后退出服务 */
+  route?: { x: number; y: number }[];
+  routeIndex?: number;
 };

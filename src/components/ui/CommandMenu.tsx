@@ -46,6 +46,8 @@ const MENU_CATEGORIES = [
   { key: 'agriculture', label: msg('农田与牧场') },
   { key: 'research', label: msg('科研') },
   { key: 'military', label: msg('军事') },
+  { key: 'parking', label: msg('停车场') },
+  { key: 'transit', label: msg('公共交通') },
   { key: 'parks', label: msg('Parks') },
   { key: 'sports', label: msg('Sports') },
   { key: 'waterfront', label: msg('Waterfront') },
@@ -68,7 +70,7 @@ function buildMenuItems(): MenuItem[] {
   const items: MenuItem[] = [];
 
   // Tools category
-  const toolsCategory: Tool[] = ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'subway'];
+  const toolsCategory: Tool[] = ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'];
   toolsCategory.forEach(tool => {
     const info = TOOL_INFO[tool];
     items.push({
@@ -79,7 +81,8 @@ function buildMenuItems(): MenuItem[] {
       description: info.description,
       cost: info.cost,
       category: 'tools',
-      keywords: [info.name.toLowerCase(), tool, 'tool', 'infrastructure'],
+      keywords: [info.name.toLowerCase(), tool, 'tool', 'infrastructure',
+        ...(tool === 'hsr' ? ['高铁', '高铁轨道', '动车', 'hsr', 'high speed', 'rail'] : [])],
     });
   });
 
@@ -276,7 +279,7 @@ function buildMenuItems(): MenuItem[] {
   });
 
   // Utilities
-  const utilitiesCategory: Tool[] = ['power_plant', 'water_tower', 'subway_station', 'rail_station'];
+  const utilitiesCategory: Tool[] = ['power_plant', 'water_tower'];
   utilitiesCategory.forEach(tool => {
     const info = TOOL_INFO[tool];
     items.push({
@@ -287,7 +290,7 @@ function buildMenuItems(): MenuItem[] {
       description: info.description,
       cost: info.cost,
       category: 'utilities',
-      keywords: [info.name.toLowerCase(), tool, 'utility', 'power', 'water', 'infrastructure', 'transit', 'station', 'train'],
+      keywords: [info.name.toLowerCase(), tool, 'utility', 'power', 'water', 'infrastructure'],
     });
   });
 
@@ -319,9 +322,33 @@ function buildMenuItems(): MenuItem[] {
       description: info.description,
       cost: info.cost,
       category,
-      keywords: [tool, ...(category === 'landmarks'
-        ? ['landmark', 'skyscraper', 'tower', '摩天楼', '摩天大楼', '地标', '高楼']
-        : category === 'agriculture' ? AGRICULTURE_KEYWORDS : [])],
+      keywords: [tool,
+        ...(category === 'landmarks'
+          ? ['landmark', 'skyscraper', 'tower', '摩天楼', '摩天大楼', '地标', '高楼']
+          : category === 'parking'
+            ? ['parking', '停车场', '停车', '车位', '车库', 'garage', 'car park']
+            : category === 'transit'
+              ? ['transit', '交通', '公交', '公交站', 'bus', 'bus stop', '公共交通', '站牌']
+              : category === 'agriculture' ? AGRICULTURE_KEYWORDS : []),
+        ...(tool === 'grand_rail_terminal' ? ['高铁', '高铁站', '火车总站', 'high speed', 'hsr', 'railway', 'station', 'transit'] : []),
+        ...(tool === 'bus_terminal' ? ['公交', '公交总站', '巴士', 'bus', 'depot', 'transit'] : []),
+        ...(tool === 'container_port' ? ['港口', '集装箱', '货运', 'port', 'container', 'cargo', 'ship'] : [])],
+    });
+  });
+
+  // 公共交通（不在特色建筑目录里的普速火车站 / 地铁站）
+  const transitLegacyCategory: Tool[] = ['rail_station', 'subway_station'];
+  transitLegacyCategory.forEach(tool => {
+    const info = TOOL_INFO[tool];
+    items.push({
+      id: tool,
+      type: 'tool',
+      tool,
+      name: info.name,
+      description: info.description,
+      cost: info.cost,
+      category: 'transit',
+      keywords: [info.name.toLowerCase(), tool, 'transit', '交通', '公共交通', '车站', '火车站', '铁路', '地铁', '地铁站', 'station', 'rail', 'subway', 'metro'],
     });
   });
 

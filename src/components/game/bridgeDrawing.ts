@@ -6,7 +6,7 @@
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
 import { Building } from '@/types/game';
 import { ROAD_COLORS } from './trafficSystem';
-import { RAIL_COLORS, TRACK_GAUGE_RATIO, TRACK_SEPARATION_RATIO } from './railSystem';
+import { RAIL_COLORS, HSR_COLORS, TRACK_GAUGE_RATIO, TRACK_SEPARATION_RATIO } from './railSystem';
 
 // ============================================================================
 // Types
@@ -268,6 +268,217 @@ export function drawSuspensionTower(
 // ============================================================================
 
 /**
+ * 绘制高铁高架桥（跨水高架）：水面投影 + 混凝土桥墩 + 箱梁 + 无砟轨道板 + 接触网门架。
+ * 桥面高程与地面高铁轨道齐平，保证与两端地面轨道无缝衔接；桥墩（双柱 + 盖梁）垂入水中。
+ */
+function drawHighSpeedViaductTile(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  building: Building,
+  zoom: number
+): void {
+  const w = TILE_WIDTH;
+  const h = TILE_HEIGHT;
+  const orientation = building.bridgeOrientation || 'ns';
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  const northEdge = { x: x + w * 0.25, y: y + h * 0.25 };
+  const eastEdge = { x: x + w * 0.75, y: y + h * 0.25 };
+  const southEdge = { x: x + w * 0.75, y: y + h * 0.75 };
+  const westEdge = { x: x + w * 0.25, y: y + h * 0.75 };
+  const startEdge = orientation === 'ns' ? northEdge : eastEdge;
+  const endEdge = orientation === 'ns' ? southEdge : westEdge;
+
+  const dx = endEdge.x - startEdge.x;
+  const dy = endEdge.y - startEdge.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const ax = dx / len;
+  const ay = dy / len;
+  // 横桥向单位向量
+  const px = -ay;
+  const py = ax;
+
+  const trackSep = w * TRACK_SEPARATION_RATIO;
+  const halfSep = trackSep / 2;
+  const railGauge = w * TRACK_GAUGE_RATIO;
+  const halfGauge = railGauge / 2;
+  const slabW = trackSep + railGauge + 4.5;
+  const girderW = slabW + 5.5; // 箱梁略宽于轨道板，两侧留护墙
+  const halfGirder = girderW / 2;
+  const girderDepth = 6; // 箱梁高度
+  const edgeExt = 1.5; // 沿桥轴延伸，闭合相邻桥格缝隙
+
+  const extStart = { x: startEdge.x - ax * edgeExt, y: startEdge.y - ay * edgeExt };
+  const extEnd = { x: endEdge.x + ax * edgeExt, y: endEdge.y + ay * edgeExt };
+
+  // 1) 水面投影：桥面在下方水面的阴影，强化高架感
+  const shadowDrop = 10;
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(extStart.x + px * halfGirder, extStart.y + py * halfGirder + shadowDrop);
+  ctx.lineTo(extEnd.x + px * halfGirder, extEnd.y + py * halfGirder + shadowDrop);
+  ctx.lineTo(extEnd.x - px * halfGirder, extEnd.y - py * halfGirder + shadowDrop);
+  ctx.lineTo(extStart.x - px * halfGirder, extStart.y - py * halfGirder + shadowDrop);
+  ctx.closePath();
+  ctx.fill();
+
+  // 2) 桥墩：每格两座（双柱 + 墩顶盖梁），垂入水中
+  const drawPier = (t: number) => {
+    const qx = startEdge.x + dx * t;
+    const qy = startEdge.y + dy * t;
+    const topY = qy + girderDepth - 1;
+    const pierH = h * 0.56;
+    const colW = 5.2;
+
+    // 墩底水面阴影
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(qx + 1.2, topY + pierH - 0.5, colW * 1.55, 2.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 墩身：背光面 + 受光面
+    ctx.fillStyle = '#666d77';
+    ctx.fillRect(qx - colW / 2, topY, colW, pierH);
+    ctx.fillStyle = '#9ca3ad';
+    ctx.fillRect(qx - colW / 2 + colW * 0.32, topY, colW * 0.68, pierH);
+
+    // 盖梁（托住箱梁底）
+    ctx.fillStyle = '#7d848e';
+    ctx.fillRect(qx - colW - 1.8, topY - 2.8, colW * 2 + 3.6, 3.6);
+    ctx.fillStyle = '#b9bfc7';
+    ctx.fillRect(qx - colW - 1.8, topY - 2.8, colW * 2 + 3.6, 1.2);
+  };
+  drawPier(0.3);
+  drawPier(0.7);
+
+  // 3) 箱梁侧面（桥体厚度）
+  const sL = { x: extStart.x + px * halfGirder, y: extStart.y + py * halfGirder };
+  const sR = { x: extStart.x - px * halfGirder, y: extStart.y - py * halfGirder };
+  const eL = { x: extEnd.x + px * halfGirder, y: extEnd.y + py * halfGirder };
+  const eR = { x: extEnd.x - px * halfGirder, y: extEnd.y - py * halfGirder };
+
+  ctx.fillStyle = '#8a919b';
+  ctx.beginPath();
+  ctx.moveTo(sL.x, sL.y);
+  ctx.lineTo(eL.x, eL.y);
+  ctx.lineTo(eL.x, eL.y + girderDepth);
+  ctx.lineTo(sL.x, sL.y + girderDepth);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#737a84';
+  ctx.beginPath();
+  ctx.moveTo(sR.x, sR.y);
+  ctx.lineTo(eR.x, eR.y);
+  ctx.lineTo(eR.x, eR.y + girderDepth);
+  ctx.lineTo(sR.x, sR.y + girderDepth);
+  ctx.closePath();
+  ctx.fill();
+
+  // 4) 桥面板（无砟轨道板）
+  ctx.fillStyle = HSR_COLORS.SLAB;
+  ctx.beginPath();
+  ctx.moveTo(sL.x, sL.y);
+  ctx.lineTo(eL.x, eL.y);
+  ctx.lineTo(eR.x, eR.y);
+  ctx.lineTo(sR.x, sR.y);
+  ctx.closePath();
+  ctx.fill();
+
+  // 板边护墙
+  ctx.strokeStyle = HSR_COLORS.SLAB_EDGE;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(sL.x, sL.y);
+  ctx.lineTo(eL.x, eL.y);
+  ctx.moveTo(sR.x, sR.y);
+  ctx.lineTo(eR.x, eR.y);
+  ctx.stroke();
+
+  // 5) 伸缩缝
+  const mid = { x: (startEdge.x + endEdge.x) / 2, y: (startEdge.y + endEdge.y) / 2 };
+  ctx.strokeStyle = HSR_COLORS.SLAB_JOINT;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(mid.x + px * slabW * 0.48, mid.y + py * slabW * 0.48);
+  ctx.lineTo(mid.x - px * slabW * 0.48, mid.y - py * slabW * 0.48);
+  ctx.stroke();
+
+  // 6) 双线无砟轨道：轨枕 + 钢轨（与地面高铁同轨距、同线间距）
+  if (zoom >= 0.55) {
+    ctx.strokeStyle = HSR_COLORS.SLEEPER;
+    ctx.lineWidth = 1.4;
+    for (const trackOff of [halfSep, -halfSep]) {
+      for (const t of [0.2, 0.5, 0.8]) {
+        const qx = startEdge.x + dx * t + px * trackOff;
+        const qy = startEdge.y + dy * t + py * trackOff;
+        ctx.beginPath();
+        ctx.moveTo(qx + px * (halfGauge + 1.8), qy + py * (halfGauge + 1.8));
+        ctx.lineTo(qx - px * (halfGauge + 1.8), qy - py * (halfGauge + 1.8));
+        ctx.stroke();
+      }
+    }
+  }
+
+  const railWidth = zoom >= 0.8 ? 1.15 : 0.95;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (const trackOff of [halfSep, -halfSep]) {
+    for (const railOff of [halfGauge, -halfGauge]) {
+      const off = trackOff + railOff;
+      const a = { x: extStart.x + px * off, y: extStart.y + py * off };
+      const b = { x: extEnd.x + px * off, y: extEnd.y + py * off };
+      ctx.strokeStyle = HSR_COLORS.RAIL_SHADOW;
+      ctx.lineWidth = railWidth + 0.7;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.strokeStyle = HSR_COLORS.RAIL;
+      ctx.lineWidth = railWidth;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+  }
+
+  // 7) 接触网门架：立柱 + 横梁 + 接触线（与地面高铁一致）
+  const poleHalf = halfSep + 8.5;
+  const poleH = 19;
+  const baseA = { x: cx + px * poleHalf, y: cy + py * poleHalf };
+  const baseB = { x: cx - px * poleHalf, y: cy - py * poleHalf };
+  const topA = { x: baseA.x, y: baseA.y - poleH };
+  const topB = { x: baseB.x, y: baseB.y - poleH };
+
+  ctx.strokeStyle = HSR_COLORS.POLE;
+  ctx.lineWidth = 1.7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(baseA.x, baseA.y);
+  ctx.lineTo(topA.x, topA.y);
+  ctx.moveTo(baseB.x, baseB.y);
+  ctx.lineTo(topB.x, topB.y);
+  ctx.stroke();
+
+  ctx.strokeStyle = HSR_COLORS.BEAM;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(topA.x, topA.y);
+  ctx.lineTo(topB.x, topB.y);
+  ctx.stroke();
+
+  ctx.strokeStyle = HSR_COLORS.WIRE;
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.moveTo(cx - ax * 24, cy - ay * 24 - poleH + 1.5);
+  ctx.lineTo(cx + ax * 24, cy + ay * 24 - poleH + 1.5);
+  ctx.stroke();
+}
+
+/**
  * Draw a complete bridge tile as a SINGLE continuous shape to avoid gaps
  */
 export function drawBridgeTile(
@@ -290,8 +501,15 @@ export function drawBridgeTile(
     position,
     bridgeIndex,
     bridgeSpan,
+    trackType,
     isRailBridge,
   } = parseBridgeProperties(building);
+
+  // 高铁高架桥：独立的高架桥墩 + 箱梁 + 无砟轨道渲染
+  if (trackType === 'hsr') {
+    drawHighSpeedViaductTile(ctx, x, y, building, currentZoom);
+    return;
+  }
   
   // Get style from extracted constants
   const style = getBridgeStyle(bridgeType, variant);

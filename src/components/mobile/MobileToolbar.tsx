@@ -63,6 +63,12 @@ const CategoryIcons: Record<string, React.ReactNode> = {
       <path d="M9 18v.01" />
     </svg>
   ),
+  'PARKING': (
+    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <path d="M9 17V7h3.4a3 3 0 0 1 0 6H9" />
+    </svg>
+  ),
   'PARKS': <TreeIcon size={20} />,
   'RESIDENTIAL': (
     <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -280,6 +286,8 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   'AGRICULTURE': msg('农田与牧场'),
   'RESEARCH': msg('科研'),
   'MILITARY': msg('军事'),
+  'PARKING': msg('停车场'),
+  'TRANSIT': msg('公共交通'),
   'PARKS': msg('Parks'),
   'SPORTS': msg('Sports'),
   'WATERFRONT': msg('Waterfront'),
@@ -313,10 +321,10 @@ const UI_LABELS = {
 };
 
 const toolCategories = {
-  'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'subway'] as Tool[],
+  'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'] as Tool[],
   'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   'ZONING': ['zone_dezone', 'zone_water', 'zone_land'] as Tool[],
-  'UTILITIES': ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
+  'UTILITIES': ['power_plant', 'water_tower', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
   'SERVICES': ['police_station', 'fire_station', 'hospital', 'school', 'university'] as Tool[],
   'RESIDENTIAL': ['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high', ...getLandmarkToolsByCategory('residential')] as Tool[],
   'COMMERCIAL': ['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall', ...getLandmarkToolsByCategory('commercial')] as Tool[],
@@ -324,6 +332,8 @@ const toolCategories = {
   'AGRICULTURE': getLandmarkToolsByCategory('agriculture'),
   'RESEARCH': ['satellite_station', 'research_lab', 'data_center', 'future_city', 'high_tech_complex', ...getLandmarkToolsByCategory('research')] as Tool[],
   'MILITARY': ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'] as Tool[],
+  'PARKING': [...getLandmarkToolsByCategory('parking')] as Tool[],
+  'TRANSIT': [...getLandmarkToolsByCategory('transit'), 'rail_station', 'subway_station'] as Tool[],
   'PARKS': ['park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead', ...getLandmarkToolsByCategory('parks')] as Tool[],
   'SPORTS': ['tennis', 'basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field', ...getLandmarkToolsByCategory('sports')] as Tool[],
   'WATERFRONT': ['marina_docks_small', 'pier_large', ...getLandmarkToolsByCategory('waterfront')] as Tool[],

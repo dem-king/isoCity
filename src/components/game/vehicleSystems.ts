@@ -1,8 +1,9 @@
 import React, { useCallback, useRef } from 'react';
 import { Bus, Car, CarDirection, EmergencyVehicle, EmergencyVehicleType, Pedestrian, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
-import { BUS_COLORS, BUS_MIN_POPULATION, BUS_MIN_ZOOM, BUS_SPEED_MAX, BUS_SPEED_MIN, BUS_SPAWN_INTERVAL_MAX, BUS_SPAWN_INTERVAL_MIN, BUS_STOP_DURATION_MAX, BUS_STOP_DURATION_MIN, CAR_COLORS, CAR_MIN_ZOOM, CAR_MIN_ZOOM_MOBILE, DIRECTION_META, MAX_BUSES, MAX_BUSES_MOBILE, PEDESTRIAN_MAX_COUNT, PEDESTRIAN_MAX_COUNT_MOBILE, PEDESTRIAN_MIN_ZOOM, PEDESTRIAN_MIN_ZOOM_MOBILE, PEDESTRIAN_ROAD_TILE_DENSITY, PEDESTRIAN_ROAD_TILE_DENSITY_MOBILE, PEDESTRIAN_SPAWN_BATCH_SIZE, PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE, PEDESTRIAN_SPAWN_INTERVAL, PEDESTRIAN_SPAWN_INTERVAL_MOBILE, VEHICLE_FAR_ZOOM_THRESHOLD } from './constants';
-import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, findPathForMode, getDirectionToTile, gridToScreen } from './utils';
-import { findBusStops, findStations, findFires, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
+import { BUS_MIN_ZOOM, BUS_SPEED_MAX, BUS_SPEED_MIN, BUS_SPAWN_INTERVAL_MAX, BUS_SPAWN_INTERVAL_MIN, BUS_STOP_DURATION_MAX, BUS_STOP_DURATION_MIN, CAR_COLORS, CAR_MIN_ZOOM, CAR_MIN_ZOOM_MOBILE, DIRECTION_META, MAX_BUSES, MAX_BUSES_MOBILE, PEDESTRIAN_MAX_COUNT, PEDESTRIAN_MAX_COUNT_MOBILE, PEDESTRIAN_MIN_ZOOM, PEDESTRIAN_MIN_ZOOM_MOBILE, PEDESTRIAN_ROAD_TILE_DENSITY, PEDESTRIAN_ROAD_TILE_DENSITY_MOBILE, PEDESTRIAN_SPAWN_BATCH_SIZE, PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE, PEDESTRIAN_SPAWN_INTERVAL, PEDESTRIAN_SPAWN_INTERVAL_MOBILE, VEHICLE_FAR_ZOOM_THRESHOLD } from './constants';
+import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, findPathForMode, getDirectionToTile, gridToScreen, blocksVehicleGateEntry, getGateLaneFactor } from './utils';
+import { findStations, findFires, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
+import { busLineSignature, busFleetSizes, planBusLines, type BusLine } from '@/games/isocity/transit/busNetwork';
 import { getPedestrianCandidates } from './pedestrianCandidates';
 import { drawPedestrians as drawPedestriansUtil } from './drawPedestrians';
 import { BuildingType, Tile } from '@/types/game';
@@ -27,6 +28,13 @@ import {
 } from '@/games/isocity/realism/fireCombat';
 import { getRandomCrimeType, getCrimeDuration, getCrimeSeverity } from './incidentData';
 import {
+  advanceParkingCar,
+  drawParkingTransitionCar,
+  releaseParkingReservations,
+  syncParkingVisuals,
+  updateParkingDynamics,
+} from './parkingVisual';
+import {
   CRIME_SEVERITY_RANK,
   MAX_POLICE_CARS_PER_STATION,
   POLICE_CAR_SPEED,
@@ -46,6 +54,7 @@ import {
   getRandomBeachTile,
   spawnPedestrianAtBeach,
 } from './pedestrianSystem';
+import { drawBusSprite, drawCarSprite, drawEmergencyVehicleSprite } from './sprites/vehicleSprites';
 
 /** Train type for crossing detection (minimal interface) */
 export interface TrainForCrossing {
@@ -150,8 +159,15 @@ export function useVehicleSystems(
 
   const { worldStateRef, gridVersionRef, cachedRoadTileCountRef, cachedIntersectionMapRef, state, isMobile } = systemState;
 
-  // 机动车道路数量独立缓存（仅机动车道与公路桥）：步行街/自行车道/鹅卵石路不再虚增汽车与公交配额
+  // 机动车道路数量独立缓存（仅机动车道与公路桥）：步行街/自行车道/鹅卵石路不再虚增汽车配额
   const motorRoadCountCacheRef = useRef<{ count: number; gridVersion: number }>({ count: 0, gridVersion: -1 });
+  // 公交线路规划缓存：按路网版本重算，同版本复用
+  const busLinesCacheRef = useRef<{ gridVersion: number; signature: string; lines: BusLine[] }>({
+    gridVersion: -1,
+    signature: '',
+    lines: [],
+  });
+  const appliedBusLineSignatureRef = useRef('');
 
   const spawnRandomCar = useCallback(() => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
@@ -194,78 +210,36 @@ export function useVehicleSystems(
     return false;
   }, [worldStateRef, carsRef, carIdRef, isMobile]);
 
-  const findBusStopsCallback = useCallback((): { x: number; y: number }[] => {
+  /** 取得当前路网下的公交线路（按路网版本缓存，同版本不重复规划） */
+  const getBusLines = useCallback((): BusLine[] => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findBusStops(currentGrid, currentGridSize);
-  }, [worldStateRef]);
+    if (!currentGrid || currentGridSize <= 0) return [];
+    const cache = busLinesCacheRef.current;
+    if (cache.gridVersion === gridVersionRef.current) return cache.lines;
+    const lines = planBusLines(currentGrid, currentGridSize);
+    cache.gridVersion = gridVersionRef.current;
+    cache.signature = busLineSignature(lines);
+    cache.lines = lines;
+    return lines;
+  }, [worldStateRef, gridVersionRef]);
 
-  const buildBusRoute = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    if (!currentGrid || currentGridSize <= 0) return null;
-
-    const stops = findBusStopsCallback();
-    if (stops.length < 2) return null;
-
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const start = stops[Math.floor(Math.random() * stops.length)];
-      let end = stops[Math.floor(Math.random() * stops.length)];
-      if (start.x === end.x && start.y === end.y) {
-        end = stops[(stops.indexOf(start) + 1) % stops.length];
-      }
-
-      const path = findPathOnRoads(currentGrid, currentGridSize, start.x, start.y, end.x, end.y);
-      if (path && path.length > 0) {
-        return { path, stops: [start, end] };
-      }
-    }
-
-    return null;
-  }, [worldStateRef, findBusStopsCallback]);
-
-  const buildBusRouteFrom = useCallback((start: { x: number; y: number }) => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    if (!currentGrid || currentGridSize <= 0) return null;
-
-    const stops = findBusStopsCallback();
-    if (stops.length < 2) return null;
-
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const end = stops[Math.floor(Math.random() * stops.length)];
-      if (end.x === start.x && end.y === start.y) continue;
-
-      const path = findPathOnRoads(currentGrid, currentGridSize, start.x, start.y, end.x, end.y);
-      if (path && path.length > 0) {
-        return { path, stops: [start, end] };
-      }
-    }
-
-    return null;
-  }, [worldStateRef, findBusStopsCallback]);
-
-  const spawnBus = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    if (!currentGrid || currentGridSize <= 0) return false;
-
-    const route = buildBusRoute();
-    if (!route) return false;
-
-    const startTile = route.path[0];
+  /** 在指定线路的某个路径下标处投入一辆公交车（绑定 lineId，沿固定环线循环） */
+  const spawnBusOnLine = useCallback((line: BusLine, startIndex?: number): Bus | null => {
+    if (!line.path || line.path.length < 3) return null;
+    const cycle = line.path.length - 1; // 首尾同一格（车场），有效循环长度
+    const startIdx = startIndex !== undefined
+      ? ((startIndex % cycle) + cycle) % cycle
+      : Math.floor(Math.random() * cycle);
+    const startTile = line.path[startIdx];
+    const nextTile = line.path[Math.min(line.path.length - 1, startIdx + 1)];
     let direction: CarDirection = 'south';
-    if (route.path.length > 1) {
-      const nextTile = route.path[1];
-      const dir = getDirectionToTile(startTile.x, startTile.y, nextTile.x, nextTile.y);
-      if (dir) direction = dir;
-    } else {
-      const options = getDirectionOptions(currentGrid, currentGridSize, startTile.x, startTile.y);
-      if (options.length > 0) {
-        direction = options[Math.floor(Math.random() * options.length)];
-      }
-    }
+    const dir = getDirectionToTile(startTile.x, startTile.y, nextTile.x, nextTile.y);
+    if (dir) direction = dir;
 
     const baseLaneOffset = 6 + Math.random() * 2.5;
     const laneSign = (direction === 'north' || direction === 'east') ? 1 : -1;
 
-    busesRef.current.push({
+    return {
       id: busIdRef.current++,
       tileX: startTile.x,
       tileY: startTile.y,
@@ -273,17 +247,18 @@ export function useVehicleSystems(
       progress: 0,
       speed: BUS_SPEED_MIN + Math.random() * (BUS_SPEED_MAX - BUS_SPEED_MIN),
       age: 0,
-      maxAge: 160 + Math.random() * 120,
-      color: BUS_COLORS[Math.floor(Math.random() * BUS_COLORS.length)],
+      maxAge: Number.POSITIVE_INFINITY,
+      color: line.color,
       laneOffset: laneSign * baseLaneOffset,
-      path: route.path,
-      pathIndex: 0,
+      path: line.path,
+      pathIndex: startIdx,
       stopTimer: 0,
-      stops: route.stops,
-    });
-
-    return true;
-  }, [worldStateRef, buildBusRoute, busesRef, busIdRef]);
+      stops: line.stops.map((s) => ({ x: s.roadX, y: s.roadY })),
+      lineId: line.id,
+      lineName: line.name,
+      stopPathIndices: line.stopPathIndices,
+    };
+  }, [busIdRef]);
 
   const spawnPedestrian = useCallback((candidates = getPedestrianCandidates(worldStateRef.current)) => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
@@ -1024,6 +999,14 @@ export function useVehicleSystems(
 
   const updateCars = useCallback((delta: number, roaming = false) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
+
+    // 同步停车场列表与模拟占用率（网格/停车状态未变时是 O(1) 引用比较）
+    syncParkingVisuals(
+      currentGrid,
+      currentGridSize,
+      gridVersionRef.current,
+      worldStateRef.current.parking ?? null
+    );
     
     // Clear cars if zoomed out too far (use mobile threshold on mobile for better perf)
     // Also use far zoom threshold for desktop when very zoomed out (for large maps)
@@ -1031,6 +1014,7 @@ export function useVehicleSystems(
     const effectiveMinZoom = Math.max(carMinZoom, VEHICLE_FAR_ZOOM_THRESHOLD);
     // The 3D camera has its own distance, independent of the last map zoom.
     if (!roaming && currentZoom < effectiveMinZoom) {
+      releaseParkingReservations();
       carsRef.current = [];
       return;
     }
@@ -1103,6 +1087,13 @@ export function useVehicleSystems(
     
     const updatedCars: Car[] = [];
     for (const car of [...carsRef.current]) {
+      // 停车场相关车辆：沿路径驶向停车场 / 进出车位动画，使用独立的推进逻辑
+      if (car.parking) {
+        if (advanceParkingCar(car, delta * speedMultiplier, currentGrid, currentGridSize)) {
+          updatedCars.push(car);
+        }
+        continue;
+      }
       // Update car age and remove if too old
       car.age += delta * speedMultiplier;
       if (car.age > car.maxAge) {
@@ -1227,8 +1218,9 @@ export function useVehicleSystems(
         const newTileX = car.tileX + meta.step.x;
         const newTileY = car.tileY + meta.step.y;
         
-        // Check if next tile is a valid road
-        if (!isRoadTile(currentGrid, currentGridSize, newTileX, newTileY)) {
+        // Check if next tile is a valid road（门道还须沿门洞通道轴向驶入，横穿门柱视为此路不通）
+        if (!isRoadTile(currentGrid, currentGridSize, newTileX, newTileY) ||
+            blocksVehicleGateEntry(currentGrid, currentGridSize, newTileX, newTileY, car.direction)) {
           // Can't move forward - turn around on current tile
           const options = getDirectionOptions(currentGrid, currentGridSize, car.tileX, car.tileY);
           if (options.length > 0) {
@@ -1282,7 +1274,10 @@ export function useVehicleSystems(
     }
     
     carsRef.current = updatedCars;
-  }, [worldStateRef, carsRef, carSpawnTimerRef, spawnRandomCar, trafficLightTimerRef, isIntersection, isMobile, trainsRef, gridVersionRef, motorRoadCountCacheRef]);
+
+    // 停车场可视化：占用率上升时派车驶入并停好，下降时让车辆驶离（在车辆推进之后追加）
+    updateParkingDynamics(delta, speedMultiplier, carsRef, currentGrid, currentGridSize, () => carIdRef.current++);
+  }, [worldStateRef, carsRef, carIdRef, carSpawnTimerRef, spawnRandomCar, trafficLightTimerRef, isIntersection, isMobile, trainsRef, gridVersionRef, motorRoadCountCacheRef]);
 
   const updateBuses = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
@@ -1297,38 +1292,53 @@ export function useVehicleSystems(
       return;
     }
 
-    if (state.stats.population < BUS_MIN_POPULATION) {
-      busesRef.current = [];
-      return;
-    }
-
     const speedMultiplier = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
 
-    const currentGridVersion = gridVersionRef.current;
-    let roadTileCount: number;
-    if (motorRoadCountCacheRef.current.gridVersion === currentGridVersion) {
-      roadTileCount = motorRoadCountCacheRef.current.count;
-    } else {
-      roadTileCount = 0;
-      for (let y = 0; y < currentGridSize; y++) {
-        for (let x = 0; x < currentGridSize; x++) {
-          if (isRoadTile(currentGrid, currentGridSize, x, y)) {
-            roadTileCount++;
-          }
-        }
-      }
-      motorRoadCountCacheRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
+    // 按路网规划固定公交线路（总站串联站牌的闭合环线）。没有线路就不发车。
+    const lines = getBusLines();
+    const signature = busLinesCacheRef.current.signature;
+    if (lines.length === 0) {
+      busesRef.current = [];
+      appliedBusLineSignatureRef.current = signature;
+      return;
+    }
+    // 线路因拆改道路/站点发生变化时，回收旧车，由调度按新线路重新发车
+    if (appliedBusLineSignatureRef.current !== signature) {
+      busesRef.current = [];
+      appliedBusLineSignatureRef.current = signature;
     }
 
+    // 配车：每条线路按长度配 1–3 辆（约每 22 格 1 辆），总上限 MAX_BUSES / 移动端更低
     const maxBuses = isMobile ? MAX_BUSES_MOBILE : MAX_BUSES;
-    const roadFactor = Math.max(1, Math.floor(roadTileCount / 120));
-    const populationFactor = Math.min(1, state.stats.population / 4000);
-    const targetBuses = Math.min(maxBuses, Math.max(2, Math.floor(roadFactor * (1 + populationFactor * 2))));
+    const fleetSizes = busFleetSizes(lines, maxBuses);
+    const targetByLine = new Map<number, number>();
+    for (let i = 0; i < lines.length; i++) {
+      if (fleetSizes[i] > 0) targetByLine.set(lines[i].id, fleetSizes[i]);
+    }
 
+    const countByLine = new Map<number, number>();
+    for (const bus of busesRef.current) {
+      if (bus.lineId === undefined) continue;
+      countByLine.set(bus.lineId, (countByLine.get(bus.lineId) ?? 0) + 1);
+    }
+
+    // 发车调度：每条线未满编时，定时投放一辆（按间隔错峰）
     busSpawnTimerRef.current -= delta;
-    if (busesRef.current.length < targetBuses && busSpawnTimerRef.current <= 0) {
-      if (spawnBus()) {
-        busSpawnTimerRef.current = BUS_SPAWN_INTERVAL_MIN + Math.random() * (BUS_SPAWN_INTERVAL_MAX - BUS_SPAWN_INTERVAL_MIN);
+    if (busSpawnTimerRef.current <= 0) {
+      const deficient = lines.filter((line) => (countByLine.get(line.id) ?? 0) < (targetByLine.get(line.id) ?? 0));
+      if (deficient.length > 0) {
+        // 优先补齐缺口最大的线路（配车完成度最低）
+        deficient.sort((a, b) => {
+          const ra = (countByLine.get(a.id) ?? 0) / Math.max(1, targetByLine.get(a.id) ?? 1);
+          const rb = (countByLine.get(b.id) ?? 0) / Math.max(1, targetByLine.get(b.id) ?? 1);
+          return ra - rb || a.id - b.id;
+        });
+        const line = deficient[0];
+        const bus = spawnBusOnLine(line);
+        if (bus) busesRef.current.push(bus);
+        busSpawnTimerRef.current = deficient.length > 1
+          ? 0.9
+          : BUS_SPAWN_INTERVAL_MIN + Math.random() * (BUS_SPAWN_INTERVAL_MAX - BUS_SPAWN_INTERVAL_MIN);
       } else {
         busSpawnTimerRef.current = 1.5;
       }
@@ -1336,42 +1346,26 @@ export function useVehicleSystems(
 
     const trafficTime = trafficLightTimerRef.current;
     const lightState = getTrafficLightState(trafficTime);
-
+    const lineById = new Map(lines.map((l) => [l.id, l]));
     const updatedBuses: Bus[] = [];
 
     for (const bus of [...busesRef.current]) {
-      bus.age += delta * speedMultiplier;
-      if (bus.age > bus.maxAge) {
+      const line = bus.lineId !== undefined ? lineById.get(bus.lineId) : undefined;
+      if (!line) continue; // 线路取消：回收车辆
+
+      // 保护：固定线路前方道路被拆改时，该车退出运营（线路签名变化会触发整体重排）
+      const path = bus.path;
+      const upcomingTile = bus.pathIndex + 1 < path.length ? path[bus.pathIndex + 1] : null;
+      if (!upcomingTile || !isRoadTile(currentGrid, currentGridSize, upcomingTile.x, upcomingTile.y)) {
+        continue;
+      }
+      if (!isRoadTile(currentGrid, currentGridSize, bus.tileX, bus.tileY)) {
         continue;
       }
 
-      // 保护：道路被改铺为慢行道/拆除导致原线路失效时，立即在附近机动车道重排线路，绝不驶入慢行道
-      const upcomingStopTile = bus.pathIndex + 1 < bus.path.length ? bus.path[bus.pathIndex + 1] : null;
-      const pathBroken = upcomingStopTile
-        ? !isRoadTile(currentGrid, currentGridSize, upcomingStopTile.x, upcomingStopTile.y)
-        : false;
-      if (!isRoadTile(currentGrid, currentGridSize, bus.tileX, bus.tileY) || pathBroken) {
-        const nextRoute = buildBusRouteFrom({ x: bus.tileX, y: bus.tileY });
-        if (nextRoute && nextRoute.path.length > 1) {
-          const nextStart = nextRoute.path[0];
-          bus.tileX = nextStart.x;
-          bus.tileY = nextStart.y;
-          bus.path = nextRoute.path;
-          bus.pathIndex = 0;
-          bus.stops = nextRoute.stops;
-          bus.progress = 0;
-          bus.stopTimer = 0;
-          const nextTile = nextRoute.path[1];
-          const dir = getDirectionToTile(nextStart.x, nextStart.y, nextTile.x, nextTile.y);
-          if (dir) {
-            bus.direction = dir;
-            const baseLaneOffset = 6 + Math.random() * 2.5;
-            const laneSign = (dir === 'north' || dir === 'east') ? 1 : -1;
-            bus.laneOffset = laneSign * baseLaneOffset;
-          }
-        } else {
-          continue; // 附近已无机动车道可走，回收该公交
-        }
+      bus.age += delta * speedMultiplier;
+      if (bus.age > bus.maxAge) {
+        continue;
       }
 
       if (bus.stopTimer > 0) {
@@ -1410,15 +1404,16 @@ export function useVehicleSystems(
         bus.progress += bus.speed * delta * speedMultiplier;
       }
 
-      while (bus.progress >= 1 && bus.pathIndex < bus.path.length - 1) {
+      // 沿固定环线推进：进入站牌所在格自动停靠；回到车场后短暂休整再发下一圈
+      while (bus.progress >= 1 && bus.pathIndex < path.length - 1) {
         bus.pathIndex++;
         bus.progress -= 1;
-        const currentTile = bus.path[bus.pathIndex];
+        const currentTile = path[bus.pathIndex];
         bus.tileX = currentTile.x;
         bus.tileY = currentTile.y;
 
-        if (bus.pathIndex + 1 < bus.path.length) {
-          const nextTile = bus.path[bus.pathIndex + 1];
+        if (bus.pathIndex + 1 < path.length) {
+          const nextTile = path[bus.pathIndex + 1];
           const dir = getDirectionToTile(bus.tileX, bus.tileY, nextTile.x, nextTile.y);
           if (dir) {
             if (dir !== bus.direction) {
@@ -1429,42 +1424,39 @@ export function useVehicleSystems(
             bus.direction = dir;
           }
         }
+
+        // 到站停靠（站牌所在路径下标）
+        if (bus.stopPathIndices && bus.stopPathIndices.includes(bus.pathIndex)) {
+          bus.progress = 0;
+          bus.stopTimer = BUS_STOP_DURATION_MIN + Math.random() * (BUS_STOP_DURATION_MAX - BUS_STOP_DURATION_MIN);
+          break;
+        }
       }
 
-      if (bus.pathIndex >= bus.path.length - 1 && bus.progress >= 1) {
-        bus.progress = 0;
-        bus.stopTimer = BUS_STOP_DURATION_MIN + Math.random() * (BUS_STOP_DURATION_MAX - BUS_STOP_DURATION_MIN);
-
-        const currentStop = bus.stops[1] ?? { x: bus.tileX, y: bus.tileY };
-        const nextRoute = buildBusRouteFrom(currentStop);
-        if (!nextRoute) {
-          continue;
-        }
-
-        const nextStart = nextRoute.path[0];
-        bus.tileX = nextStart.x;
-        bus.tileY = nextStart.y;
-        bus.path = nextRoute.path;
+      if (bus.pathIndex >= path.length - 1 && bus.progress >= 1) {
+        // 回到车场：循环到路径起点并短暂停靠（发车间隔/休整）
         bus.pathIndex = 0;
-        bus.stops = nextRoute.stops;
-
-        if (nextRoute.path.length > 1) {
-          const nextTile = nextRoute.path[1];
-          const dir = getDirectionToTile(nextStart.x, nextStart.y, nextTile.x, nextTile.y);
-          if (dir) {
-            bus.direction = dir;
-            const baseLaneOffset = 6 + Math.random() * 2.5;
-            const laneSign = (dir === 'north' || dir === 'east') ? 1 : -1;
-            bus.laneOffset = laneSign * baseLaneOffset;
-          }
+        bus.progress = 0;
+        const depotTile = path[0];
+        const firstTile = path[1] ?? depotTile;
+        bus.tileX = depotTile.x;
+        bus.tileY = depotTile.y;
+        const dir = getDirectionToTile(depotTile.x, depotTile.y, firstTile.x, firstTile.y);
+        if (dir) {
+          bus.direction = dir;
+          const baseLaneOffset = 6 + Math.random() * 2.5;
+          const laneSign = (dir === 'north' || dir === 'east') ? 1 : -1;
+          bus.laneOffset = laneSign * baseLaneOffset;
         }
+        bus.stopTimer = 2.2 + Math.random() * 2.0;
       }
 
       updatedBuses.push(bus);
     }
 
     busesRef.current = updatedBuses;
-  }, [worldStateRef, state.stats.population, isMobile, busesRef, busSpawnTimerRef, spawnBus, buildBusRouteFrom, trafficLightTimerRef, trainsRef, gridVersionRef, motorRoadCountCacheRef, isIntersection]);
+  }, [worldStateRef, isMobile, busesRef, busSpawnTimerRef, spawnBusOnLine, getBusLines, trafficLightTimerRef, trainsRef, isIntersection]);
+
 
   const updatePedestrians = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
@@ -1591,35 +1583,27 @@ export function useVehicleSystems(
     ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
     
     carsRef.current.forEach(car => {
+      // 正在驶入 / 驶出车位的过渡动画车辆：位置在入口格与车位之间插值
+      if (car.parking && (car.parking.phase === 'parking' || car.parking.phase === 'exiting')) {
+        drawParkingTransitionCar(ctx, car, currentGridSize);
+        return;
+      }
       const { screenX, screenY } = gridToScreen(car.tileX, car.tileY, 0, 0);
       const centerX = screenX + TILE_WIDTH / 2;
       const centerY = screenY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[car.direction];
-      const carX = centerX + meta.vec.dx * car.progress + meta.normal.nx * car.laneOffset;
-      const carY = centerY + meta.vec.dy * car.progress + meta.normal.ny * car.laneOffset;
+      // 穿门时把车道偏移收拢到门洞中线，避免车辆被门柱/围墙挡住
+      const gateLaneFactor = currentGrid && currentGridSize > 0
+        ? getGateLaneFactor(currentGrid, currentGridSize, car.tileX, car.tileY, car.progress, meta.step.x, meta.step.y)
+        : 1;
+      const laneOffset = car.laneOffset * gateLaneFactor;
+      const carX = centerX + meta.vec.dx * car.progress + meta.normal.nx * laneOffset;
+      const carY = centerY + meta.vec.dy * car.progress + meta.normal.ny * laneOffset;
       
       ctx.save();
       ctx.translate(carX, carY);
       ctx.rotate(meta.angle);
-
-      const scale = 0.5; // 30% smaller than original
-      
-      ctx.fillStyle = car.color;
-      ctx.beginPath();
-      ctx.moveTo(-10 * scale, -5 * scale);
-      ctx.lineTo(10 * scale, -5 * scale);
-      ctx.lineTo(12 * scale, 0);
-      ctx.lineTo(10 * scale, 5 * scale);
-      ctx.lineTo(-10 * scale, 5 * scale);
-      ctx.closePath();
-      ctx.fill();
-      
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-      ctx.fillRect(-4 * scale, -2.8 * scale, 7 * scale, 5.6 * scale);
-      
-      ctx.fillStyle = '#111827';
-      ctx.fillRect(-10 * scale, -4 * scale, 2.4 * scale, 8 * scale);
-      
+      drawCarSprite(ctx, car.color, car.id);
       ctx.restore();
     });
     
@@ -1655,8 +1639,12 @@ export function useVehicleSystems(
       const centerX = screenX + TILE_WIDTH / 2;
       const centerY = screenY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[bus.direction];
-      const busX = centerX + meta.vec.dx * bus.progress + meta.normal.nx * bus.laneOffset;
-      const busY = centerY + meta.vec.dy * bus.progress + meta.normal.ny * bus.laneOffset;
+      const gateLaneFactor = currentGrid && currentGridSize > 0
+        ? getGateLaneFactor(currentGrid, currentGridSize, bus.tileX, bus.tileY, bus.progress, meta.step.x, meta.step.y)
+        : 1;
+      const busLaneOffset = bus.laneOffset * gateLaneFactor;
+      const busX = centerX + meta.vec.dx * bus.progress + meta.normal.nx * busLaneOffset;
+      const busY = centerY + meta.vec.dy * bus.progress + meta.normal.ny * busLaneOffset;
 
       if (busX < viewLeft - 60 || busX > viewRight + 60 || busY < viewTop - 80 || busY > viewBottom + 80) {
         return;
@@ -1665,29 +1653,7 @@ export function useVehicleSystems(
       ctx.save();
       ctx.translate(busX, busY);
       ctx.rotate(meta.angle);
-
-      const scale = 0.6;
-      const length = 20 * scale;
-      const width = 7 * scale;
-
-      ctx.fillStyle = bus.color;
-      ctx.fillRect(-length, -width, length * 2, width * 2);
-
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.fillRect(-length * 0.8, -width * 0.7, length * 1.4, width * 0.9);
-
-      ctx.fillStyle = 'rgba(191, 219, 254, 0.8)';
-      for (let i = 0; i < 4; i++) {
-        const wx = -length * 0.7 + i * length * 0.45;
-        ctx.fillRect(wx, -width * 0.55, length * 0.25, width * 1.1);
-      }
-
-      ctx.fillStyle = '#111827';
-      ctx.fillRect(-length * 0.95, -width * 0.9, length * 0.1, width * 1.8);
-
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillRect(length * 0.85, -width * 0.35, length * 0.1, width * 0.7);
-
+      drawBusSprite(ctx, bus.color);
       ctx.restore();
     });
 
@@ -1722,9 +1688,8 @@ export function useVehicleSystems(
       viewBottom: viewHeight - currentOffset.y / currentZoom + TILE_HEIGHT * 2,
     };
     
-    // Pass zoom level for LOD (Level of Detail) rendering
     // Only draw non-recreation pedestrians here (recreation pedestrians are drawn on air canvas)
-    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, currentZoom, 'non-recreation', (x, y) =>
+    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, 'non-recreation', (x, y) =>
       x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null
     );
     
@@ -1761,7 +1726,7 @@ export function useVehicleSystems(
     };
     
     // Draw only recreation pedestrians (at parks, sports facilities, etc.)
-    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, currentZoom, 'recreation', (x, y) =>
+    drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, 'recreation', (x, y) =>
       x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null
     );
     
@@ -1826,8 +1791,12 @@ export function useVehicleSystems(
       const centerX = screenX + TILE_WIDTH / 2;
       const centerY = screenY + TILE_HEIGHT / 2;
       const meta = DIRECTION_META[vehicle.direction];
-      const vehicleX = centerX + meta.vec.dx * vehicle.progress + meta.normal.nx * vehicle.laneOffset;
-      const vehicleY = centerY + meta.vec.dy * vehicle.progress + meta.normal.ny * vehicle.laneOffset;
+      const gateLaneFactor = currentGrid && currentGridSize > 0
+        ? getGateLaneFactor(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY, vehicle.progress, meta.step.x, meta.step.y)
+        : 1;
+      const emergencyLaneOffset = vehicle.laneOffset * gateLaneFactor;
+      const vehicleX = centerX + meta.vec.dx * vehicle.progress + meta.normal.nx * emergencyLaneOffset;
+      const vehicleY = centerY + meta.vec.dy * vehicle.progress + meta.normal.ny * emergencyLaneOffset;
       
       if (vehicleX < viewLeft - 40 || vehicleX > viewRight + 40 || vehicleY < viewTop - 60 || vehicleY > viewBottom + 60) {
         return;
@@ -1836,62 +1805,11 @@ export function useVehicleSystems(
       ctx.save();
       ctx.translate(vehicleX, vehicleY);
       ctx.rotate(meta.angle);
-      
-      const scale = 0.6;
-      
-      const bodyColor = vehicle.type === 'fire_truck' ? '#dc2626' : '#1e40af';
-      
-      const length = vehicle.type === 'fire_truck' ? 14 : 11;
-      ctx.fillStyle = bodyColor;
-      ctx.beginPath();
-      ctx.moveTo(-length * scale, -5 * scale);
-      ctx.lineTo(length * scale, -5 * scale);
-      ctx.lineTo((length + 2) * scale, 0);
-      ctx.lineTo(length * scale, 5 * scale);
-      ctx.lineTo(-length * scale, 5 * scale);
-      ctx.closePath();
-      ctx.fill();
-      
-      ctx.fillStyle = vehicle.type === 'fire_truck' ? '#fbbf24' : '#ffffff';
-      ctx.fillRect(-length * scale * 0.5, -3 * scale, length * scale, 6 * scale * 0.3);
-      
-      ctx.fillStyle = 'rgba(200, 220, 255, 0.7)';
-      ctx.fillRect(-2 * scale, -3 * scale, 5 * scale, 6 * scale);
-      
+
       const flashOn = Math.sin(vehicle.flashTimer) > 0;
       const flashOn2 = Math.sin(vehicle.flashTimer + Math.PI) > 0;
-      
-      if (vehicle.type === 'fire_truck') {
-        ctx.fillStyle = flashOn ? '#ff0000' : '#880000';
-        ctx.fillRect(-6 * scale, -7 * scale, 3 * scale, 3 * scale);
-        ctx.fillStyle = flashOn2 ? '#ff0000' : '#880000';
-        ctx.fillRect(3 * scale, -7 * scale, 3 * scale, 3 * scale);
-        
-        if (flashOn || flashOn2) {
-          ctx.shadowColor = '#ff0000';
-          ctx.shadowBlur = 6;
-          ctx.fillStyle = 'rgba(255, 0, 0, 0.4)';
-          ctx.fillRect(-8 * scale, -8 * scale, 16 * scale, 4 * scale);
-          ctx.shadowBlur = 0;
-        }
-      } else {
-        ctx.fillStyle = flashOn ? '#ff0000' : '#880000';
-        ctx.fillRect(-5 * scale, -7 * scale, 3 * scale, 3 * scale);
-        ctx.fillStyle = flashOn2 ? '#0066ff' : '#003388';
-        ctx.fillRect(2 * scale, -7 * scale, 3 * scale, 3 * scale);
-        
-        if (flashOn || flashOn2) {
-          ctx.shadowColor = flashOn ? '#ff0000' : '#0066ff';
-          ctx.shadowBlur = 6;
-          ctx.fillStyle = flashOn ? 'rgba(255, 0, 0, 0.4)' : 'rgba(0, 100, 255, 0.4)';
-          ctx.fillRect(-7 * scale, -8 * scale, 14 * scale, 4 * scale);
-          ctx.shadowBlur = 0;
-        }
-      }
-      
-      ctx.fillStyle = '#111827';
-      ctx.fillRect(-length * scale, -4 * scale, 2 * scale, 8 * scale);
-      
+      drawEmergencyVehicleSprite(ctx, vehicle.type, flashOn, flashOn2);
+
       ctx.restore();
 
       // 消防水柱：现场处置且水罐有余水时，从车顶喷向着火建筑

@@ -19,7 +19,7 @@
 
 import { Building, BuildingType, Tile } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
-import { isCarRoadType } from '@/lib/roadTypes';
+import { isCarRoadType, isRoadBridgeTrack } from '@/lib/roadTypes';
 import type { CarDirection } from './types';
 
 export type ViewRotation = 0 | 1 | 2 | 3;
@@ -225,7 +225,7 @@ function getWorldOneWayAxis(worldGrid: Tile[][], gridSize: number, wx: number, w
     if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
     const building = worldGrid[y]?.[x]?.building;
     if (!building) return false;
-    if (building.type === 'bridge') return building.bridgeTrackType !== 'rail';
+    if (building.type === 'bridge') return isRoadBridgeTrack(building.bridgeTrackType);
     return isCarRoadType(building.type);
   };
   const ns = isMotorRoadAt(wx - 1, wy) || isMotorRoadAt(wx + 1, wy);

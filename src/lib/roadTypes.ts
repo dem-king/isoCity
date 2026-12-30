@@ -235,6 +235,11 @@ export function isRoadType(type: BuildingType | string | null | undefined): type
   return typeof type === 'string' && ROAD_TYPE_SET.has(type);
 }
 
+/** 桥面是否可通行汽车：仅公路桥可以，普速铁路桥与高铁高架桥均不可 */
+export function isRoadBridgeTrack(trackType: string | null | undefined): boolean {
+  return trackType !== 'rail' && trackType !== 'hsr';
+}
+
 /** 是否允许机动车通行 / 作为车行道路接入 */
 export function isCarRoadType(type: BuildingType | string | null | undefined): boolean {
   return isRoadType(type) && ROAD_TYPE_META[type].motor;

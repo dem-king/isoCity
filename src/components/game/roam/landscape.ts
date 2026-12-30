@@ -278,7 +278,7 @@ function roadNetwork(group: THREE.Group, grid: Tile[][], bulbs: Instance[], pool
   const structures: Instance[] = [], shrubs: Instance[] = [];
   const getType = (x: number, z: number) => {
     const b = grid[z]?.[x]?.building;
-    return b?.type === 'bridge' && b.bridgeTrackType === 'rail' ? undefined : b?.type;
+    return b?.type === 'bridge' && (b.bridgeTrackType === 'rail' || b.bridgeTrackType === 'hsr') ? undefined : b?.type;
   };
   const orientation = (x: number, z: number) => {
     const b = grid[z]?.[x]?.building;

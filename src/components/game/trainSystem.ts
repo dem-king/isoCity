@@ -29,14 +29,20 @@ import {
   getTrackSide,
   findRailStations,
   countRailTiles,
+  findPathOnRails,
   LOCOMOTIVE_COLORS,
   FREIGHT_COLORS,
   PASSENGER_COLORS,
-  TRAIN_CAR,
   TRACK_SEPARATION_RATIO,
   TrackType,
+  type RailNetwork,
 } from './railSystem';
 import { gridToScreen } from './utils';
+import {
+  drawLocomotiveHeadlight,
+  drawTrainCarSprite,
+  LOCOMOTIVE_STACK_X,
+} from './sprites/trainSprites';
 
 // ============================================================================
 // Curve Interpolation Helpers
@@ -189,6 +195,31 @@ export const TRAIN_CARRIAGE_COUNTS = {
 
 /** Carriage spacing (in tile progress units) - spacing between carriages */
 export const CARRIAGE_SPACING = 0.28;
+
+// ============================================================================
+// High-Speed Rail (EMU) Constants
+// ============================================================================
+
+/** 高铁线路最少轨道格数（低于此值不动车） */
+export const MIN_HSR_TRACK_TILES = 4;
+/** 高铁动车组最大数量 */
+export const MAX_HSR_TRAINS = 12;
+export const MAX_HSR_TRAINS_MOBILE = 4;
+/** 每多少格高铁轨道配置 1 列动车组 */
+export const HSR_TRAINS_PER_TILES = 10;
+/** 动车组发车间隔（秒） */
+export const HSR_SPAWN_INTERVAL = 2.6;
+export const HSR_SPAWN_INTERVAL_MOBILE = 5.0;
+/** 中间站停站时间（秒） */
+export const HSR_STATION_DWELL = 2.5;
+/** 终点站停站（清客/折返准备）后退出运营（秒） */
+export const HSR_TERMINAL_DWELL = 4.0;
+/** 动车组最大在途时间（秒） */
+export const HSR_TRAIN_MAX_AGE = 180;
+/** 动车组车厢编组（含首尾流线型头车） */
+export const HSR_CARRIAGE_COUNTS = { min: 6, max: 8 };
+/** 动车组涂装：车身白，色带取自这里 */
+export const HSR_LIVERY_COLORS = ['#1d5fbf', '#c0392b', '#0f7b6c', '#b7791f', '#6b46c1'];
 
 // ============================================================================
 // Train Creation Functions
@@ -394,6 +425,108 @@ export function spawnTrain(
     : createFreightTrain(trainIdRef.current++, spawnX, spawnY, direction);
   
   return train;
+}
+
+/**
+ * Create a high-speed EMU train that follows a station-to-station route.
+ * 编组：流线型头车 + 若干车厢（含 1 节受电弓车）+ 尾车。
+ */
+function createHighSpeedTrain(
+  id: number,
+  startX: number,
+  startY: number,
+  direction: CarDirection,
+  route: { x: number; y: number }[]
+): Train {
+  const numCarriages = HSR_CARRIAGE_COUNTS.min +
+    Math.floor(Math.random() * (HSR_CARRIAGE_COUNTS.max - HSR_CARRIAGE_COUNTS.min + 1));
+  const livery = HSR_LIVERY_COLORS[Math.floor(Math.random() * HSR_LIVERY_COLORS.length)];
+
+  const carriages: TrainCarriage[] = [];
+  carriages.push({
+    type: 'emu_nose',
+    color: livery,
+    tileX: startX,
+    tileY: startY,
+    progress: 0,
+    direction,
+  });
+  for (let i = 1; i < numCarriages - 1; i++) {
+    carriages.push({
+      type: i === 1 ? 'emu_pantograph' : 'emu_coach',
+      color: livery,
+      tileX: startX,
+      tileY: startY,
+      progress: -i * CARRIAGE_SPACING,
+      direction,
+    });
+  }
+  if (numCarriages > 1) {
+    carriages.push({
+      type: 'emu_nose',
+      color: livery,
+      tileX: startX,
+      tileY: startY,
+      progress: -(numCarriages - 1) * CARRIAGE_SPACING,
+      direction,
+    });
+  }
+
+  return {
+    id,
+    type: 'high_speed',
+    carriages,
+    tileX: startX,
+    tileY: startY,
+    direction,
+    progress: 0,
+    speed: 0.95 + Math.random() * 0.2,
+    path: [{ x: startX, y: startY }],
+    pathIndex: 0,
+    age: 0,
+    maxAge: HSR_TRAIN_MAX_AGE,
+    color: livery,
+    atStation: false,
+    stationWaitTimer: 0,
+    smokeParticles: [],
+    smokeSpawnTimer: 0,
+    route,
+    routeIndex: 0,
+  };
+}
+
+/**
+ * Spawn a high-speed train between two HSR stations (grand_rail_terminal).
+ * 至少需要 2 座高铁站与一段连通的高铁轨道；找不到可达站对时返回 null。
+ */
+export function spawnHighSpeedTrain(
+  grid: Tile[][],
+  gridSize: number,
+  trainIdRef: { current: number }
+): Train | null {
+  const hsrTiles = countRailTiles(grid, gridSize, 'high_speed');
+  if (hsrTiles < MIN_HSR_TRACK_TILES) return null;
+
+  const stations = findRailStations(grid, gridSize, 'high_speed');
+  if (stations.length < 2) return null;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const from = stations[Math.floor(Math.random() * stations.length)];
+    let to = stations[Math.floor(Math.random() * stations.length)];
+    if (to.x === from.x && to.y === from.y) {
+      to = stations[(stations.indexOf(from) + 1) % stations.length];
+    }
+    if (to.x === from.x && to.y === from.y) continue;
+
+    const route = findPathOnRails(grid, gridSize, from.x, from.y, to.x, to.y, 'high_speed');
+    if (!route || route.length < 3) continue;
+    const dir = getDirectionToTile(route[0].x, route[0].y, route[1].x, route[1].y);
+    if (!dir) continue;
+
+    return createHighSpeedTrain(trainIdRef.current++, route[0].x, route[0].y, dir, route);
+  }
+
+  return null;
 }
 
 /**
@@ -675,6 +808,94 @@ function getDirectionToTile(fromX: number, fromY: number, toX: number, toY: numb
 }
 
 /**
+ * Update a high-speed EMU train following its station-to-station route.
+ * 到中间高铁站自动停靠；抵达终点站停靠后退出运营（由调度重新发车）。
+ */
+function updateHighSpeedTrain(
+  train: Train,
+  delta: number,
+  speedMultiplier: number,
+  grid: Tile[][],
+  gridSize: number
+): boolean {
+  const route = train.route;
+  if (!route || route.length < 2) return false;
+
+  train.age += delta * speedMultiplier;
+  if (train.age > train.maxAge) return false;
+
+  // Station dwell (intermediate stop or terminal layover)
+  if (train.atStation) {
+    train.stationWaitTimer -= delta * speedMultiplier;
+    if (train.stationWaitTimer > 0) return true;
+    train.atStation = false;
+    if ((train.routeIndex ?? 0) >= route.length - 1) {
+      return false; // Terminal: leave service after layover
+    }
+  }
+
+  const stillOnNetwork =
+    isRailTile(grid, gridSize, train.tileX, train.tileY, 'high_speed') ||
+    isRailStationTile(grid, gridSize, train.tileX, train.tileY, 'high_speed');
+  if (!stillOnNetwork) return false;
+
+  train.progress += train.speed * delta * speedMultiplier;
+
+  let guard = 0;
+  while (train.progress >= 1 && guard++ < 4) {
+    const idx = train.routeIndex ?? 0;
+    const nextTile = route[idx + 1];
+    if (!nextTile) {
+      train.progress = 0;
+      train.atStation = true;
+      train.stationWaitTimer = HSR_TERMINAL_DWELL;
+      break;
+    }
+
+    const nextOnNetwork =
+      isRailTile(grid, gridSize, nextTile.x, nextTile.y, 'high_speed') ||
+      isRailStationTile(grid, gridSize, nextTile.x, nextTile.y, 'high_speed');
+    if (!nextOnNetwork) return false; // 线路被拆改，列车退出运营
+
+    const prevX = train.tileX;
+    const prevY = train.tileY;
+    const dir = getDirectionToTile(prevX, prevY, nextTile.x, nextTile.y);
+    train.tileX = nextTile.x;
+    train.tileY = nextTile.y;
+    train.progress -= 1;
+    train.routeIndex = idx + 1;
+    if (dir) train.direction = dir;
+
+    // Path history for carriage following
+    train.path.push({ x: nextTile.x, y: nextTile.y });
+    train.pathIndex++;
+    if (train.path.length > 80) {
+      train.path.shift();
+      train.pathIndex--;
+    }
+
+    const enteringStation = isRailStationTile(grid, gridSize, nextTile.x, nextTile.y, 'high_speed');
+    const leftStation = isRailStationTile(grid, gridSize, prevX, prevY, 'high_speed');
+    const hasFurther = train.routeIndex < route.length - 1;
+    if (!hasFurther) {
+      train.atStation = true;
+      train.stationWaitTimer = HSR_TERMINAL_DWELL;
+      break;
+    }
+    if (enteringStation && !leftStation) {
+      train.atStation = true;
+      train.stationWaitTimer = HSR_STATION_DWELL;
+      break;
+    }
+  }
+
+  if (train.progress < 0) train.progress = 0;
+
+  updateCarriagePositions(train, grid, gridSize);
+  return true;
+}
+
+/**
  * Update a single train's position and state
  * @param allTrains - All trains in the system for collision detection
  * @param isMobile - Whether running on mobile (affects smoke particle count)
@@ -688,6 +909,10 @@ export function updateTrain(
   allTrains: Train[] = [],
   isMobile: boolean = false
 ): boolean {
+  if (train.type === 'high_speed') {
+    return updateHighSpeedTrain(train, delta, speedMultiplier, grid, gridSize);
+  }
+
   // Update age
   train.age += delta * speedMultiplier;
   if (train.age > train.maxAge) {
@@ -903,10 +1128,8 @@ function getLocomotiveSmokestackPosition(
   const locoY = centerY + meta.vec.dy * locomotive.progress + offsetY;
   
   // Position smokestack at front of locomotive (offset forward in direction of travel)
-  const scale = 0.65;
-  const len = TRAIN_CAR.LOCOMOTIVE_LENGTH * scale;
-  const stackOffsetX = Math.cos(meta.angle) * len * 0.3;
-  const stackOffsetY = Math.sin(meta.angle) * len * 0.3;
+  const stackOffsetX = Math.cos(meta.angle) * LOCOMOTIVE_STACK_X;
+  const stackOffsetY = Math.sin(meta.angle) * LOCOMOTIVE_STACK_X;
   
   return {
     x: locoX + stackOffsetX,
@@ -1039,7 +1262,8 @@ function drawCarriage(
   gridSize: number,
   visualHour: number,
   trainId: number,
-  isMobile: boolean = false
+  isMobile: boolean = false,
+  isHighSpeed: boolean = false
 ): void {
   const { screenX, screenY } = gridToScreen(carriage.tileX, carriage.tileY, 0, 0);
   
@@ -1047,7 +1271,8 @@ function drawCarriage(
   let trackType: TrackType = 'straight_ns';
   if (carriage.tileX >= 0 && carriage.tileX < gridSize && 
       carriage.tileY >= 0 && carriage.tileY < gridSize) {
-    const connections = getAdjacentRail(grid, gridSize, carriage.tileX, carriage.tileY);
+    const network: RailNetwork = isHighSpeed ? 'high_speed' : 'standard';
+    const connections = getAdjacentRail(grid, gridSize, carriage.tileX, carriage.tileY, network);
     trackType = getTrackType(connections);
   }
   
@@ -1160,326 +1385,17 @@ function drawCarriage(
   ctx.save();
   ctx.translate(carX, carY);
   ctx.rotate(carAngle);
-  
-  // Bigger scale for better visibility
-  const scale = zoom >= 0.8 ? 0.65 : 0.55;
-  
-  switch (carriage.type) {
-    case 'locomotive':
-      drawLocomotive(ctx, carriage.color, scale, visualHour, trainId, isMobile);
-      break;
-    case 'passenger':
-      drawPassengerCar(ctx, carriage.color, scale);
-      break;
-    case 'freight_box':
-      drawBoxCar(ctx, carriage.color, scale);
-      break;
-    case 'freight_tank':
-      drawTankCar(ctx, carriage.color, scale);
-      break;
-    case 'freight_flat':
-      drawFlatCar(ctx, carriage.color, scale);
-      break;
-    case 'caboose':
-      drawCaboose(ctx, carriage.color, scale);
-      break;
+
+  // 缩小视图时整体略缩（与旧版 0.65 → 0.55 的比例一致），精灵本体按 0.65 基准烘焙
+  const sizeRatio = zoom >= 0.8 ? 1 : 0.55 / 0.65;
+  if (sizeRatio !== 1) ctx.scale(sizeRatio, sizeRatio);
+
+  drawTrainCarSprite(ctx, carriage.type, carriage.color);
+  if (carriage.type === 'locomotive') {
+    drawLocomotiveHeadlight(ctx, visualHour, trainId, isMobile);
   }
-  
+
   ctx.restore();
-}
-
-/**
- * Simple seeded random number generator for consistent randomness per train
- */
-function seededRandom(seed: number): number {
-  const x = Math.sin(seed) * 10000;
-  return x - Math.floor(x);
-}
-
-/**
- * Draw locomotive
- */
-function drawLocomotive(ctx: CanvasRenderingContext2D, color: string, scale: number, visualHour: number, trainId: number, isMobile: boolean = false): void {
-  const len = TRAIN_CAR.LOCOMOTIVE_LENGTH * scale;
-  const wid = TRAIN_CAR.CAR_WIDTH * scale;
-  
-  // Main body
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(-len * 0.4, -wid);
-  ctx.lineTo(len * 0.5, -wid);
-  ctx.lineTo(len * 0.6, -wid * 0.5);
-  ctx.lineTo(len * 0.6, wid * 0.5);
-  ctx.lineTo(len * 0.5, wid);
-  ctx.lineTo(-len * 0.4, wid);
-  ctx.closePath();
-  ctx.fill();
-  
-  // Cab (darker)
-  ctx.fillStyle = darkenColor(color, 0.2);
-  ctx.fillRect(-len * 0.4, -wid * 0.8, len * 0.35, wid * 1.6);
-  
-  // Windows
-  ctx.fillStyle = 'rgba(135, 206, 250, 0.8)';
-  ctx.fillRect(-len * 0.35, -wid * 0.5, len * 0.15, wid);
-  
-  // Check if it's night time (hour >= 20 || hour < 5)
-  const isNight = visualHour >= 20 || visualHour < 5;
-  
-  // Front light
-  if (isNight) {
-    // Generate consistent random values for this train (based on trainId)
-    // These will vary between trains but stay consistent for each train
-    const glowVariation = seededRandom(trainId);
-    const beamVariation = seededRandom(trainId * 2);
-    const intensityVariation = seededRandom(trainId * 3);
-    
-    // Randomize glow size (0.7x to 1.3x base size)
-    const glowMultiplier = 0.7 + glowVariation * 0.6;
-    // Randomize beam length (0.8x to 1.4x base length)
-    const beamLengthMultiplier = 0.8 + beamVariation * 0.6;
-    // Randomize beam width (0.7x to 1.2x base width)
-    const beamWidthMultiplier = 0.7 + intensityVariation * 0.5;
-    // Randomize opacity (0.4x to 0.7x)
-    const opacityMultiplier = 0.4 + seededRandom(trainId * 4) * 0.3;
-    
-    // Very bright headlight with strong glow effect at night
-    ctx.save();
-    
-    // PERF: On mobile, skip shadowBlur and just draw larger, brighter circles
-    if (isMobile) {
-      // Simplified mobile headlight - single bright circle without expensive blur
-      ctx.fillStyle = '#ffffcc';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.5 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Bright core
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.25 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Large outer glow - very bright and wide (with randomness)
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 40 * scale * glowMultiplier;
-      ctx.fillStyle = '#ffffcc';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.35 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Medium glow layer (with randomness)
-      ctx.shadowBlur = 30 * scale * glowMultiplier;
-      ctx.fillStyle = '#ffffaa';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.28 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Bright inner core (with randomness)
-      ctx.shadowBlur = 15 * scale * glowMultiplier;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.2 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Intense white center (with randomness)
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(len * 0.55, 0, wid * 0.12 * glowMultiplier, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Bright light beam extending forward - more visible (with randomness)
-      ctx.globalAlpha = 0.5 * opacityMultiplier;
-      ctx.fillStyle = '#ffffcc';
-      ctx.beginPath();
-      ctx.moveTo(len * 0.55, -wid * 0.25 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55 + len * 1.2 * beamLengthMultiplier, -wid * 0.8 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55 + len * 1.2 * beamLengthMultiplier, wid * 0.8 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55, wid * 0.25 * beamWidthMultiplier);
-      ctx.closePath();
-      ctx.fill();
-      
-      // Additional brighter beam layer (with randomness)
-      ctx.globalAlpha = 0.3 * opacityMultiplier;
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.moveTo(len * 0.55, -wid * 0.15 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55 + len * 0.9 * beamLengthMultiplier, -wid * 0.5 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55 + len * 0.9 * beamLengthMultiplier, wid * 0.5 * beamWidthMultiplier);
-      ctx.lineTo(len * 0.55, wid * 0.15 * beamWidthMultiplier);
-      ctx.closePath();
-      ctx.fill();
-    }
-    
-    ctx.globalAlpha = 1.0;
-    ctx.restore();
-  } else {
-    // Regular light during day
-    ctx.fillStyle = '#ffff00';
-    ctx.beginPath();
-    ctx.arc(len * 0.55, 0, wid * 0.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  
-  // Wheels
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(-len * 0.35, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.1, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(-len * 0.35, -wid * 1.2, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.1, -wid * 1.2, len * 0.15, wid * 0.3);
-}
-
-/**
- * Draw passenger car
- */
-function drawPassengerCar(ctx: CanvasRenderingContext2D, color: string, scale: number): void {
-  const len = TRAIN_CAR.CAR_LENGTH * scale;
-  const wid = TRAIN_CAR.CAR_WIDTH * scale;
-  
-  // Main body
-  ctx.fillStyle = color;
-  ctx.fillRect(-len * 0.45, -wid, len * 0.9, wid * 2);
-  
-  // Roof (darker)
-  ctx.fillStyle = darkenColor(color, 0.15);
-  ctx.fillRect(-len * 0.45, -wid * 1.1, len * 0.9, wid * 0.3);
-  
-  // Windows
-  ctx.fillStyle = 'rgba(135, 206, 250, 0.7)';
-  for (let i = 0; i < 4; i++) {
-    const wx = -len * 0.35 + i * len * 0.2;
-    ctx.fillRect(wx, -wid * 0.6, len * 0.1, wid * 1.2);
-  }
-  
-  // Wheels
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(-len * 0.4, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.25, wid * 0.9, len * 0.15, wid * 0.3);
-}
-
-/**
- * Draw box car (freight)
- */
-function drawBoxCar(ctx: CanvasRenderingContext2D, color: string, scale: number): void {
-  const len = TRAIN_CAR.FREIGHT_CAR_LENGTH * scale;
-  const wid = TRAIN_CAR.CAR_WIDTH * scale;
-  
-  // Main body
-  ctx.fillStyle = color;
-  ctx.fillRect(-len * 0.45, -wid, len * 0.9, wid * 2);
-  
-  // Door
-  ctx.fillStyle = darkenColor(color, 0.2);
-  ctx.fillRect(-len * 0.15, -wid * 0.8, len * 0.3, wid * 1.6);
-  
-  // Door track
-  ctx.strokeStyle = '#333';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(-len * 0.2, -wid * 0.85);
-  ctx.lineTo(len * 0.2, -wid * 0.85);
-  ctx.stroke();
-  
-  // Wheels
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(-len * 0.4, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.25, wid * 0.9, len * 0.15, wid * 0.3);
-}
-
-/**
- * Draw tank car (freight)
- */
-function drawTankCar(ctx: CanvasRenderingContext2D, color: string, scale: number): void {
-  const len = TRAIN_CAR.FREIGHT_CAR_LENGTH * scale;
-  const wid = TRAIN_CAR.CAR_WIDTH * scale;
-  
-  // Base frame
-  ctx.fillStyle = '#333';
-  ctx.fillRect(-len * 0.45, wid * 0.7, len * 0.9, wid * 0.4);
-  
-  // Tank body (elliptical)
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, len * 0.4, wid * 0.9, 0, 0, Math.PI * 2);
-  ctx.fill();
-  
-  // Tank highlights
-  ctx.fillStyle = lightenColor(color, 0.2);
-  ctx.beginPath();
-  ctx.ellipse(0, -wid * 0.3, len * 0.35, wid * 0.3, 0, 0, Math.PI * 2);
-  ctx.fill();
-  
-  // Wheels
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(-len * 0.4, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.25, wid * 0.9, len * 0.15, wid * 0.3);
-}
-
-/**
- * Draw flat car (freight)
- */
-function drawFlatCar(ctx: CanvasRenderingContext2D, color: string, scale: number): void {
-  const len = TRAIN_CAR.FREIGHT_CAR_LENGTH * scale;
-  const wid = TRAIN_CAR.CAR_WIDTH * scale;
-  
-  // Flat bed
-  ctx.fillStyle = color;
-  ctx.fillRect(-len * 0.45, -wid * 0.3, len * 0.9, wid * 0.6);
-  
-  // Edge rails
-  ctx.fillStyle = darkenColor(color, 0.3);
-  ctx.fillRect(-len * 0.45, -wid, len * 0.9, wid * 0.2);
-  ctx.fillRect(-len * 0.45, wid * 0.8, len * 0.9, wid * 0.2);
-  
-  // Optional cargo (random boxes)
-  ctx.fillStyle = '#8B4513';
-  ctx.fillRect(-len * 0.3, -wid * 0.2, len * 0.25, wid * 0.4);
-  ctx.fillRect(len * 0.1, -wid * 0.15, len * 0.2, wid * 0.3);
-  
-  // Wheels
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(-len * 0.4, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.25, wid * 0.9, len * 0.15, wid * 0.3);
-}
-
-/**
- * Draw caboose
- */
-function drawCaboose(ctx: CanvasRenderingContext2D, color: string, scale: number): void {
-  const len = TRAIN_CAR.CAR_LENGTH * scale * 0.9;
-  const wid = TRAIN_CAR.CAR_WIDTH * scale;
-  
-  // Main body
-  ctx.fillStyle = color;
-  ctx.fillRect(-len * 0.45, -wid, len * 0.9, wid * 2);
-  
-  // Cupola (observation deck on top)
-  ctx.fillStyle = darkenColor(color, 0.1);
-  ctx.fillRect(-len * 0.15, -wid * 1.3, len * 0.3, wid * 0.5);
-  
-  // Windows
-  ctx.fillStyle = 'rgba(135, 206, 250, 0.7)';
-  ctx.fillRect(-len * 0.35, -wid * 0.5, len * 0.15, wid);
-  ctx.fillRect(len * 0.2, -wid * 0.5, len * 0.15, wid);
-  
-  // Cupola windows
-  ctx.fillRect(-len * 0.1, -wid * 1.2, len * 0.08, wid * 0.3);
-  ctx.fillRect(len * 0.02, -wid * 1.2, len * 0.08, wid * 0.3);
-  
-  // Rear platform
-  ctx.fillStyle = darkenColor(color, 0.2);
-  ctx.fillRect(-len * 0.55, -wid * 0.5, len * 0.1, wid);
-  
-  // Railing
-  ctx.strokeStyle = '#333';
-  ctx.lineWidth = 0.8;
-  ctx.strokeRect(-len * 0.55, -wid * 0.6, len * 0.12, wid * 1.2);
-  
-  // Wheels
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(-len * 0.35, wid * 0.9, len * 0.15, wid * 0.3);
-  ctx.fillRect(len * 0.2, wid * 0.9, len * 0.15, wid * 0.3);
 }
 
 /**
@@ -1529,7 +1445,7 @@ export function drawTrains(
         continue;
       }
       
-      drawCarriage(ctx, carriage, zoom, grid, gridSize, visualHour, train.id, isMobile);
+      drawCarriage(ctx, carriage, zoom, grid, gridSize, visualHour, train.id, isMobile, train.type === 'high_speed');
     }
     
     // Draw smoke particles for freight trains (after carriages so they appear above)
@@ -1589,28 +1505,3 @@ function drawTrainSmoke(
   }
 }
 
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-/**
- * Darken a color by a percentage
- */
-function darkenColor(color: string, amount: number): string {
-  const hex = color.replace('#', '');
-  const r = Math.max(0, parseInt(hex.substr(0, 2), 16) * (1 - amount));
-  const g = Math.max(0, parseInt(hex.substr(2, 2), 16) * (1 - amount));
-  const b = Math.max(0, parseInt(hex.substr(4, 2), 16) * (1 - amount));
-  return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
-}
-
-/**
- * Lighten a color by a percentage
- */
-function lightenColor(color: string, amount: number): string {
-  const hex = color.replace('#', '');
-  const r = Math.min(255, parseInt(hex.substr(0, 2), 16) + (255 - parseInt(hex.substr(0, 2), 16)) * amount);
-  const g = Math.min(255, parseInt(hex.substr(2, 2), 16) + (255 - parseInt(hex.substr(2, 2), 16)) * amount);
-  const b = Math.min(255, parseInt(hex.substr(4, 2), 16) + (255 - parseInt(hex.substr(4, 2), 16)) * amount);
-  return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
-}

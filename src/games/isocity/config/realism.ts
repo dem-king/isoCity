@@ -11,6 +11,7 @@ import type {
   RealismSettings,
   Season,
   ServiceNodeType,
+  TransitKind,
   TripMode,
   Weather,
 } from '../types/realism';
@@ -37,8 +38,50 @@ export interface ModeChoiceParams {
   transitTransferMinutes: number;
   /** 候车设施覆盖半径（格） */
   transitAccessTiles: number;
+  /**
+   * 分制式公交/轨道参数：公交、地铁、普速铁路、高铁的速度（分钟/格）、候车时间、
+   * 换乘/进出站附加时间与覆盖半径各不相同——短途公交更灵活，长途高铁更快。
+   */
+  transitModes: Record<TransitKind, TransitModeParams>;
   /** 自驾停车附加时间（分钟） */
   carParkingMinutes: number;
+}
+
+/** 单种公共交通制式的广义成本参数 */
+export interface TransitModeParams {
+  /** 每格行驶时间（分钟/格） */
+  speed: number;
+  /** 平均候车时间（分钟） */
+  waitMinutes: number;
+  /** 换乘/进出站附加时间（分钟） */
+  transferMinutes: number;
+  /** 站点覆盖半径（格） */
+  accessTiles: number;
+}
+
+export interface ParkingConfig {
+  /** 停车场服务半径（格，曼哈顿距离；越大覆盖越广、衰减越长） */
+  catchmentRadius: number;
+  /** 每 tick 占用率向目标值收敛的最大比例（÷ 车位容量） */
+  occupancyLerp: number;
+  /** 岗位停车需求：每个岗位折算的车位当量 */
+  jobCarShare: number;
+  /** 商业访客停车需求：每个商业岗位折算的车位当量 */
+  shopVisitorCarShare: number;
+  /** 居民夜间停车需求：每人折算的车位当量（扣自有车位前） */
+  residentCarShare: number;
+  /** 车位完全不足时的额外寻位时间（分钟） */
+  searchStressMinutes: number;
+  /** 换乘停车场（P+R）对出发点的覆盖半径（格） */
+  parkAndRideRadius: number;
+  /** 自行车停放点对目的地的覆盖半径（格） */
+  bikeParkRadius: number;
+  /** 目的地有自行车停放点时骑行节省的广义时间（分钟） */
+  bikeTimeSavingMinutes: number;
+  /** 换乘停车场停车 + 换乘的附加时间（分钟） */
+  parkAndRideMinutes: number;
+  /** 停车满足率不足时对居民满意度的最大扣分（0..100 分制） */
+  satisfactionPenalty: number;
 }
 
 export interface RealismConfig {
@@ -72,6 +115,9 @@ export interface RealismConfig {
   modeChoice: ModeChoiceParams;
   /** 每格平均通勤时间（分钟）估算：用于引力模型 C(i,j) */
   minutesPerTileCar: number;
+
+  // ---------- 停车 ----------
+  parking: ParkingConfig;
 
   // ---------- 环境 ----------
   /** 每小时风场扩散带走比例 */
@@ -187,9 +233,29 @@ const BASE_CONFIG: RealismConfig = {
     transitWaitMinutes: 8,
     transitTransferMinutes: 4,
     transitAccessTiles: 5,
+    transitModes: {
+      bus: { speed: 1.45, waitMinutes: 7, transferMinutes: 2, accessTiles: 3 },
+      metro: { speed: 0.9, waitMinutes: 6, transferMinutes: 3, accessTiles: 5 },
+      rail: { speed: 1.05, waitMinutes: 11, transferMinutes: 4, accessTiles: 5 },
+      high_speed: { speed: 0.34, waitMinutes: 16, transferMinutes: 4, accessTiles: 7 },
+    },
     carParkingMinutes: 2.5,
   },
   minutesPerTileCar: 1.5,
+
+  parking: {
+    catchmentRadius: 5,
+    occupancyLerp: 0.22,
+    jobCarShare: 0.3,
+    shopVisitorCarShare: 0.5,
+    residentCarShare: 0.26,
+    searchStressMinutes: 10,
+    parkAndRideRadius: 3,
+    bikeParkRadius: 3,
+    bikeTimeSavingMinutes: 1.5,
+    parkAndRideMinutes: 3,
+    satisfactionPenalty: 8,
+  },
 
   windDriftRate: 0.025,
   noiseDiffusion: 0.45,
@@ -414,8 +480,15 @@ export function resolveRealismConfig(settings?: Partial<RealismSettings> | null)
       beta: { ...BASE_CONFIG.modeChoice.beta },
       alpha: { ...BASE_CONFIG.modeChoice.alpha },
       speed: { ...BASE_CONFIG.modeChoice.speed },
+      transitModes: {
+        bus: { ...BASE_CONFIG.modeChoice.transitModes.bus },
+        metro: { ...BASE_CONFIG.modeChoice.transitModes.metro },
+        rail: { ...BASE_CONFIG.modeChoice.transitModes.rail },
+        high_speed: { ...BASE_CONFIG.modeChoice.transitModes.high_speed },
+      },
     },
     buildingNoise: { ...BASE_CONFIG.buildingNoise },
+    parking: { ...BASE_CONFIG.parking },
     devCostByZone: { ...BASE_CONFIG.devCostByZone },
     satisfactionWeights: { ...BASE_CONFIG.satisfactionWeights },
     powerSupply: { ...BASE_CONFIG.powerSupply },

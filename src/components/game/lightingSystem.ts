@@ -12,7 +12,7 @@ import {
 } from './constants';
 import { viewGridToScreen } from './utils';
 import { normalizeViewRotation, viewToWorld, worldToView, type ViewRotation } from './viewRotation';
-import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
+import { isRoadType, isRoadBridgeTrack, ROAD_TYPE_META } from '@/lib/roadTypes';
 
 // ============================================================================
 // LIGHTING UTILITY FUNCTIONS
@@ -125,7 +125,7 @@ let lightSprites: ReturnType<typeof makeLightSprites> | undefined;
 
 function hasStreetLights(tile?: Tile): boolean {
   const type = tile?.building.type;
-  return type === 'bridge' ? tile?.building.bridgeTrackType !== 'rail'
+  return type === 'bridge' ? isRoadBridgeTrack(tile?.building.bridgeTrackType)
     : isRoadType(type) && ROAD_TYPE_META[type].streetLamps;
 }
 

@@ -7,7 +7,7 @@ import { RoamView } from './roam/RoamView';
 import { cameraTarget, centerOn, cityFocus, type RoamCamera } from './roam/camera';
 import { useGame } from '@/context/GameContext';
 import { TOOL_INFO, Tile, BuildingType, AdjacentCity, Tool } from '@/types/game';
-import { getBuildingSize, getRoadAdjacency, requiresWaterAdjacency, getWaterAdjacency } from '@/lib/simulation';
+import { getBuildingSize, getRoadAdjacency, requiresWaterAdjacency, getWaterAdjacency, inferGateOrientation } from '@/lib/simulation';
 import { getBuildingStylePack } from '@/lib/renderConfig';
 import { drawBuildingSprite, hasBuildingSprite } from '@/components/game/buildingSprite';
 import { forEachVisibleTile, visibleSpritePaths } from '@/components/game/visibleTiles';
@@ -103,6 +103,10 @@ import { useVehicleSystems, VehicleSystemRefs, VehicleSystemState } from '@/comp
 import { useNonMotorizedSystem, NonMotorizedSystemRefs, NonMotorizedSystemState, NonMotorizedVehicle } from '@/components/game/nonMotorizedSystem';
 import { ALL_PARK_TYPES, createBuildingOriginFinder, createTileMetadataLookup } from '@/components/game/buildingHelpers';
 import { drawLotGround } from '@/components/game/landscapeGround';
+import { drawParkedCarsOnLot, resetParkingVisuals, subscribeParkingChanges } from '@/components/game/parkingVisual';
+import { isParkingBuildingType } from '@/games/isocity/types/parking';
+import { planBusLines } from '@/games/isocity/transit/busNetwork';
+import { findInterchangeHubs } from '@/games/isocity/transit/interchange';
 import { useAircraftSystems, AircraftSystemRefs, AircraftSystemState } from '@/components/game/aircraftSystems';
 import { useBargeSystem, BargeSystemRefs, BargeSystemState } from '@/components/game/bargeSystem';
 import { useBoatSystem, BoatSystemRefs, BoatSystemState } from '@/components/game/boatSystem';
@@ -132,6 +136,7 @@ import { CrimeType } from '@/components/game/incidentData';
 import {
   drawRailTrack,
   drawRailTracksOnly,
+  drawHighSpeedRailTrack,
   countRailTiles,
   findRailroadCrossings,
   drawRailroadCrossing,
@@ -140,6 +145,7 @@ import {
 } from '@/components/game/railSystem';
 import {
   spawnTrain,
+  spawnHighSpeedTrain,
   updateTrain,
   drawTrains,
   MIN_RAIL_TILES_FOR_TRAINS,
@@ -149,12 +155,18 @@ import {
   TRAIN_SPAWN_INTERVAL_MOBILE,
   TRAINS_PER_RAIL_TILES,
   TRAINS_PER_RAIL_TILES_MOBILE,
+  MIN_HSR_TRACK_TILES,
+  MAX_HSR_TRAINS,
+  MAX_HSR_TRAINS_MOBILE,
+  HSR_TRAINS_PER_TILES,
+  HSR_SPAWN_INTERVAL,
+  HSR_SPAWN_INTERVAL_MOBILE,
 } from '@/components/game/trainSystem';
 import { Train } from '@/components/game/types';
 import { drawWaterSurface } from './waterSurface';
 import { useLightingSystem } from '@/components/game/lightingSystem';
 import { isFenceType } from '@/games/isocity/types/decorations';
-import { computeFenceConnections, computeFenceGateClips, drawFenceTile } from '@/components/game/fenceDrawing';
+import { computeFenceConnections, computeFenceGateClips, drawFenceTile, isParkGateWingTile } from '@/components/game/fenceDrawing';
 
 // Props interface for CanvasIsometricGrid
 export interface CanvasIsometricGridProps {
@@ -176,9 +188,9 @@ export interface CanvasIsometricGridProps {
 
 type RoadPathPoint = { x: number; y: number };
 
-/** 使用直线拖动铺设的线性工具（所有道路类型 + 铁路 + 地铁 + 围栏/围墙） */
+/** 使用直线拖动铺设的线性工具（所有道路类型 + 铁路 + 高铁轨道 + 地铁 + 围栏/围墙） */
 function isLinearTrackTool(tool: Tool): boolean {
-  return isRoadTool(tool) || tool === 'rail' || tool === 'subway' || isFenceType(tool);
+  return isRoadTool(tool) || tool === 'rail' || tool === 'hsr' || tool === 'subway' || isFenceType(tool);
 }
 
 /**
@@ -362,6 +374,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const trainsRef = useRef<Train[]>([]);
   const trainIdRef = useRef(0);
   const trainSpawnTimerRef = useRef(0);
+  const hsrSpawnTimerRef = useRef(0);
 
   // Navigation light flash timer for planes/helicopters/boats at night
   const navLightFlashTimerRef = useRef(0);
@@ -443,6 +456,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const loadingRef = useRef<HTMLDivElement>(null);
   // Counter to trigger re-renders when new images become available
   const [imageLoadVersion, setImageLoadVersion] = useState(0);
+  // 停车场有车辆停好/驶离时触发建筑画布重绘（节流合并，避免每辆车都整屏重绘）
+  const [parkingVersion, setParkingVersion] = useState(0);
   const [canvasSize, setCanvasSize] = useState({ width: 1200, height: 800 });
   const [viewportSize, setViewportSize] = useState({ width: 1200, height: 800 });
   const cancelWheelZoom = useCallback(() => {
@@ -703,6 +718,22 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     { worldStateRef, isMobile }
   );
   
+  // 停车场停放状态变化（车辆停好 / 驶离）→ 节流重绘，保证建筑层上的停放车辆及时刷新
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = subscribeParkingChanges(() => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        setParkingVersion((v) => v + 1);
+      }, 300);
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
   // PERF: Sync worldStateRef from latestStateRef (real-time) instead of React state (throttled)
   // This runs on every animation frame via the render loop, not on React state changes
   useEffect(() => {
@@ -735,6 +766,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           crossingPositionsRef.current = findRailroadCrossings(latest.grid, latest.gridSize);
         }
       }
+      // 停车状态每 tick 更新一次，交给停车场可视化同步占用率
+      if (latest && latest.parking !== worldStateRef.current.parking) {
+        worldStateRef.current.parking = latest.parking ?? null;
+      }
     };
     
     animFrameId = requestAnimationFrame(syncFromRef);
@@ -759,6 +794,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
 
   // Clear all vehicles/entities when game version changes (new game, load state, etc.)
   useEffect(() => {
+    // Clear parking visuals (parked cars live in a module-level runtime store)
+    resetParkingVisuals();
     // Clear all vehicle refs
     carsRef.current = [];
     carIdRef.current = 0;
@@ -806,6 +843,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     trainsRef.current = [];
     trainIdRef.current = 0;
     trainSpawnTimerRef.current = 0;
+    hsrSpawnTimerRef.current = 0;
     
     // Clear fireworks
     fireworksRef.current = [];
@@ -1132,37 +1170,59 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       return;
     }
 
-    // Count rail tiles
-    const railTileCount = countRailTiles(currentGrid, currentGridSize);
-    
-    // No trains if not enough rail
-    if (railTileCount < MIN_RAIL_TILES_FOR_TRAINS) {
-      trainsRef.current = [];
-      return;
+    // 普速铁路与高铁专线各自独立成网：分别统计轨道格数、各自调度
+    const railTileCount = countRailTiles(currentGrid, currentGridSize, 'standard');
+    const hsrTileCount = countRailTiles(currentGrid, currentGridSize, 'high_speed');
+
+    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2 : 3;
+    const spawnInterval = isMobile ? TRAIN_SPAWN_INTERVAL_MOBILE : TRAIN_SPAWN_INTERVAL;
+    const hsrSpawnInterval = isMobile ? HSR_SPAWN_INTERVAL_MOBILE : HSR_SPAWN_INTERVAL;
+
+    let classicCount = 0;
+    let hsrCount = 0;
+    for (const train of trainsRef.current) {
+      if (train.type === 'high_speed') hsrCount++;
+      else classicCount++;
     }
 
-    // Calculate max trains based on rail network size - lower limits on mobile
-    const maxTrainsLimit = isMobile ? MAX_TRAINS_MOBILE : MAX_TRAINS;
-    const trainsPerTile = isMobile ? TRAINS_PER_RAIL_TILES_MOBILE : TRAINS_PER_RAIL_TILES;
-    const maxTrains = Math.min(maxTrainsLimit, Math.ceil(railTileCount / trainsPerTile));
-    
-    // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2 : 3;
-
-    // Spawn timer - slower on mobile
-    const spawnInterval = isMobile ? TRAIN_SPAWN_INTERVAL_MOBILE : TRAIN_SPAWN_INTERVAL;
+    // 普速列车调度（至少 MIN_RAIL_TILES_FOR_TRAINS 格普通轨道）
     trainSpawnTimerRef.current -= delta;
-    if (trainsRef.current.length < maxTrains && trainSpawnTimerRef.current <= 0) {
-      const newTrain = spawnTrain(currentGrid, currentGridSize, trainIdRef);
-      if (newTrain) {
-        trainsRef.current.push(newTrain);
+    if (trainSpawnTimerRef.current <= 0) {
+      if (railTileCount >= MIN_RAIL_TILES_FOR_TRAINS) {
+        const maxTrainsLimit = isMobile ? MAX_TRAINS_MOBILE : MAX_TRAINS;
+        const trainsPerTile = isMobile ? TRAINS_PER_RAIL_TILES_MOBILE : TRAINS_PER_RAIL_TILES;
+        const maxClassic = Math.min(maxTrainsLimit, Math.ceil(railTileCount / trainsPerTile));
+        if (classicCount < maxClassic) {
+          const newTrain = spawnTrain(currentGrid, currentGridSize, trainIdRef);
+          if (newTrain) {
+            trainsRef.current.push(newTrain);
+            classicCount++;
+          }
+        }
       }
       trainSpawnTimerRef.current = spawnInterval;
     }
 
+    // 高铁动车组调度：需要 2 座以上高铁站（中央火车总站）且站间有高铁轨道连通
+    hsrSpawnTimerRef.current -= delta;
+    if (hsrSpawnTimerRef.current <= 0) {
+      if (hsrTileCount >= MIN_HSR_TRACK_TILES) {
+        const maxHsrLimit = isMobile ? MAX_HSR_TRAINS_MOBILE : MAX_HSR_TRAINS;
+        const maxHsr = Math.min(maxHsrLimit, Math.ceil(hsrTileCount / HSR_TRAINS_PER_TILES));
+        if (hsrCount < maxHsr) {
+          const emu = spawnHighSpeedTrain(currentGrid, currentGridSize, trainIdRef);
+          if (emu) {
+            trainsRef.current.push(emu);
+            hsrCount++;
+          }
+        }
+      }
+      hsrSpawnTimerRef.current = hsrSpawnInterval;
+    }
+
     // Update existing trains (pass all trains for collision detection)
     const allTrains = trainsRef.current;
-    trainsRef.current = trainsRef.current.filter(train => 
+    trainsRef.current = trainsRef.current.filter(train =>
       updateTrain(train, delta, speedMultiplier, currentGrid, currentGridSize, allTrains, isMobile)
     );
   }, [isMobile]);
@@ -1639,6 +1699,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
 
       // 围栏/围墙：程序化绘制，按四邻连接自动拼接（直段、转角、丁字口、十字口、端头、独立柱）
       if (isFenceType(buildingType)) {
+        // 公园大门左右两格由三格宽画作自带的花坛/绿篱侧翼覆盖，围墙不再叠画
+        if (isParkGateWingTile(grid, gridSize, tile.x, tile.y, viewRotation)) return;
         const fenceConnections = computeFenceConnections(grid, gridSize, tile.x, tile.y, viewRotation);
         const gateClips = computeFenceGateClips(grid, gridSize, tile.x, tile.y, fenceConnections);
         drawFenceTile(ctx, x, y, buildingType, fenceConnections, { detail: zoom >= 0.45, gateClips });
@@ -1693,6 +1755,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         if (!drawBuildingSprite(ctx, tile.building, world, x, y, activePack, viewRotation, getTileMetadata(tile.x, tile.y))) {
           // Sprite sheet not loaded yet - draw placeholder building
           drawPlaceholderBuilding(ctx, x, y, buildingType, w, h);
+        } else if (isParkingBuildingType(buildingType) && !isUnderConstruction && !tile.building.abandoned) {
+          // 已建成的停车场：在精灵之上绘制真实停放的车辆（与建筑同一深度层）
+          drawParkedCarsOnLot(ctx, world.x, world.y, x, y, tile.x, tile.y, gridSize, viewRotation, zoom);
         }
       }
       
@@ -1808,13 +1873,17 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           overlayMode !== 'none' &&
           (overlayMode === 'subway'
             ? tile.building.type !== 'water'  // For subway mode, show all non-water tiles
-            : overlayMode === 'traffic'
-              ? (isRoadType(tile.building.type) || tile.building.type === 'bridge')
-              : overlayMode === 'landValue' || overlayMode === 'noise' || overlayMode === 'accessibility'
-                ? tile.building.type !== 'water'
-                : (tile.building.type !== 'grass' &&
-                   tile.building.type !== 'water' &&
-                   !isRoadType(tile.building.type)));
+            : overlayMode === 'transit'
+              ? (tile.building.type === 'rail' || tile.building.type === 'bus_stop' ||
+                 tile.building.type === 'bus_terminal' || tile.building.type === 'grand_rail_terminal' ||
+                 (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'hsr'))
+              : overlayMode === 'traffic'
+                ? (isRoadType(tile.building.type) || tile.building.type === 'bridge')
+                : overlayMode === 'landValue' || overlayMode === 'noise' || overlayMode === 'accessibility'
+                  ? tile.building.type !== 'water'
+                  : (tile.building.type !== 'grass' &&
+                     tile.building.type !== 'water' &&
+                     !isRoadType(tile.building.type)));
         if (showOverlay) {
           overlayQueue.push({ screenX, screenY, tile });
         }
@@ -1909,8 +1978,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     // PERF: Use for loop instead of forEach
     for (let i = 0; i < railQueue.length; i++) {
       const { tile, screenX, screenY } = railQueue[i];
-      // Draw rail base tile first (dark gravel colored diamond)
-      ctx.fillStyle = '#5B6345'; // Dark gravel color for contrast with ballast
+      const isHsr = tile.building.railGrade === 'high_speed';
+
+      // Base diamond: gravel bed for classic rail, concrete apron for high-speed slab track
+      ctx.fillStyle = isHsr ? '#8f96a0' : '#5B6345';
       ctx.beginPath();
       ctx.moveTo(screenX + halfTileWidth, screenY);
       ctx.lineTo(screenX + tileWidth, screenY + halfTileHeight);
@@ -1918,18 +1989,22 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       ctx.lineTo(screenX, screenY + halfTileHeight);
       ctx.closePath();
       ctx.fill();
-      
+
       // Draw edge shading for depth
-      ctx.strokeStyle = '#4B5335';
+      ctx.strokeStyle = isHsr ? '#6f7782' : '#4B5335';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(screenX + halfTileWidth, screenY + tileHeight);
       ctx.lineTo(screenX, screenY + halfTileHeight);
       ctx.lineTo(screenX + halfTileWidth, screenY);
       ctx.stroke();
-      
-      // Draw the rail tracks
-      drawRailTrack(ctx, screenX, screenY, tile.x, tile.y, grid, gridSize, zoom);
+
+      // Draw the rail tracks (network-specific style)
+      if (isHsr) {
+        drawHighSpeedRailTrack(ctx, screenX, screenY, tile.x, tile.y, grid, gridSize, zoom);
+      } else {
+        drawRailTrack(ctx, screenX, screenY, tile.x, tile.y, grid, gridSize, zoom);
+      }
     }
     
     // Draw gray building base tiles (after rail, before crossings)
@@ -2072,6 +2147,91 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
             buildingsCtx.fill();
           }
         }
+
+        // 「线路」图层：公交环线着色折线 + 站牌/车场标记（世界坐标 → 视图 → 屏幕）
+        if (overlayMode === 'transit') {
+          const busLines = planBusLines(worldGrid, gridSize);
+          if (busLines.length > 0) {
+            const tileCenter = (wx: number, wy: number) => {
+              const v = worldToView(wx, wy, gridSize, viewRotation);
+              const s = viewGridToScreen(v.x, v.y, 0, 0);
+              return { x: s.screenX + halfTileWidth, y: s.screenY + halfTileHeight };
+            };
+            buildingsCtx.lineJoin = 'round';
+            buildingsCtx.lineCap = 'round';
+            for (const line of busLines) {
+              // 环线折线：沿道路逐格连接中心点
+              buildingsCtx.beginPath();
+              for (let i = 0; i < line.path.length; i++) {
+                const c = tileCenter(line.path[i].x, line.path[i].y);
+                if (i === 0) buildingsCtx.moveTo(c.x, c.y);
+                else buildingsCtx.lineTo(c.x, c.y);
+              }
+              buildingsCtx.strokeStyle = line.color;
+              buildingsCtx.lineWidth = 4 / zoom;
+              buildingsCtx.stroke();
+              // 停靠站牌：线路色圆点 + 白边
+              for (const stop of line.stops) {
+                const c = tileCenter(stop.x, stop.y);
+                buildingsCtx.beginPath();
+                buildingsCtx.arc(c.x, c.y, 5.5 / zoom, 0, Math.PI * 2);
+                buildingsCtx.fillStyle = line.color;
+                buildingsCtx.fill();
+                buildingsCtx.lineWidth = 1.6 / zoom;
+                buildingsCtx.strokeStyle = '#ffffff';
+                buildingsCtx.stroke();
+              }
+              // 车场（2×2 公交总站）：占地中心绘制白边方块
+              const base = tileCenter(line.depot.x, line.depot.y);
+              const dcx = base.x;
+              const dcy = base.y + halfTileHeight;
+              const r = 6.5 / zoom;
+              buildingsCtx.fillStyle = line.color;
+              buildingsCtx.strokeStyle = '#ffffff';
+              buildingsCtx.lineWidth = 1.6 / zoom;
+              buildingsCtx.beginPath();
+              buildingsCtx.rect(dcx - r, dcy - r, r * 2, r * 2);
+              buildingsCtx.fill();
+              buildingsCtx.stroke();
+            }
+
+            // 综合换乘枢纽：车场 ↔ 轨道站虚线连接 + 「换」字徽标
+            const hubs = findInterchangeHubs(worldGrid, gridSize, busLines);
+            for (const hub of hubs) {
+              const depotBase = tileCenter(hub.depot.x, hub.depot.y);
+              const depotPt = { x: depotBase.x, y: depotBase.y + halfTileHeight };
+              for (const st of hub.stations) {
+                const stBase = tileCenter(st.x, st.y);
+                const stPt = { x: stBase.x, y: stBase.y + (st.kind === 'metro' ? 0 : halfTileHeight) };
+                // 同台换乘虚线连接
+                buildingsCtx.setLineDash([4 / zoom, 3 / zoom]);
+                buildingsCtx.strokeStyle = '#f59e0b';
+                buildingsCtx.lineWidth = 2 / zoom;
+                buildingsCtx.beginPath();
+                buildingsCtx.moveTo(depotPt.x, depotPt.y);
+                buildingsCtx.lineTo(stPt.x, stPt.y);
+                buildingsCtx.stroke();
+                buildingsCtx.setLineDash([]);
+                // 「换」徽标
+                const mx = (depotPt.x + stPt.x) / 2;
+                const my = (depotPt.y + stPt.y) / 2;
+                const br = 8.5 / zoom;
+                buildingsCtx.beginPath();
+                buildingsCtx.arc(mx, my, br, 0, Math.PI * 2);
+                buildingsCtx.fillStyle = '#f59e0b';
+                buildingsCtx.fill();
+                buildingsCtx.lineWidth = 1.8 / zoom;
+                buildingsCtx.strokeStyle = '#ffffff';
+                buildingsCtx.stroke();
+                buildingsCtx.fillStyle = '#ffffff';
+                buildingsCtx.font = `bold ${Math.round(10.5 / zoom)}px "Microsoft YaHei", "PingFang SC", sans-serif`;
+                buildingsCtx.textAlign = 'center';
+                buildingsCtx.textBaseline = 'middle';
+                buildingsCtx.fillText('换', mx, my + 0.5);
+              }
+            }
+          }
+        }
         
         // Draw service radius circles and building highlights for the active overlay
         if (overlayMode !== 'none' && overlayMode !== 'subway' && OVERLAY_TO_BUILDING_TYPES[overlayMode].length > 0) {
@@ -2201,7 +2361,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       }
     };
   // PERF: hoveredTile and selectedTile removed from deps - now rendered on separate hover canvas layer
-  }, [worldGrid, viewGrid, viewRotation, gridSize, offset, zoom, overlayMode, imagesLoaded, imageLoadVersion, canvasSize, dragStartTile, dragEndTile, state.id, state.services, currentStyle, waterBodies, getTileMetadata, getViewBuildingSizeBound, showsDragGrid, selectedTool, isMobile, visualHour, sceneHour, roam]);
+  }, [worldGrid, viewGrid, viewRotation, gridSize, offset, zoom, overlayMode, imagesLoaded, imageLoadVersion, parkingVersion, canvasSize, dragStartTile, dragEndTile, state.id, state.services, currentStyle, waterBodies, getTileMetadata, getViewBuildingSizeBound, showsDragGrid, selectedTool, isMobile, visualHour, sceneHour, roam]);
   
   // PERF: Lightweight hover/selection overlay - renders ONLY tile highlights
   // This runs frequently (on mouse move) but is extremely fast since it only draws simple shapes
@@ -2261,7 +2421,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     // Draw hovered tile highlight + building ghost preview
     if (hoveredTile && hoveredTile.x >= 0 && hoveredTile.x < gridSize && hoveredTile.y >= 0 && hoveredTile.y < gridSize) {
       // Check if selectedTool is a building type (not a non-building tool)
-      const nonBuildingTools: Tool[] = ['select', 'bulldoze', 'rail', 'subway', 'tree', 'zone_residential', 'zone_commercial', 'zone_industrial', 'zone_dezone', 'zone_water', 'zone_land'];
+      const nonBuildingTools: Tool[] = ['select', 'bulldoze', 'rail', 'hsr', 'subway', 'tree', 'zone_residential', 'zone_commercial', 'zone_industrial', 'zone_dezone', 'zone_water', 'zone_land'];
       const isBuildingTool = selectedTool && !isRoadTool(selectedTool) && !nonBuildingTools.includes(selectedTool);
 
       if (isBuildingTool) {
@@ -2325,13 +2485,17 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           // 与正式建筑的地块元数据一致，公园不根据道路改变朝向。
           const road = ALL_PARK_TYPES.has(buildingType) ? null
             : getRoadAdjacency(viewGrid, viewPos.x, viewPos.y, width, height, gridSize);
+          // 预览朝向与正式落位一致：自动模式按周围道路走向推断，放下去之前就能看出门洞是否对准道路。
+          const ghostOrientation = placementOrientation ?? (isOrientedDecorType(buildingType)
+            ? inferGateOrientation(worldGrid, hoveredTile.x, hoveredTile.y, gridSize)
+            : undefined);
           const ghostBuilding = {
             type: buildingType,
             level: 1,
             constructionProgress: 100,
             abandoned: false,
             style: activePack.id,
-            orientation: placementOrientation ?? 0,
+            orientation: ghostOrientation,
           };
           ctx.save();
           ctx.globalAlpha = footprintValid ? 0.62 : 0.28;
@@ -2528,7 +2692,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           const isValidBridge = !isSubway &&
                                 (hasLandBefore || hasExistingLandBefore) &&
                                 (hasLandAfter || hasExistingLandAfter) &&
-                                waterLength <= 10; // Max bridge span
+                                waterLength <= 10; // Max bridge span（高铁跨水生成带桥墩的高架桥）
 
           // Mark all water tiles in this segment
           for (let j = waterStart; j <= waterEnd; j++) {
@@ -3097,9 +3261,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         placeAtTile(tile.x, tile.y);
       }
 
-      if (isRoadTool(selectedTool) || selectedTool === 'rail') {
-        // Create bridges for valid water crossings in the drag path
-        finishTrackDrag(pathTiles, selectedTool === 'rail' ? 'rail' : 'road');
+      if (isRoadTool(selectedTool) || selectedTool === 'rail' || selectedTool === 'hsr') {
+        // Create bridges for valid water crossings in the drag path（高铁跨水生成带桥墩的高架桥）
+        finishTrackDrag(pathTiles, selectedTool === 'hsr' ? 'hsr' : selectedTool === 'rail' ? 'rail' : 'road');
 
         // Use setTimeout to allow state to update first, then check for discoverable cities
         setTimeout(() => {

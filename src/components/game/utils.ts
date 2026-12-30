@@ -8,6 +8,7 @@ import {
   isBikeAllowedType,
   isEBikeAllowedType,
   isPedestrianWalkableType,
+  isRoadBridgeTrack,
   isSlowRoadType,
 } from '@/lib/roadTypes';
 import { getGateAxis, isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
@@ -34,9 +35,9 @@ export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number,
   const tile = gridData[y]?.[x];
   if (!tile?.building) return false;
   const type = tile.building.type;
-  // Road bridges are valid, rail bridges are not
+  // Road bridges are valid, rail/high-speed viaduct bridges are not
   if (type === 'bridge') {
-    return tile.building.bridgeTrackType !== 'rail';
+    return isRoadBridgeTrack(tile.building.bridgeTrackType);
   }
   if (type === 'pedestrian_path') return includePedestrian;
   if (isVehicleGateType(type)) return true;
@@ -61,6 +62,56 @@ export function getOneWayDirection(gridData: Tile[][], gridSizeValue: number, x:
     : (flipped ? 'west' : 'east');
 }
 
+/**
+ * 车行门道只允许沿自身通道轴向进出（与桥梁同理）：
+ * 返回 true 表示该方向会横穿门柱/围墙，应视作不可进入。
+ */
+export function blocksVehicleGateEntry(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  direction: CarDirection
+): boolean {
+  if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
+  const tile = gridData[y]?.[x];
+  const type = tile?.building?.type;
+  if (!type || !isVehicleGateType(type)) return false;
+  const axis = getGateAxis(tile.building.orientation);
+  return axis === 'ns'
+    ? !(direction === 'north' || direction === 'south')
+    : !(direction === 'east' || direction === 'west');
+}
+
+/**
+ * 车辆在门道处的居中系数（0~1）：驶入门洞时从所在车道平滑收拢到门洞中线，
+ * 穿出后再回到原车道，避免车身擦碰门柱、被门柱挡住。
+ */
+export function getGateLaneFactor(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  progress: number,
+  stepX: number,
+  stepY: number
+): number {
+  const isGateAt = (gx: number, gy: number): boolean => {
+    if (gx < 0 || gy < 0 || gx >= gridSizeValue || gy >= gridSizeValue) return false;
+    return isVehicleGateType(gridData[gy]?.[gx]?.building?.type);
+  };
+  const RAMP = 0.25;
+  let factor = 1;
+  if (isGateAt(x, y)) factor = Math.min(factor, Math.min(progress, 1 - progress) / RAMP);
+  if (progress > 1 - RAMP && isGateAt(x + stepX, y + stepY)) {
+    factor = Math.min(factor, (1 - progress) / RAMP);
+  }
+  if (progress < RAMP && isGateAt(x - stepX, y - stepY)) {
+    factor = Math.min(factor, progress / RAMP);
+  }
+  return Math.max(0, Math.min(1, factor));
+}
+
 // Check if a car can enter a tile from a given direction
 // Bridges can only be entered along their orientation (ns bridges: north/south, ew bridges: east/west)
 function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x: number, y: number, direction: CarDirection): boolean {
@@ -70,8 +121,8 @@ function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x:
   
   // If it's a bridge, check if the direction matches the bridge orientation
   if (tile.building.type === 'bridge') {
-    // Rail bridges are not valid for cars
-    if (tile.building.bridgeTrackType === 'rail') return false;
+    // Rail / high-speed viaduct bridges are not valid for cars
+    if (!isRoadBridgeTrack(tile.building.bridgeTrackType)) return false;
     
     const orientation = tile.building.bridgeOrientation;
     // ns bridges only allow north/south travel
@@ -80,6 +131,11 @@ function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x:
     if (orientation === 'ew' && (direction === 'east' || direction === 'west')) return true;
     // Direction doesn't match bridge orientation - can't enter
     return false;
+  }
+
+  // 车行门道（小区大门 / 道闸 / 公园大门等）同样只能沿门洞通道轴向驶入
+  if (isVehicleGateType(tile.building.type)) {
+    return !blocksVehicleGateEntry(gridData, gridSizeValue, x, y, direction);
   }
   
   // Regular roads can be entered from any direction; one-way roads only from their flow direction
@@ -90,6 +146,13 @@ function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x:
 }
 
 // Get available direction options from a tile
+const CAR_DIRECTION_STEP: Record<CarDirection, { dx: number; dy: number }> = {
+  north: { dx: -1, dy: 0 },
+  south: { dx: 1, dy: 0 },
+  east: { dx: 0, dy: -1 },
+  west: { dx: 0, dy: 1 },
+};
+
 export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x: number, y: number): CarDirection[] {
   const options: CarDirection[] = [];
   const currentOneWay = getOneWayDirection(gridData, gridSizeValue, x, y);
@@ -104,6 +167,16 @@ export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x
     if (currentOneWay && dir !== currentOneWay) continue;
     if (!isRoadTile(gridData, gridSizeValue, nx, ny)) continue;
     if (!canEnterTileFromDirection(gridData, gridSizeValue, nx, ny, dir)) continue;
+    // 死胡同门道（穿过门洞后不是可继续车行的路）：不主动拐进去，避免车辆进门后原地掉头
+    if (isVehicleGateType(gridData[ny]?.[nx]?.building?.type)) {
+      const step = CAR_DIRECTION_STEP[dir];
+      const beyondX = nx + step.dx;
+      const beyondY = ny + step.dy;
+      if (!isRoadTile(gridData, gridSizeValue, beyondX, beyondY) ||
+          blocksVehicleGateEntry(gridData, gridSizeValue, beyondX, beyondY, dir)) {
+        continue;
+      }
+    }
     options.push(dir);
   }
   return options;
@@ -122,10 +195,10 @@ export function pickNextDirection(
   const options = getDirectionOptions(gridData, gridSizeValue, x, y);
   if (options.length === 0) return null;
   
-  // Check if current tile is a bridge - if so, only allow going straight
+  // Check if current tile is a bridge or vehicle gate - if so, only allow going straight
   const currentTile = gridData[y]?.[x];
-  if (currentTile?.building.type === 'bridge') {
-    // On a bridge, only continue in the same direction (no turning)
+  if (currentTile && (currentTile.building.type === 'bridge' || isVehicleGateType(currentTile.building.type))) {
+    // On a bridge or inside a gate opening, only continue in the same direction (no turning)
     if (options.includes(previousDirection)) {
       return previousDirection;
     }
@@ -134,15 +207,8 @@ export function pickNextDirection(
   
   // Filter out directions that would enter a bridge from an invalid angle
   // For each direction, check if the target tile can be entered from that direction
-  const directionOffsets: Record<CarDirection, { dx: number; dy: number }> = {
-    'north': { dx: -1, dy: 0 },
-    'south': { dx: 1, dy: 0 },
-    'east': { dx: 0, dy: -1 },
-    'west': { dx: 0, dy: 1 },
-  };
-  
   const validOptions = options.filter(dir => {
-    const offset = directionOffsets[dir];
+    const offset = CAR_DIRECTION_STEP[dir];
     const targetX = x + offset.dx;
     const targetY = y + offset.dy;
     return canEnterTileFromDirection(gridData, gridSizeValue, targetX, targetY, dir);
@@ -458,7 +524,7 @@ export function isTraversableTileForMode(
   if (!tile?.building) return false;
   const type = tile.building.type;
   if (type === 'bridge') {
-    return tile.building.bridgeTrackType !== 'rail';
+    return isRoadBridgeTrack(tile.building.bridgeTrackType);
   }
   if (mode === 'pedestrian') return isPedestrianWalkableType(type) || isPedestrianGateType(type);
   if (mode === 'bicycle') return isBikeAllowedType(type) || isVehicleGateType(type);

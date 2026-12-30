@@ -44,7 +44,8 @@ export type BuildingType =
 
 export type BridgeType = 'small' | 'medium' | 'large' | 'suspension';
 export type BridgeOrientation = 'ns' | 'ew';
-export type BridgeTrackType = 'road' | 'rail';
+/** 桥面承载类型：道路 / 普速铁路 / 高铁高架（无砟轨道 + 桥墩） */
+export type BridgeTrackType = 'road' | 'rail' | 'hsr';
 
 export interface Building {
   type: BuildingType;
@@ -61,6 +62,8 @@ export interface Building {
   flipped?: boolean;
   /** 朝向敏感设施的方向：0=南北向，1=东西向；缺省时自动按相邻道路推断 */
   orientation?: DecorOrientation;
+  /** 轨道等级（仅 type='rail' 有效）：缺省为普通铁路；'high_speed' 为无砟高铁专用轨道 */
+  railGrade?: 'high_speed';
   /** 建筑外观风格（renderConfig 风格包 id）；缺省为原版 */
   style?: string;
   cityId?: string;

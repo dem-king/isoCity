@@ -24,6 +24,7 @@ export const ORIENTED_DECOR_TYPES = new Set<string>([
   'security_booth',
   'community_fence',
   'community_signpost',
+  'park_gate',
 ]);
 
 /** 机动车可穿行的门道（大门本体兼作路面通道） */
@@ -31,6 +32,7 @@ export const VEHICLE_GATE_TYPES = new Set<string>([
   'community_gate_main',
   'parking_barrier',
   'garage_entrance',
+  'park_gate',
 ]);
 
 /** 行人可穿行的门道（含人行门禁） */
@@ -39,7 +41,15 @@ export const PEDESTRIAN_GATE_TYPES = new Set<string>([
   'parking_barrier',
   'garage_entrance',
   'pedestrian_gate',
+  'park_gate',
 ]);
+
+/**
+ * 基础精灵（未镜像态）把门洞画在「东西向」（世界 y 轴）上的朝向设施：
+ * 原画两柱沿世界 x 轴排列、通道沿 y 轴穿过，正好与 orientation=0（南北向通道）相反，
+ * 因此它的镜像状态要在世界朝向基础上再翻转一次，其余设施原画通道本身就是南北向。
+ */
+const BASE_SPRITE_EW_PASSAGE = new Set<string>(['park_gate']);
 
 /** 通道轴向（ns 沿世界 x 轴，ew 沿世界 y 轴） */
 export function getGateAxis(orientation: DecorOrientation | undefined): 'ns' | 'ew' {
@@ -74,8 +84,8 @@ export function getOrientedMirror(
 ): boolean | undefined {
   if (!isOrientedDecorType(type)) return undefined;
   // community_gate_main 基础精灵两柱沿右上↔左下（世界 y 轴），通道沿南北向（世界 x 轴）；
-  // 其余朝向设施同样以 orientation === 1 作为镜像态。
-  const worldMirror = orientation === 1;
+  // 公园大门原画通道沿东西向，需要镜像后才对应南北向，故基础镜像态按类型取反。
+  const worldMirror = (orientation === 1) !== (!!type && BASE_SPRITE_EW_PASSAGE.has(type));
   const rotatedQuarter = (((Math.round(viewRotation) % 4) + 4) % 4) % 2 === 1;
   return rotatedQuarter ? !worldMirror : worldMirror;
 }

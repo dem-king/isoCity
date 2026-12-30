@@ -5,7 +5,7 @@
 
 import { Tile } from '@/types/game';
 import { getRoadColors } from '@/lib/roadTheme';
-import { isCarRoadType } from '@/lib/roadTypes';
+import { isCarRoadType, isRoadBridgeTrack } from '@/lib/roadTypes';
 import { TILE_WIDTH, TILE_HEIGHT, CarDirection } from './types';
 import { 
   TRAFFIC_LIGHT_MIN_ZOOM, 
@@ -121,9 +121,9 @@ function isRoad(grid: Tile[][], gridSize: number, x: number, y: number): boolean
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const tile = grid[y][x];
   const type = tile.building.type;
-  // Road bridges are valid, rail bridges are not
+  // Road bridges are valid, rail / high-speed viaduct bridges are not
   if (type === 'bridge') {
-    return tile.building.bridgeTrackType !== 'rail';
+    return isRoadBridgeTrack(tile.building.bridgeTrackType);
   }
   return isCarRoadType(type);
 }

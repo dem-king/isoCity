@@ -167,68 +167,110 @@ function isRoadWithRailOverlay(tile: Tile): boolean {
   return tile.hasRailOverlay === true && isCarRoadType(tile.building.type);
 }
 
-/**
- * Check if a tile is a rail track (pure rail tile, road with rail overlay, OR rail bridge)
- */
-export function isRailTile(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
-  if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
-  const tile = grid[y][x];
-  // Rail tile, road with rail overlay, or rail bridge
-  return tile.building.type === 'rail' || 
-         isRoadWithRailOverlay(tile) ||
-         (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
+/** 轨道网络等级：普通铁路（有砟、可平交、客货混跑）/ 高铁专线（无砟、接触网、动车组） */
+export type RailNetwork = 'standard' | 'high_speed';
+
+/** 普通铁路车站（2×2）：可连接普通铁路、停靠普速列车 */
+export const CLASSIC_RAIL_STATION_TYPES: ReadonlySet<string> = new Set(['rail_station']);
+/** 高铁车站（2×2）：中央火车总站等，只能连接高铁轨道、停靠动车组 */
+export const HIGH_SPEED_RAIL_STATION_TYPES: ReadonlySet<string> = new Set(['grand_rail_terminal']);
+
+export function stationTypesForNetwork(network: RailNetwork = 'standard'): ReadonlySet<string> {
+  return network === 'high_speed' ? HIGH_SPEED_RAIL_STATION_TYPES : CLASSIC_RAIL_STATION_TYPES;
+}
+
+/** 是否为高铁专用轨道地块（type='rail' 且 railGrade='high_speed'） */
+export function isHighSpeedRailTile(tile: Tile): boolean {
+  return tile.building.type === 'rail' && tile.building.railGrade === 'high_speed';
 }
 
 /**
- * Check if a tile is a rail station (including all tiles of a 2x2 station)
+ * Check if a tile is a rail track for the given network.
+ *  - standard: 普通铁路地块、道路+铁路平交叠层、普铁桥（不含高铁轨道）
+ *  - high_speed: 高铁专用轨道与高铁高架桥（不设平交道口）
  */
-export function isRailStationTile(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
+export function isRailTile(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number,
+  network: RailNetwork = 'standard'
+): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
   const tile = grid[y][x];
-  
-  // Direct rail_station tile (origin)
-  if (tile.building.type === 'rail_station') return true;
-  
-  // Check if this 'empty' tile is part of a 2x2 rail_station
-  if (tile.building.type === 'empty') {
-    // Check tile to the west (this could be origin if we're in east column)
-    if (x > 0 && grid[y][x - 1]?.building.type === 'rail_station') return true;
-    // Check tile to the north (this could be origin if we're in south row)
-    if (y > 0 && grid[y - 1][x]?.building.type === 'rail_station') return true;
-    // Check tile to the northwest (this could be origin if we're in southeast corner)
-    if (x > 0 && y > 0 && grid[y - 1][x - 1]?.building.type === 'rail_station') return true;
+  if (network === 'high_speed') {
+    return isHighSpeedRailTile(tile) ||
+           (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'hsr');
   }
-  
+  if (tile.building.type === 'rail') return !isHighSpeedRailTile(tile);
+  return isRoadWithRailOverlay(tile) ||
+         (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
+}
+
+/** 是否为高铁高架桥地块（跨水高架：无砟轨道 + 桥墩） */
+export function isHighSpeedViaductTile(tile: Tile): boolean {
+  return tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'hsr';
+}
+
+/**
+ * Check if a tile is part of a 2x2 rail station of the given network.
+ * 车站由左上角 origin 地块（建筑类型 = 车站类型）+ 3 个 empty 占地格组成，
+ * 普速站（rail_station）与高铁站（grand_rail_terminal）共用同一套占地判定。
+ */
+export function isRailStationTile(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number,
+  network: RailNetwork = 'standard'
+): boolean {
+  if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
+  const tile = grid[y][x];
+  if (!tile?.building) return false;
+  const types = stationTypesForNetwork(network);
+
+  // Direct station origin tile
+  if (types.has(tile.building.type)) return true;
+
+  // 占地内其余 3 格（origin 位于西 / 北 / 西北）必须是 empty 占位格
+  if (tile.building.type !== 'empty') return false;
+  if (x > 0 && types.has(grid[y][x - 1]?.building.type)) return true;
+  if (y > 0 && types.has(grid[y - 1][x]?.building.type)) return true;
+  if (x > 0 && y > 0 && types.has(grid[y - 1][x - 1]?.building.type)) return true;
+
   return false;
 }
 
 /**
- * Check if a tile has rail (either pure rail tile, road with rail overlay, rail bridge, OR part of rail station)
+ * Check if a tile has rail (track, road overlay, rail bridge, OR part of a rail station) of the network
  */
-function hasRailAtPosition(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
+function hasRailAtPosition(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number,
+  network: RailNetwork = 'standard'
+): boolean {
   if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
-  const tile = grid[y][x];
-  return tile.building.type === 'rail' || 
-         isRailStationTile(grid, gridSize, x, y) || 
-         isRoadWithRailOverlay(tile) ||
-         (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
+  return isRailTile(grid, gridSize, x, y, network) ||
+         isRailStationTile(grid, gridSize, x, y, network);
 }
 
 /**
- * Get adjacent rail connections for a tile
- * Recognizes both pure rail tiles AND road tiles with rail overlay
+ * Get adjacent rail connections for a tile (network-aware)
  */
 export function getAdjacentRail(
   grid: Tile[][],
   gridSize: number,
   x: number,
-  y: number
+  y: number,
+  network: RailNetwork = 'standard'
 ): RailConnection {
   return {
-    north: hasRailAtPosition(grid, gridSize, x - 1, y),
-    east: hasRailAtPosition(grid, gridSize, x, y - 1),
-    south: hasRailAtPosition(grid, gridSize, x + 1, y),
-    west: hasRailAtPosition(grid, gridSize, x, y + 1),
+    north: hasRailAtPosition(grid, gridSize, x - 1, y, network),
+    east: hasRailAtPosition(grid, gridSize, x, y - 1, network),
+    south: hasRailAtPosition(grid, gridSize, x + 1, y, network),
+    west: hasRailAtPosition(grid, gridSize, x, y + 1, network),
   };
 }
 
@@ -1076,6 +1118,273 @@ export function drawRailTrack(
   drawRails(ctx, x, y, trackType, zoom);
 }
 
+// ============================================================================
+// High-Speed Rail Track Drawing (ballastless slab + overhead catenary)
+// ============================================================================
+
+export const HSR_COLORS = {
+  SLAB: '#c6cad0',
+  SLAB_EDGE: '#8f969f',
+  SLAB_JOINT: 'rgba(86, 94, 104, 0.35)',
+  SLEEPER: 'rgba(158, 166, 175, 0.9)',
+  RAIL: '#434a53',
+  RAIL_SHADOW: 'rgba(40, 46, 54, 0.45)',
+  POLE: '#57606e',
+  BEAM: '#6a7381',
+  WIRE: 'rgba(40, 48, 60, 0.72)',
+};
+
+interface HsrSeg {
+  p0: { x: number; y: number };
+  c: { x: number; y: number };
+  p1: { x: number; y: number };
+}
+
+function hsrSegPoint(seg: HsrSeg, t: number): { x: number; y: number; nx: number; ny: number } {
+  const mt = 1 - t;
+  const x = mt * mt * seg.p0.x + 2 * mt * t * seg.c.x + t * t * seg.p1.x;
+  const y = mt * mt * seg.p0.y + 2 * mt * t * seg.c.y + t * t * seg.p1.y;
+  const tx = 2 * mt * (seg.c.x - seg.p0.x) + 2 * t * (seg.p1.x - seg.c.x);
+  const ty = 2 * mt * (seg.c.y - seg.p0.y) + 2 * t * (seg.p1.y - seg.c.y);
+  const len = Math.hypot(tx, ty) || 1;
+  return { x, y, nx: -ty / len, ny: tx / len };
+}
+
+function hsrOffsetPolyline(seg: HsrSeg, offset: number, steps: number): { x: number; y: number }[] {
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const p = hsrSegPoint(seg, i / steps);
+    pts.push({ x: p.x + p.nx * offset, y: p.y + p.ny * offset });
+  }
+  return pts;
+}
+
+function hsrStrokePolyline(ctx: CanvasRenderingContext2D, pts: { x: number; y: number }[]): void {
+  if (pts.length === 0) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.stroke();
+}
+
+/**
+ * Draw ballastless high-speed rail track (concrete slab + twin tracks + catenary portal)
+ * 几何与普通铁路双线一致（同轨距、同线间距、同曲线控制点），只替换道床与上部结构风格。
+ */
+export function drawHighSpeedRailTrack(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  gridX: number,
+  gridY: number,
+  grid: Tile[][],
+  gridSize: number,
+  zoom: number
+): void {
+  const connections = getAdjacentRail(grid, gridSize, gridX, gridY, 'high_speed');
+  const trackType = getTrackType(connections);
+
+  const w = TILE_WIDTH;
+  const h = TILE_HEIGHT;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const center = { x: cx, y: cy };
+  const northEdge = { x: x + w * 0.25, y: y + h * 0.25 };
+  const eastEdge = { x: x + w * 0.75, y: y + h * 0.25 };
+  const southEdge = { x: x + w * 0.75, y: y + h * 0.75 };
+  const westEdge = { x: x + w * 0.25, y: y + h * 0.75 };
+
+  const straight = (a: { x: number; y: number }, b: { x: number; y: number }): HsrSeg => ({
+    p0: a,
+    c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    p1: b,
+  });
+  const curved = (a: { x: number; y: number }, b: { x: number; y: number }): HsrSeg => ({
+    p0: a,
+    c: center,
+    p1: b,
+  });
+
+  const segs: HsrSeg[] = [];
+  let hasCatenary = true;
+
+  switch (trackType) {
+    case 'straight_ns':
+      segs.push(straight(northEdge, southEdge));
+      break;
+    case 'straight_ew':
+      segs.push(straight(eastEdge, westEdge));
+      break;
+    case 'curve_ne':
+      segs.push(curved(northEdge, eastEdge));
+      break;
+    case 'curve_nw':
+      segs.push(curved(northEdge, westEdge));
+      break;
+    case 'curve_se':
+      segs.push(curved(southEdge, eastEdge));
+      break;
+    case 'curve_sw':
+      segs.push(curved(southEdge, westEdge));
+      break;
+    case 'junction_t_n':
+      segs.push(straight(eastEdge, westEdge));
+      segs.push(straight(center, southEdge));
+      break;
+    case 'junction_t_e':
+      segs.push(straight(northEdge, southEdge));
+      segs.push(straight(center, westEdge));
+      break;
+    case 'junction_t_s':
+      segs.push(straight(eastEdge, westEdge));
+      segs.push(straight(center, northEdge));
+      break;
+    case 'junction_t_w':
+      segs.push(straight(northEdge, southEdge));
+      segs.push(straight(center, eastEdge));
+      break;
+    case 'junction_cross':
+      segs.push(straight(northEdge, southEdge));
+      segs.push(straight(eastEdge, westEdge));
+      break;
+    case 'terminus_n':
+      segs.push(straight(center, southEdge));
+      break;
+    case 'terminus_e':
+      segs.push(straight(center, westEdge));
+      break;
+    case 'terminus_s':
+      segs.push(straight(center, northEdge));
+      break;
+    case 'terminus_w':
+      segs.push(straight(center, eastEdge));
+      break;
+    case 'single':
+    default: {
+      const nsLen = Math.hypot(southEdge.x - northEdge.x, southEdge.y - northEdge.y);
+      const dir = { x: (southEdge.x - northEdge.x) / nsLen, y: (southEdge.y - northEdge.y) / nsLen };
+      const stub = nsLen * 0.32;
+      segs.push(straight(
+        { x: cx - dir.x * stub, y: cy - dir.y * stub },
+        { x: cx + dir.x * stub, y: cy + dir.y * stub }
+      ));
+      hasCatenary = false;
+      break;
+    }
+  }
+
+  const trackSep = w * TRACK_SEPARATION_RATIO;
+  const halfSep = trackSep / 2;
+  const railGauge = w * TRACK_GAUGE_RATIO;
+  const halfGauge = railGauge / 2;
+  const slabWidth = trackSep + railGauge + 4.5;
+  const railWidth = zoom >= 0.8 ? 1.15 : 0.95;
+
+  // 1) Concrete slab bed: dark edge then light surface
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+  for (const seg of segs) {
+    const pts = hsrOffsetPolyline(seg, 0, 6);
+    ctx.strokeStyle = HSR_COLORS.SLAB_EDGE;
+    ctx.lineWidth = slabWidth + 1.6;
+    hsrStrokePolyline(ctx, pts);
+    ctx.strokeStyle = HSR_COLORS.SLAB;
+    ctx.lineWidth = slabWidth;
+    hsrStrokePolyline(ctx, pts);
+  }
+
+  // Slab expansion joint on straights
+  if (trackType === 'straight_ns' || trackType === 'straight_ew') {
+    const seg = segs[0];
+    const p = hsrSegPoint(seg, 0.5);
+    ctx.strokeStyle = HSR_COLORS.SLAB_JOINT;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(p.x - p.nx * slabWidth * 0.48, p.y - p.ny * slabWidth * 0.48);
+    ctx.lineTo(p.x + p.nx * slabWidth * 0.48, p.y + p.ny * slabWidth * 0.48);
+    ctx.stroke();
+  }
+
+  // 2) Concrete sleepers (short transverse ticks under each track)
+  if (zoom >= 0.55) {
+    ctx.strokeStyle = HSR_COLORS.SLEEPER;
+    ctx.lineWidth = 1.4;
+    for (const seg of segs) {
+      for (const trackOff of [halfSep, -halfSep]) {
+        for (const t of [0.2, 0.5, 0.8]) {
+          const p = hsrSegPoint(seg, t);
+          const px = p.x + p.nx * trackOff;
+          const py = p.y + p.ny * trackOff;
+          ctx.beginPath();
+          ctx.moveTo(px - p.nx * (halfGauge + 1.8), py - p.ny * (halfGauge + 1.8));
+          ctx.lineTo(px + p.nx * (halfGauge + 1.8), py + p.ny * (halfGauge + 1.8));
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  // 3) Rails: twin tracks × rail pairs
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (const seg of segs) {
+    for (const trackOff of [halfSep, -halfSep]) {
+      for (const railOff of [halfGauge, -halfGauge]) {
+        const pts = hsrOffsetPolyline(seg, trackOff + railOff, 8);
+        ctx.strokeStyle = HSR_COLORS.RAIL_SHADOW;
+        ctx.lineWidth = railWidth + 0.7;
+        hsrStrokePolyline(ctx, pts);
+        ctx.strokeStyle = HSR_COLORS.RAIL;
+        ctx.lineWidth = railWidth;
+        hsrStrokePolyline(ctx, pts);
+      }
+    }
+  }
+
+  // 4) Overhead catenary portal (masts + cross beam + contact wire)
+  if (!hasCatenary) return;
+  const axisDir = (() => {
+    if (connections.north || connections.south) {
+      const len = Math.hypot(southEdge.x - northEdge.x, southEdge.y - northEdge.y);
+      return { x: (southEdge.x - northEdge.x) / len, y: (southEdge.y - northEdge.y) / len };
+    }
+    const len = Math.hypot(westEdge.x - eastEdge.x, westEdge.y - eastEdge.y);
+    return { x: (westEdge.x - eastEdge.x) / len, y: (westEdge.y - eastEdge.y) / len };
+  })();
+  const perp = { x: -axisDir.y, y: axisDir.x };
+  const poleHalf = halfSep + 8.5;
+  const poleH = 19;
+  const baseA = { x: cx + perp.x * poleHalf, y: cy + perp.y * poleHalf };
+  const baseB = { x: cx - perp.x * poleHalf, y: cy - perp.y * poleHalf };
+  const topA = { x: baseA.x, y: baseA.y - poleH };
+  const topB = { x: baseB.x, y: baseB.y - poleH };
+
+  ctx.strokeStyle = HSR_COLORS.POLE;
+  ctx.lineWidth = 1.7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(baseA.x, baseA.y);
+  ctx.lineTo(topA.x, topA.y);
+  ctx.moveTo(baseB.x, baseB.y);
+  ctx.lineTo(topB.x, topB.y);
+  ctx.stroke();
+
+  ctx.strokeStyle = HSR_COLORS.BEAM;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(topA.x, topA.y);
+  ctx.lineTo(topB.x, topB.y);
+  ctx.stroke();
+
+  // Contact wire following the track axis overhead
+  ctx.strokeStyle = HSR_COLORS.WIRE;
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.moveTo(cx - axisDir.x * 24, cy - axisDir.y * 24 - poleH + 1.5);
+  ctx.lineTo(cx + axisDir.x * 24, cy + axisDir.y * 24 - poleH + 1.5);
+  ctx.stroke();
+}
+
 /**
  * Get adjacent rail connections for a combined rail+road tile
  * Checks for both pure rail tiles AND road tiles with rail overlay
@@ -1088,12 +1397,9 @@ export function getAdjacentRailForOverlay(
 ): RailConnection {
   const hasRailAt = (checkX: number, checkY: number): boolean => {
     if (checkX < 0 || checkY < 0 || checkX >= gridSize || checkY >= gridSize) return false;
-    const tile = grid[checkY][checkX];
     // Consider a tile as having rail if it's a rail tile, a rail station (any tile), road with rail overlay, or rail bridge
-    return tile.building.type === 'rail' || 
-           isRailStationTile(grid, gridSize, checkX, checkY) || 
-           isRoadWithRailOverlay(tile) ||
-           (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail');
+    return isRailTile(grid, gridSize, checkX, checkY, 'standard') ||
+           isRailStationTile(grid, gridSize, checkX, checkY, 'standard');
   };
 
   return {
@@ -1735,56 +2041,56 @@ export function getRailDirectionOptions(
   grid: Tile[][],
   gridSize: number,
   x: number,
-  y: number
+  y: number,
+  network: RailNetwork = 'standard'
 ): CarDirection[] {
   const options: CarDirection[] = [];
-  if (hasRailAtPosition(grid, gridSize, x - 1, y)) options.push('north');
-  if (hasRailAtPosition(grid, gridSize, x, y - 1)) options.push('east');
-  if (hasRailAtPosition(grid, gridSize, x + 1, y)) options.push('south');
-  if (hasRailAtPosition(grid, gridSize, x, y + 1)) options.push('west');
+  if (hasRailAtPosition(grid, gridSize, x - 1, y, network)) options.push('north');
+  if (hasRailAtPosition(grid, gridSize, x, y - 1, network)) options.push('east');
+  if (hasRailAtPosition(grid, gridSize, x + 1, y, network)) options.push('south');
+  if (hasRailAtPosition(grid, gridSize, x, y + 1, network)) options.push('west');
   return options;
 }
 
 /**
- * Find all rail stations in the grid
+ * Find all rail stations in the grid for a network（普通站或高铁站）
  */
 export function findRailStations(
   grid: Tile[][],
-  gridSize: number
+  gridSize: number,
+  network: RailNetwork = 'standard'
 ): { x: number; y: number }[] {
   const stations: { x: number; y: number }[] = [];
-  
+  const types = stationTypesForNetwork(network);
+
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
-      if (grid[y][x].building.type === 'rail_station') {
+      if (types.has(grid[y][x].building.type)) {
         stations.push({ x, y });
       }
     }
   }
-  
+
   return stations;
 }
 
 /**
- * Count rail tiles in the grid (includes pure rail tiles, road tiles with rail overlay, AND rail bridges)
+ * Count rail tiles in the grid for a network.
+ * 普通铁路：轨道 + 道路叠层平交 + 铁路桥；高铁：仅高铁专用轨道（不含车站占地）。
  */
 export function countRailTiles(
   grid: Tile[][],
-  gridSize: number
+  gridSize: number,
+  network: RailNetwork = 'standard'
 ): number {
   let count = 0;
-  
+
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
-      const tile = grid[y][x];
-      if (tile.building.type === 'rail' || 
-          isRoadWithRailOverlay(tile) ||
-          (tile.building.type === 'bridge' && tile.building.bridgeTrackType === 'rail')) {
-        count++;
-      }
+      if (isRailTile(grid, gridSize, x, y, network)) count++;
     }
   }
-  
+
   return count;
 }
 
@@ -1917,7 +2223,8 @@ export function findPathOnRails(
   startX: number,
   startY: number,
   endX: number,
-  endY: number
+  endY: number,
+  network: RailNetwork = 'standard'
 ): { x: number; y: number }[] | null {
   // BFS pathfinding on rail network
   const queue: { x: number; y: number; path: { x: number; y: number }[] }[] = [
@@ -1947,7 +2254,7 @@ export function findPathOnRails(
 
       if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
       if (visited.has(key)) continue;
-      if (!isRailTile(grid, gridSize, nx, ny) && !isRailStationTile(grid, gridSize, nx, ny)) continue;
+      if (!isRailTile(grid, gridSize, nx, ny, network) && !isRailStationTile(grid, gridSize, nx, ny, network)) continue;
 
       visited.add(key);
       queue.push({

@@ -21,6 +21,8 @@ import type { GameState } from '../types/game';
 import { COMMERCIAL_BUILDINGS } from '../types/buildings';
 import { isCarRoadType } from '@/lib/roadTypes';
 import type { RealismConfig } from '../config/realism';
+import { planBusLines } from '../transit/busNetwork';
+import { findInterchangeHubs } from '../transit/interchange';
 
 export interface UrbanLayerResult {
   /** flat 索引 -> 新地价（0..100），用于写回 tile.landValue */
@@ -82,9 +84,17 @@ function isOperational(tile: Tile): boolean {
   return true;
 }
 
-/** 收集可达性锚点：就业/商业/学校/轨道站点/公园 */
+/** 收集可达性锚点：就业/商业/学校/轨道站点/公园（公交站点仅统计已成线的站牌与车场） */
 export function collectAccessibilityAnchors(grid: Tile[][], size: number): WeightedAnchor[] {
   const anchors: WeightedAnchor[] = [];
+  // 已成线的公交站牌与车场才提供可达性，未连通道路的站牌不计
+  const busLines = planBusLines(grid, size);
+  const servedBusStops = new Set<string>();
+  const servedBusDepots = new Set<string>();
+  for (const line of busLines) {
+    servedBusDepots.add(`${line.depot.x},${line.depot.y}`);
+    for (const s of line.stops) servedBusStops.add(`${s.x},${s.y}`);
+  }
   for (let y = 0; y < size; y++) {
     const row = grid[y];
     if (!row) continue;
@@ -108,12 +118,23 @@ export function collectAccessibilityAnchors(grid: Tile[][], size: number): Weigh
         anchors.push({ x, y, weight: 16, tauScale: 0.9 });
       } else if (type === 'rail_station') {
         anchors.push({ x, y, weight: 10, tauScale: 1.0 });
+      } else if (type === 'grand_rail_terminal') {
+        // 高铁站：城市级门户枢纽，显著提升周边可达性
+        anchors.push({ x, y, weight: 20, tauScale: 0.82 });
+      } else if (type === 'bus_terminal' && servedBusDepots.has(`${x},${y}`)) {
+        anchors.push({ x, y, weight: 8, tauScale: 1.05 });
+      } else if (type === 'bus_stop' && servedBusStops.has(`${x},${y}`)) {
+        anchors.push({ x, y, weight: 5, tauScale: 1.15 });
       }
       const parkW = PARK_WEIGHTS[type];
       if (parkW) {
         anchors.push({ x, y, weight: parkW, tauScale: 1.3 });
       }
     }
+  }
+  // 综合换乘枢纽（公交总站 ↔ 轨道站同台）：作为枢纽级锚点额外提升周边可达性
+  for (const hub of findInterchangeHubs(grid, size, busLines)) {
+    anchors.push({ x: hub.x, y: hub.y, weight: 12, tauScale: 0.9 });
   }
   return anchors;
 }
@@ -309,12 +330,19 @@ export function computeSatisfaction(
 
       const noise = tile.sim?.noise ?? 0;
 
+      // 停车压力：公共车位越不足（违停/巡游寻位越多），居住满意度扣分越多
+      const parkingRate = typeof metrics.parkingSatisfactionRate === 'number'
+        ? Math.max(0, Math.min(1, metrics.parkingSatisfactionRate))
+        : 1;
+      const parkingPenalty = (1 - parkingRate) * (config.parking?.satisfactionPenalty ?? 0);
+
       const raw =
         w.commute * (100 - Math.min(100, commuteMin)) +
         w.service * serviceScore +
         w.environment * envScore +
         w.housing * housingScore -
-        w.noise * noise;
+        w.noise * noise -
+        parkingPenalty;
       const score = Math.max(0, Math.min(100, raw));
       const roundedScore = Math.round(score * 10) / 10;
 

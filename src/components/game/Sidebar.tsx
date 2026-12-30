@@ -22,6 +22,8 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   zoning: msg('Zoning'),
   expandCity: msg('Expand City'),
   services: msg('Services'),
+  parking: msg('停车场'),
+  transit: msg('公共交通'),
   residential: msg('住宅'),
   commercial: msg('商业'),
   industrial: msg('工业'),
@@ -391,7 +393,7 @@ export const Sidebar = React.memo(function Sidebar({
 
   // 道路与轨道收进一个手风琴，缩短首屏；1/2/3 等快捷键仍然有效
   const roadTools = useMemo(
-    () => [...ROAD_TOOL_ORDER, 'rail', 'subway'] as Tool[],
+    () => [...ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'] as Tool[],
     []
   );
 
@@ -456,6 +458,12 @@ export const Sidebar = React.memo(function Sidebar({
       tools: ['police_station', 'fire_station', 'hospital', 'school', 'university'] as Tool[]
     },
     {
+      // 停车场：地面/生态/停车楼/地下/充电/换乘/自行车/立体车库
+      key: 'parking',
+      label: CATEGORY_LABELS.parking,
+      tools: [...getLandmarkToolsByCategory('parking')] as Tool[]
+    },
+    {
       key: 'parks',
       label: CATEGORY_LABELS.parks,
       tools: ['tree', 'park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead', ...getLandmarkToolsByCategory('parks')] as Tool[]
@@ -512,9 +520,15 @@ export const Sidebar = React.memo(function Sidebar({
       tools: getDecorToolsByCategory('fence') as Tool[],
     },
     {
+      // 公共交通：地标目录 transit 组（集装箱港口 / 中央火车总站 / 公交总站 / 公交站）+ 普速火车站 / 地铁站；高铁轨道归「道路与轨道」分组
+      key: 'transit',
+      label: CATEGORY_LABELS.transit,
+      tools: [...getLandmarkToolsByCategory('transit'), 'rail_station', 'subway_station'] as Tool[]
+    },
+    {
       key: 'utilities',
       label: CATEGORY_LABELS.utilities,
-      tools: ['power_plant', 'water_tower', 'subway_station', 'rail_station', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
+      tools: ['power_plant', 'water_tower', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
     },
     {
       key: 'special',

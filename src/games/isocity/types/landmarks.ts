@@ -10,10 +10,12 @@
 
 import { msg } from 'gt-next';
 import { CITY_BUILDINGS } from './cityBuildings';
+import { PARKING_DEFINITIONS } from './parking';
+import { TRANSIT_DEFINITIONS } from './transit';
 
 export type LandmarkGroup = 'skyscraper' | 'landmark' | 'residential' | 'commercial' | 'industrial'
-  | 'agriculture' | 'parks' | 'sports' | 'waterfront' | 'community' | 'research';
-export type LandmarkSheetId = 'water1' | 'new1' | 'dense' | 'modern' | 'farm' | 'shops' | 'parks' | 'rides';
+  | 'agriculture' | 'parks' | 'sports' | 'waterfront' | 'community' | 'research' | 'parking' | 'transit';
+export type LandmarkSheetId = 'water1' | 'new1' | 'dense' | 'modern' | 'farm' | 'shops' | 'parks' | 'rides' | 'parking' | 'transit';
 export const AGRICULTURE_KEYWORDS = ['farm', '农场', '农业', '牧场', '农田'];
 
 export interface LandmarkSheetConfig {
@@ -40,6 +42,10 @@ export const LANDMARK_SHEETS: Record<LandmarkSheetId, LandmarkSheetConfig> = {
   parks: { id: 'parks', src: '/assets/sprites_red_water_new_parks.png', cols: 5, rows: 6,
     rowEdges: [0, 365, 725, 1060, 1392, 1710, 2048] },
   rides: { id: 'rides', src: '/assets/coaster/rides_large.png', cols: 5, rows: 6 },
+  // 停车场专用图集（scripts/generate-parking-sprites.mjs 生成）
+  parking: { id: 'parking', src: '/assets/sprites_parking.png', cols: 5, rows: 6 },
+  // 公共交通设施图集（scripts/generate-transit-sprites.mjs 生成）：公交站牌等
+  transit: { id: 'transit', src: '/assets/sprites_transit.png', cols: 5, rows: 6 },
 };
 
 export interface LandmarkDefinition {
@@ -457,8 +463,8 @@ export const BASE_LANDMARK_DEFINITIONS = [
     name: msg('集装箱港口'),
     visitorVenue: true,
     cost: 12000,
-    description: msg('2x2 集装箱货运码头，提供大量物流岗位，紧邻水域建造效果更佳'),
-    group: 'landmark',
+    description: msg('2x2 集装箱货运码头，须紧邻水域；远洋集装箱船会靠泊卸货，带来更高贸易收入'),
+    group: 'transit',
     sheet: 'water1',
     row: 5,
     col: 0,
@@ -474,8 +480,8 @@ export const BASE_LANDMARK_DEFINITIONS = [
     name: msg('中央火车总站'),
     visitorVenue: true,
     cost: 11000,
-    description: msg('2x2 多站台尽头式火车总站，城市门户与通勤枢纽'),
-    group: 'landmark',
+    description: msg('2x2 高铁站房，高铁动车组在此始发终到；需用「高铁轨道」连接另一座高铁站后开行动车组交路（跨水自动架设高铁高架桥）；紧邻公交总站可组成换乘枢纽'),
+    group: 'transit',
     sheet: 'water1',
     row: 5,
     col: 1,
@@ -493,8 +499,8 @@ export const BASE_LANDMARK_DEFINITIONS = [
     name: msg('公交总站'),
     visitorVenue: true,
     cost: 5000,
-    description: msg('2x2 巴士场站，大容量公共交通接驳，提升周边可达性'),
-    group: 'landmark',
+    description: msg('2x2 公交总站（车场），须临机动车道；与 2 个以上接路「公交站」连通后自动开通公交环线并配车运行；紧邻轨道站可组成换乘枢纽'),
+    group: 'transit',
     sheet: 'water1',
     row: 5,
     col: 2,
@@ -526,7 +532,7 @@ export const BASE_LANDMARK_DEFINITIONS = [
   },
 ] as const satisfies readonly LandmarkDefinition[];
 
-export const LANDMARK_DEFINITIONS = [...BASE_LANDMARK_DEFINITIONS, ...CITY_BUILDINGS] as const;
+export const LANDMARK_DEFINITIONS = [...BASE_LANDMARK_DEFINITIONS, ...CITY_BUILDINGS, ...PARKING_DEFINITIONS, ...TRANSIT_DEFINITIONS] as const;
 
 export type LandmarkBuildingType = (typeof LANDMARK_DEFINITIONS)[number]['type'];
 

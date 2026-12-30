@@ -11,6 +11,18 @@ import { migrateGameState } from '@/games/isocity/realism/state';
 import { compressGameState, decompressGameState } from '@/lib/shareState';
 import { captureBlueprint, applyBlueprintToState, validateBlueprintPlacement, addBlueprint, loadBlueprints, removeBlueprint, updateBlueprintMeta, saveBlueprints, BLUEPRINTS_STORAGE_KEY } from '@/games/isocity/blueprints';
 import {
+  runParkingLayer,
+  buildingParkingDemand,
+  jobParkingProfile,
+  shopParkingProfile,
+  homeParkingProfile,
+  residentialSelfShare,
+  normalizeParkingState,
+  createInitialParkingState,
+} from '@/games/isocity/realism/parking';
+import { PARKING_BUILDING_TYPES, PARKING_SPECS, getParkingCapacity } from '@/games/isocity/types/parking';
+import { LANDMARK_DEFINITIONS } from '@/games/isocity/types/landmarks';
+import {
   applyCrimeOutcomes,
   clearCrimeOutcomes,
   crimeTimeOfDayFactor,
@@ -541,6 +553,216 @@ console.log('12) 治安写实：案件结算与治安压力');
       !isPoliceStationOperational(undefined)
   );
   clearCrimeOutcomes();
+}
+
+console.log('13) 停车写实：需求、供给、占用与换乘');
+{
+  const cfg = resolveRealismConfig();
+  // ---- 时段曲线与需求公式 ----
+  check('岗位停车高峰在上午 9 点、凌晨 3 点最低', jobParkingProfile(9) === 1 && jobParkingProfile(9) > jobParkingProfile(3) + 0.5);
+  check('商业访客停车午后高峰', shopParkingProfile(14) >= 0.99 && shopParkingProfile(14) > shopParkingProfile(6));
+  check('居民夜间停车明显高于白天', homeParkingProfile(2) > homeParkingProfile(12) + 0.4);
+  check(
+    '低密度住宅自有车位多、高层公寓缺口大',
+    residentialSelfShare(10) > residentialSelfShare(100) &&
+      residentialSelfShare(100) > residentialSelfShare(300) &&
+      approx(residentialSelfShare(300), 0.24)
+  );
+  const officeDay = buildingParkingDemand('office_high', 0, 200, 9, false, cfg);
+  const officeNight = buildingParkingDemand('office_high', 0, 200, 3, false, cfg);
+  check('岗位停车需求早高峰远高于凌晨', officeDay.publicDemand > 40 && officeNight.publicDemand < 8, { day: officeDay.publicDemand, night: officeNight.publicDemand });
+  const aptNight = buildingParkingDemand('apartment_high', 260, 0, 2, false, cfg);
+  const houseNight = buildingParkingDemand('house_small', 10, 0, 2, false, cfg);
+  check('高层公寓夜间公共停车缺口大，小住宅基本自有车位', aptNight.publicDemand > 40 && houseNight.publicDemand < 1.5, { apt: aptNight.publicDemand, house: houseNight.publicDemand });
+
+  // ---- 目录一致性 ----
+  const parkingDefs = LANDMARK_DEFINITIONS.filter((d: any) => d.group === 'parking');
+  check(
+    '停车场目录共 8 种且全部定义容量',
+    parkingDefs.length === 8 && PARKING_BUILDING_TYPES.length === 8 && PARKING_BUILDING_TYPES.every((t) => getParkingCapacity(t) > 0)
+  );
+  check('停车场统一走 parking 图集，2×2 素材 scale=1 对齐地块', parkingDefs.every((d: any) => d.sheet === 'parking' && (d.size !== 2 || d.scale === 1)));
+  const visualSlotCount = PARKING_BUILDING_TYPES.reduce((n, t) => n + PARKING_SPECS[t].slots.filter((slot) => !slot.hidden).length, 0);
+  check('可视车位布局覆盖地面与屋顶车位', visualSlotCount >= 60 && PARKING_SPECS.parking_tower.slots.every((slot) => slot.hidden), visualSlotCount);
+
+  // ---- 场景构造 ----
+  const size = 20;
+  const makeScene = () => {
+    const grid = makeGrid(size);
+    for (let x = 4; x < 16; x++) grid[9][x] = makeTile('road');
+    grid[7][8] = makeTile('office_high', { building: { ...makeTile('office_high').building, jobs: 220 } });
+    grid[11][10] = makeTile('apartment_high', { building: { ...makeTile('apartment_high').building, population: 260 } });
+    return grid;
+  };
+  const makeParkedTile = (type: string, extra: any = {}) => {
+    const t = makeTile(type, extra);
+    t.building.powered = true;
+    t.building.watered = true;
+    return t;
+  };
+  const town: any = createInitialGameState(size, 'ParkTown');
+  town.grid = makeScene();
+  town.gridSize = size;
+  const clock9 = computeClock(2026, 1, 5, 0);
+  clock9.hour = 9;
+  clock9.dayOfWeek = 1;
+  const baseSearch = cfg.modeChoice.carParkingMinutes;
+
+  // ---- 场景一：没有停车场 ----
+  const none = runParkingLayer(town, town.grid, size, clock9, cfg);
+  check(
+    '无停车场：满足率 0、需求全部溢出为违停/巡游',
+    none.state.totalCapacity === 0 && none.state.satisfactionRate === 0 && none.state.totalDemand > 50 && approx(none.state.overflow, none.state.totalDemand, 0.05),
+    { d: none.state.totalDemand, o: none.state.overflow }
+  );
+  check('无停车场：寻位时间显著上升', none.state.avgSearchMinutes > baseSearch + 4, none.state.avgSearchMinutes);
+  const officeFlat = 7 * size + 8;
+  check('需求建筑地块写入停车压力（1=完全无车位）', approx(none.stress[officeFlat], 1, 0.01) && approx(none.coverageByFlat[officeFlat], 0, 0.01));
+
+  // ---- 场景二：建一座立体车库 + 一座地面停车场 ----
+  const grid2 = makeScene().map((row: any[]) => row.map((t: any) => ({ ...t, building: { ...t.building } })));
+  grid2[8][10] = makeParkedTile('parking_tower');
+  grid2[8][12] = makeParkedTile('parking_lot');
+  let step = runParkingLayer(town, grid2, size, clock9, cfg);
+  const tower = step.state.lots.find((l) => l.key === '10,8');
+  check(
+    '接路的立体车库 + 地面停车场投入运营并计入车位',
+    !!tower && tower.operational && tower.connected && tower.capacity === 36 && step.state.totalCapacity === 42,
+    { cap: step.state.totalCapacity, lots: step.state.lots.length }
+  );
+  check(
+    '建停车场后满足率提升、溢出与寻位时间下降',
+    step.state.satisfactionRate > 0.2 && step.state.overflow < none.state.overflow - 20 && step.state.avgSearchMinutes < none.state.avgSearchMinutes,
+    { sat: step.state.satisfactionRate, over: step.state.overflow, search: step.state.avgSearchMinutes }
+  );
+  check('停车场所在格写入占用率（供停车图层着色）', (step.stress[8 * size + 10] ?? -1) > 0, step.stress[8 * size + 10]);
+
+  // 占用率随 tick 平滑上升
+  let occTown = town;
+  let occSnap = step;
+  for (let i = 0; i < 8; i++) {
+    occTown = { ...occTown, parking: occSnap.state };
+    occSnap = runParkingLayer(occTown, grid2, size, clock9, cfg);
+  }
+  const towerAfter = occSnap.state.lots.find((l) => l.key === '10,8')!;
+  check(
+    '占用率随 tick 平滑上升并接近需求、不超过容量',
+    towerAfter.occupied > tower!.occupied && towerAfter.occupied > 10 && towerAfter.utilization <= 1 && towerAfter.occupied <= towerAfter.capacity,
+    { first: tower!.occupied, after: towerAfter.occupied }
+  );
+  check('累计周转随进出增长', towerAfter.turnover > tower!.turnover);
+
+  // ---- 未接路的停车场不运营 ----
+  const grid3 = makeScene();
+  grid3[1][1] = makeParkedTile('parking_lot');
+  const disconnected = runParkingLayer(town, grid3, size, clock9, cfg);
+  const offLot = disconnected.state.lots.find((l) => l.key === '1,1')!;
+  check('未接路的停车场不运营、不计入车位供给', !!offLot && !offLot.connected && !offLot.operational && disconnected.state.totalCapacity === 0 && offLot.occupied === 0);
+
+  // ---- 未通电的充电停车场不运营 ----
+  const grid4 = makeScene();
+  grid4[7][12] = makeParkedTile('ev_charging_lot');
+  grid4[7][12].building.powered = false;
+  grid4[7][13] = makeTile('empty');
+  grid4[8][12] = makeTile('empty');
+  grid4[8][13] = makeTile('empty');
+  const noPower = runParkingLayer(town, grid4, size, clock9, cfg);
+  const evLot = noPower.state.lots.find((l) => l.key === '12,7')!;
+  check('充电停车场未通电时不运营', !!evLot && evLot.connected && !evLot.operational && noPower.state.totalCapacity === 0);
+  grid4[7][12].building.powered = true;
+  const poweredEv = runParkingLayer(town, grid4, size, clock9, cfg);
+  const evLotOn = poweredEv.state.lots.find((l) => l.key === '12,7')!;
+  check('充电停车场通电后投入运营', evLotOn.operational && poweredEv.state.totalCapacity === 12, { cap: poweredEv.state.totalCapacity });
+
+  // ---- 换乘停车场（P+R）：靠近轨道站才生效 ----
+  const grid5 = makeGrid(size);
+  for (let x = 4; x < 16; x++) grid5[9][x] = makeTile('road');
+  grid5[8][9] = makeParkedTile('subway_station');
+  grid5[8][11] = makeParkedTile('park_and_ride');
+  grid5[8][12] = makeTile('empty');
+  grid5[7][11] = makeTile('empty');
+  grid5[7][12] = makeTile('empty');
+  grid5[10][10] = makeTile('apartment_high', { building: { ...makeTile('apartment_high').building, population: 260 } });
+  const prTown: any = { ...town, grid: grid5 };
+  const prOn = runParkingLayer(prTown, grid5, size, clock9, cfg);
+  check(
+    'P+R 紧邻地铁站时生效：覆盖附近居民并拦截换乘需求',
+    prOn.parkAndRideByFlat[10 * size + 10] === 1 && prOn.state.parkAndRideTrips > 0,
+    { flag: prOn.parkAndRideByFlat[10 * size + 10], trips: prOn.state.parkAndRideTrips }
+  );
+  const grid6 = grid5.map((row: any[]) => row.map((t: any) => ({ ...t, building: { ...t.building } })));
+  grid6[8][9] = makeTile('grass');
+  const prOff = runParkingLayer(prTown, grid6, size, clock9, cfg);
+  check('没有轨道站时 P+R 不生效', prOff.parkAndRideByFlat[10 * size + 10] === 0 && prOff.state.parkAndRideTrips === 0);
+
+  // ---- 自行车停放点 ----
+  const grid7 = makeScene();
+  grid7[8][10] = makeParkedTile('bike_parking');
+  const bikeRes = runParkingLayer(town, grid7, size, clock9, cfg);
+  check(
+    '自行车停放点提供容量并覆盖周边骑行目的地',
+    bikeRes.state.bikeCapacity === 36 && bikeRes.bikeParkingByFlat[11 * size + 10] === 1 && bikeRes.state.totalCapacity === 0,
+    { bike: bikeRes.state.bikeCapacity, covered: bikeRes.bikeParkingByFlat[11 * size + 10] }
+  );
+
+  // ---- 满意度：停车不足扣分 ----
+  const satServices: any = {
+    police: Array.from({ length: size }, () => Array(size).fill(60)),
+    fire: Array.from({ length: size }, () => Array(size).fill(60)),
+    health: Array.from({ length: size }, () => Array(size).fill(60)),
+    education: Array.from({ length: size }, () => Array(size).fill(60)),
+    power: Array.from({ length: size }, () => Array(size).fill(true)),
+    water: Array.from({ length: size }, () => Array(size).fill(true)),
+  };
+  const satGrid = makeGrid(size);
+  satGrid[5][5] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 100 } });
+  satGrid[5][5].sim = { accessibility: 80, landValue: 70, noise: 10, pollution: 0, developScore: 0 };
+  const satNodes: any[] = [{ x: 5, y: 5, type: 'health', capacity: 100, load: 100, eta: 0.9, etaCache: new Map(), validUntilTick: 0 }];
+  const satBase: any = { ...createInitialGameState(size, 'sat').realismMetrics, peakCongestion: 0.2 };
+  const satGood = computeSatisfaction(satGrid, size, satServices, satNodes, { ...satBase, parkingSatisfactionRate: 1 }, cfg);
+  const satBad = computeSatisfaction(satGrid, size, satServices, satNodes, { ...satBase, parkingSatisfactionRate: 0 }, cfg);
+  check('停车满足率下降会拉低居住满意度', satGood.list[0].score - satBad.list[0].score >= cfg.parking.satisfactionPenalty - 0.2, { good: satGood.list[0].score, bad: satBad.list[0].score });
+
+  // ---- simulateTick 集成：状态写回、指标与地块压力 ----
+  const simTown: any = createInitialGameState(30, 'SimParkTown');
+  const simGrid = makeGrid(30);
+  for (let x = 6; x < 24; x++) simGrid[15][x] = makeTile('road');
+  simGrid[13][10] = makeTile('office_high', { building: { ...makeTile('office_high').building, jobs: 200, constructionProgress: 100, powered: true, watered: true } });
+  simGrid[17][12] = makeTile('apartment_high', { building: { ...makeTile('apartment_high').building, population: 200, constructionProgress: 100, powered: true, watered: true } });
+  simGrid[14][14] = makeParkedTile('parking_garage');
+  simGrid[14][15] = makeTile('empty');
+  simGrid[15][14] = makeTile('empty');
+  simGrid[15][15] = makeTile('empty');
+  simGrid[10][10] = makeTile('power_plant');
+  simGrid[10][11] = makeTile('empty');
+  simGrid[11][10] = makeTile('empty');
+  simGrid[11][11] = makeTile('empty');
+  simGrid[10][16] = makeTile('water_tower');
+  simGrid[16][20] = makeTile('water_tower');
+  simTown.grid = simGrid;
+  simTown.gridSize = 30;
+  const simAfter: any = simulateTick(simTown);
+  check(
+    'simulateTick 产出停车场状态与停车指标',
+    !!simAfter.parking && Array.isArray(simAfter.parking.lots) &&
+      simAfter.parking.lots.length === 1 && simAfter.parking.lots[0].type === 'parking_garage' &&
+      typeof simAfter.realismMetrics.parkingSatisfactionRate === 'number' &&
+      simAfter.realismMetrics.parkingCapacity >= 0 &&
+      typeof simAfter.realismMetrics.parkingSearchMinutes === 'number',
+    { lots: simAfter.parking?.lots?.length, m: simAfter.realismMetrics.parkingSatisfactionRate }
+  );
+  check('simulateTick 把停车压力写回建筑地块 sim', typeof simAfter.grid[13][10].sim?.parkingStress === 'number');
+
+  // ---- 存档迁移与清洗 ----
+  const initialParking = createInitialParkingState();
+  check('初始停车状态：无需求时满足率为 1', initialParking.satisfactionRate === 1 && initialParking.lots.length === 0);
+  const normalizedGarbage = normalizeParkingState({ lots: [{ type: 'not_a_lot', x: 1, y: 2 }, { type: 'parking_lot', x: 3, y: 4, capacity: 6, occupied: 99, key: '3,4' }], satisfactionRate: 9 });
+  check(
+    '停车状态清洗：丢弃非法条目、占用率夹逼到容量',
+    normalizedGarbage.lots.length === 1 && normalizedGarbage.lots[0].occupied === 6 && normalizedGarbage.lots[0].utilization === 1 && normalizedGarbage.satisfactionRate === 1
+  );
+  const migratedOld: any = migrateGameState({ grid: makeGrid(8), gridSize: 8, stats: { money: 1, population: 0 } } as any);
+  check('旧存档迁移补齐 parking 字段', !!migratedOld.parking && Array.isArray(migratedOld.parking.lots) && migratedOld.parking.satisfactionRate === 1);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

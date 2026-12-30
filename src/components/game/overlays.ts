@@ -109,6 +109,18 @@ export const OVERLAY_CONFIG: Record<OverlayMode, OverlayConfig> = {
     activeColor: 'bg-sky-500',
     hoverColor: 'hover:bg-sky-600',
   },
+  parking: {
+    label: '停车',
+    title: '停车压力（建筑：绿=车位充足，红=缺口大；停车场：绿=空场，红=满位）',
+    activeColor: 'bg-indigo-500',
+    hoverColor: 'hover:bg-indigo-600',
+  },
+  transit: {
+    label: '线路',
+    title: '公共交通线路：彩色折线 = 公交环线（白圈 = 停靠站，方块 = 车场），紫色 = 高铁轨道与高铁站',
+    activeColor: 'bg-violet-500',
+    hoverColor: 'hover:bg-violet-600',
+  },
 };
 
 /** Map of building tools to their corresponding overlay mode */
@@ -128,6 +140,20 @@ export const TOOL_TO_OVERLAY_MAP: Record<string, OverlayMode> = {
   university: 'education',
   subway_station: 'subway',
   subway: 'subway',
+  // 停车场：选中任一停车场工具时自动切到「停车压力」图层，方便找车位缺口
+  parking_lot: 'parking',
+  parking_lot_eco: 'parking',
+  parking_garage: 'parking',
+  parking_underground: 'parking',
+  ev_charging_lot: 'parking',
+  park_and_ride: 'parking',
+  bike_parking: 'parking',
+  parking_tower: 'parking',
+  // 公共交通：选中公交站牌/总站/高铁站/高铁轨道工具时自动切到「线路」图层
+  hsr: 'transit',
+  bus_stop: 'transit',
+  bus_terminal: 'transit',
+  grand_rail_terminal: 'transit',
 };
 
 /** Get the button class name for an overlay button */
@@ -246,6 +272,33 @@ export function getOverlayFillStyle(
       return `rgba(56, 189, 248, ${(0.08 + t * 0.62).toFixed(3)})`;
     }
 
+    case 'parking': {
+      // 停车压力：建筑（0=车位充足 → 1=缺口大）；停车场（0=空场 → 1=满位）
+      const pressure = tile.sim?.parkingStress;
+      if (pressure === undefined || tile.building.type === 'water') return NO_OVERLAY;
+      if (pressure <= 0.02) return 'rgba(34, 197, 94, 0.16)';
+      const t = Math.max(0, Math.min(1, pressure));
+      // 绿 → 黄 → 红
+      const r = Math.round(34 + t * 205);
+      const g = Math.round(197 - t * 130);
+      const b = Math.round(94 - t * 40);
+      return `rgba(${r}, ${g}, ${b}, ${(0.22 + t * 0.46).toFixed(3)})`;
+    }
+
+    case 'transit': {
+      // 线路图层：公交站牌/车场浅蓝底，高铁轨道与高铁站紫色高亮，普铁淡灰蓝
+      const b = tile.building;
+      if (b.type === 'rail') {
+        return b.railGrade === 'high_speed' ? 'rgba(139, 92, 246, 0.72)' : 'rgba(148, 163, 184, 0.32)';
+      }
+      // 高铁高架桥（跨水）：与高铁轨道同为紫色高亮
+      if (b.type === 'bridge' && b.bridgeTrackType === 'hsr') return 'rgba(139, 92, 246, 0.72)';
+      if (b.type === 'grand_rail_terminal') return 'rgba(139, 92, 246, 0.45)';
+      if (b.type === 'bus_terminal') return 'rgba(14, 165, 233, 0.32)';
+      if (b.type === 'bus_stop') return 'rgba(56, 189, 248, 0.45)';
+      return NO_OVERLAY;
+    }
+
     case 'subway':
       // Underground view overlay - keep existing behavior
       return tile.hasSubway
@@ -269,7 +322,7 @@ export function getOverlayForTool(tool: string): OverlayMode {
 /** List of all overlay modes (for iteration) */
 export const OVERLAY_MODES: OverlayMode[] = [
   'none', 'power', 'water', 'fire', 'police', 'health', 'education', 'subway',
-  'traffic', 'landValue', 'noise', 'accessibility',
+  'traffic', 'landValue', 'noise', 'accessibility', 'parking', 'transit',
 ];
 
 // ============================================================================
@@ -290,6 +343,8 @@ export const OVERLAY_TO_BUILDING_TYPES: Record<OverlayMode, string[]> = {
   landValue: [],
   noise: [],
   accessibility: [],
+  parking: [],
+  transit: [],
 };
 
 /** Overlay circle stroke colors (light/visible colors) */
@@ -306,6 +361,8 @@ export const OVERLAY_CIRCLE_COLORS: Record<OverlayMode, string> = {
   landValue: 'transparent',
   noise: 'transparent',
   accessibility: 'transparent',
+  parking: 'transparent',
+  transit: 'transparent',
 };
 
 /** Building highlight glow colors */
@@ -322,6 +379,8 @@ export const OVERLAY_HIGHLIGHT_COLORS: Record<OverlayMode, string> = {
   landValue: 'transparent',
   noise: 'transparent',
   accessibility: 'transparent',
+  parking: 'transparent',
+  transit: 'transparent',
 };
 
 /** Overlay circle fill colors (subtle, for area visibility) */
@@ -338,4 +397,6 @@ export const OVERLAY_CIRCLE_FILL_COLORS: Record<OverlayMode, string> = {
   landValue: 'transparent',
   noise: 'transparent',
   accessibility: 'transparent',
+  parking: 'transparent',
+  transit: 'transparent',
 };

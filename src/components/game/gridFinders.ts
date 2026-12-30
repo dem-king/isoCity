@@ -49,6 +49,7 @@ const BUS_STOP_TYPES = new Set<BuildingType>([
   ...LANDMARK_VISITOR_TYPES,
 ]);
 
+// 休闲目的地：公园大门是通行构筑物（行人穿门而过），不算作停留休闲的公园
 const PARK_TYPES = new Set<BuildingType>([
   'park', 'park_large', 'tennis', 'basketball_courts', 'playground_small',
   'playground_large', 'baseball_field_small', 'soccer_field_small',
@@ -56,7 +57,7 @@ const PARK_TYPES = new Set<BuildingType>([
   'skate_park', 'mini_golf_course', 'bleachers_field', 'go_kart_track',
   'amphitheater', 'greenhouse_garden', 'animal_pens_farm', 'cabin_house',
   'campground', 'marina_docks_small', 'pier_large', 'roller_coaster_small',
-  'community_garden', 'pond_park', 'park_gate', 'mountain_lodge', 'mountain_trailhead',
+  'community_garden', 'pond_park', 'mountain_lodge', 'mountain_trailhead',
   ...DECOR_RECREATION_TYPES, ...LANDMARK_RECREATION,
 ]);
 
@@ -113,7 +114,7 @@ export interface HeliportInfo {
 export interface DockInfo {
   x: number;
   y: number;
-  type: 'marina' | 'pier';
+  type: 'marina' | 'pier' | 'port';
 }
 
 export interface PedestrianDestination {
@@ -450,8 +451,10 @@ export function findOceanConnectedMarinas(
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
       const buildingType = grid[y][x].building.type;
-      if (buildingType === 'marina_docks_small') {
-        // Marina is 2x2, check all tiles around the entire 2x2 footprint
+      const isMarina = buildingType === 'marina_docks_small';
+      const isPort = buildingType === 'container_port';
+      if (isMarina || isPort) {
+        // Marina / container port is 2x2, check all tiles around the entire 2x2 footprint
         // The origin is at (x, y), so the building occupies (x, y), (x+1, y), (x, y+1), (x+1, y+1)
         let foundOceanWater = false;
         
@@ -475,7 +478,7 @@ export function findOceanConnectedMarinas(
         }
         
         if (foundOceanWater) {
-          oceanMarinas.push({ x, y, type: 'marina' });
+          oceanMarinas.push({ x, y, type: isPort ? 'port' : 'marina' });
         }
       }
     }
@@ -940,8 +943,7 @@ function collectWaterFeatures(world: WaterWorld) {
   const { grid, gridSize } = world;
   const docks = findMarinasAndPiers(grid, gridSize);
   const spawnPoints = findOceanSpawnPoints(grid, gridSize);
-  const oceanMarinas = spawnPoints.length && docks.some(dock => dock.type === 'marina')
-    ? findOceanConnectedMarinas(grid, gridSize) : [];
+  const oceanMarinas = spawnPoints.length ? findOceanConnectedMarinas(grid, gridSize) : [];
   let bays: BayInfo[] | undefined;
   return {
     docks, spawnPoints, oceanMarinas,
@@ -979,7 +981,10 @@ export function getWaterFeatures(world: WaterWorld) {
     const row = grid[y];
     for (let x = 0; x < gridSize; x++) {
       const type = row[x].building.type;
-      const kind = type === 'water' ? 1 : type === 'marina_docks_small' ? 2 : type === 'pier_large' ? 3 : 0;
+      const kind = type === 'water' ? 1
+        : type === 'marina_docks_small' ? 2
+        : type === 'pier_large' ? 3
+        : type === 'container_port' ? 4 : 0;
       const index = y * gridSize + x;
       if (shape[index] !== kind) {
         shape[index] = kind;

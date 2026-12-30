@@ -13,6 +13,7 @@ import type {
   ResidentSatisfaction,
   RoadSegmentState,
   ServiceNode,
+  TransitKind,
   Trip,
   WorldClock,
   YearbookEntry,
@@ -25,6 +26,40 @@ import {
   TICKS_PER_DAY,
 } from '../config/realism';
 import { computeClock, createInitialClock } from './clock';
+import { createInitialParkingState, normalizeParkingState } from './parking';
+import { isRoadType } from '@/lib/roadTypes';
+import { isPedestrianGateType, isVehicleGateType } from '../types/orientation';
+
+/**
+ * 公园大门在加入朝向体系之前就存在，旧存档里它的 orientation 是 undefined：
+ * 读档时按周围道路走向补一个朝向，避免门洞背对道路（0=南北通道，1=东西通道）。
+ */
+function backfillParkGateOrientations(grid: unknown): void {
+  if (!Array.isArray(grid)) return;
+  const size = grid.length;
+  const roadAt = (gx: number, gy: number): boolean => {
+    if (gx < 0 || gy < 0 || gx >= size || gy >= size) return false;
+    const row = grid[gy] as Array<{ building?: { type?: string } }> | undefined;
+    const type = row?.[gx]?.building?.type;
+    return !!type && (isRoadType(type) || type === 'bridge' || isVehicleGateType(type) || isPedestrianGateType(type));
+  };
+  for (let y = 0; y < size; y++) {
+    const row = grid[y] as Array<{ building?: { type?: string; orientation?: 0 | 1 } }> | undefined;
+    if (!Array.isArray(row)) continue;
+    for (let x = 0; x < size; x++) {
+      const building = row[x]?.building;
+      if (!building || building.type !== 'park_gate' || building.orientation !== undefined) continue;
+      let ns = 0;
+      let ew = 0;
+      for (const dist of [1, 2]) {
+        const weight = dist === 1 ? 3 : 1;
+        if (roadAt(x - dist, y) || roadAt(x + dist, y)) ns += weight;
+        if (roadAt(x, y - dist) || roadAt(x, y + dist)) ew += weight;
+      }
+      building.orientation = ew > ns ? 1 : 0;
+    }
+  }
+}
 
 export function createDefaultMetrics(): RealismMetrics {
   return {
@@ -46,7 +81,25 @@ export function createDefaultMetrics(): RealismMetrics {
     lastMonthPopulation: 0,
     monthInMigration: 0,
     monthOutMigration: 0,
+    parkingSatisfactionRate: 1,
+    parkingDemand: 0,
+    parkingCapacity: 0,
+    parkingOccupied: 0,
+    parkingOverflow: 0,
+    parkingSearchMinutes: 2.5,
+    transitDailyRidership: { bus: 0, metro: 0, rail: 0, high_speed: 0 },
   };
+}
+
+/** 清洗分制式客流指标：缺字段/非法值按 0 处理（兼容旧存档） */
+function normalizeTransitRidership(raw: unknown): Record<TransitKind, number> {
+  const out: Record<TransitKind, number> = { bus: 0, metro: 0, rail: 0, high_speed: 0 };
+  if (!isObject(raw)) return out;
+  for (const kind of Object.keys(out) as TransitKind[]) {
+    const v = Number((raw as Record<string, unknown>)[kind]);
+    if (Number.isFinite(v) && v >= 0) out[kind] = v;
+  }
+  return out;
 }
 
 export function createDefaultTelemetry(): RealismTelemetry {
@@ -74,6 +127,7 @@ export interface InitialRealismFields {
   realism: RealismSettings;
   realismMetrics: RealismMetrics;
   telemetry: RealismTelemetry;
+  parking: GameState['parking'];
 }
 
 export function createInitialRealismFields(): InitialRealismFields {
@@ -91,6 +145,7 @@ export function createInitialRealismFields(): InitialRealismFields {
     },
     realismMetrics: createDefaultMetrics(),
     telemetry: createDefaultTelemetry(),
+    parking: createInitialParkingState(),
   };
 }
 
@@ -167,6 +222,10 @@ function normalizeTrips(raw: unknown): Trip[] {
       pathIndex: typeof item.pathIndex === 'number' ? item.pathIndex : 0,
       weight: typeof item.weight === 'number' ? item.weight : 1,
       arriveTick: typeof item.arriveTick === 'number' ? item.arriveTick : undefined,
+      parkingSearchMinutes: typeof item.parkingSearchMinutes === 'number' ? item.parkingSearchMinutes : undefined,
+      transitKind: item.transitKind === 'bus' || item.transitKind === 'metro' || item.transitKind === 'rail' || item.transitKind === 'high_speed'
+        ? item.transitKind
+        : undefined,
     });
   }
   return out;
@@ -244,10 +303,14 @@ export function migrateGameState<T extends object>(input: T): T & GameState {
   parsed.satisfaction = Array.isArray(parsed.satisfaction) ? (parsed.satisfaction as ResidentSatisfaction[]) : [];
   parsed.yearbook = Array.isArray(parsed.yearbook) ? (parsed.yearbook as YearbookEntry[]) : [];
   parsed.realism = mergeRealismSettings(parsed.realism);
+  // 停车状态：旧存档无该字段时初始化为空，新存档做一遍清洗
+  parsed.parking = normalizeParkingState(parsed.parking);
 
   const defaultMetrics = createDefaultMetrics();
   if (isObject(parsed.realismMetrics)) {
-    parsed.realismMetrics = { ...defaultMetrics, ...(parsed.realismMetrics as Partial<RealismMetrics>) };
+    const merged = { ...defaultMetrics, ...(parsed.realismMetrics as Partial<RealismMetrics>) };
+    merged.transitDailyRidership = normalizeTransitRidership(merged.transitDailyRidership);
+    parsed.realismMetrics = merged;
   } else {
     parsed.realismMetrics = defaultMetrics;
   }
@@ -261,6 +324,7 @@ export function migrateGameState<T extends object>(input: T): T & GameState {
   if (parsed.stats) {
     parsed.stats.money = INFINITE_MONEY;
   }
+  backfillParkGateOrientations(parsed.grid);
   parsed.gameVersion = GAME_VERSION;
 
   // 清理旧版遗留字段合法性

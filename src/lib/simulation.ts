@@ -25,7 +25,7 @@ import {
 import { generateCityName, generateWaterName } from './names';
 import { INFINITE_MONEY, canAffordMoney, receiveMoney, spendMoney } from './money';
 import { isMobile } from 'react-device-detect';
-import { isCarRoadType, isRoadType, isSlowRoadType, ROAD_BUILDING_TYPES } from './roadTypes';
+import { isCarRoadType, isRoadType, isRoadBridgeTrack, isSlowRoadType, ROAD_BUILDING_TYPES } from './roadTypes';
 import {
   START_YEAR,
   TICK_MINUTES,
@@ -36,6 +36,7 @@ import {
 } from '@/games/isocity/config/realism';
 import { computeClock, isWeekendOrHoliday } from '@/games/isocity/realism/clock';
 import { runTrafficLayer } from '@/games/isocity/realism/traffic';
+import { runParkingLayer } from '@/games/isocity/realism/parking';
 import {
   applyUtilityRationing,
   computeFireExtinguishChance,
@@ -75,6 +76,7 @@ import {
   isDecorBuildingType,
 } from '@/games/isocity/types/decorations';
 import { getLandmarkToolsByCategory, LANDMARK_BUILDING_SIZES, LANDMARK_AURA_TABLE } from '@/games/isocity/types/landmarks';
+import { getParkingSpec, isParkingBuildingType } from '@/games/isocity/types/parking';
 import { CITY_BUILDINGS } from '@/games/isocity/types/cityBuildings';
 import { isOrientedDecorType, isPedestrianGateType, isVehicleGateType, type DecorOrientation } from '@/games/isocity/types/orientation';
 
@@ -691,7 +693,7 @@ function isNearWater(grid: Tile[][], x: number, y: number, size: number): boolea
 // Building types that require water adjacency
 // 含滨水设施装饰：栈桥/浮码头/泊位/灯塔/亲水石阶/救生塔/天鹅船
 const WATERFRONT_BUILDINGS: BuildingType[] = [
-  'marina_docks_small', 'pier_large', 'desalination_plant',
+  'marina_docks_small', 'pier_large', 'desalination_plant', 'container_port',
   'pier_wood', 'dock_floating', 'sailboat_mooring', 'speedboat_jetty',
   'lighthouse', 'water_steps', 'lifeguard_tower', 'swan_pedal_boat',
   ...getLandmarkToolsByCategory('waterfront'),
@@ -925,6 +927,9 @@ function getBridgeVariant(x: number, y: number, bridgeType: BridgeType): number 
   return seed % BRIDGE_VARIANTS[bridgeType];
 }
 
+/** 桥面承载类型：道路 / 普速铁路 / 高铁高架（无砟轨道 + 桥墩） */
+type BridgeCarrier = 'road' | 'rail' | 'hsr';
+
 /** Create a bridge building with all metadata */
 function createBridgeBuilding(
   bridgeType: BridgeType,
@@ -933,7 +938,7 @@ function createBridgeBuilding(
   position: 'start' | 'middle' | 'end',
   index: number,
   span: number,
-  trackType: 'road' | 'rail' = 'road'
+  trackType: BridgeCarrier = 'road'
 ): Building {
   return {
     type: 'bridge',
@@ -977,7 +982,7 @@ function isRoadOrBridgeTile(grid: Tile[][], gridSize: number, x: number, y: numb
 }
 
 /** 根据相邻道路走向推断门道朝向（0=南北沿x轴，1=东西沿y轴） */
-function inferGateOrientation(grid: Tile[][], x: number, y: number, gridSize: number): DecorOrientation {
+export function inferGateOrientation(grid: Tile[][], x: number, y: number, gridSize: number): DecorOrientation {
   // 包含慢行道（步行街/自行车道/鹅卵石路），人行门禁常放在这些路上
   const roadAt = (gx: number, gy: number) => {
     if (gx < 0 || gy < 0 || gx >= gridSize || gy >= gridSize) return false;
@@ -994,9 +999,17 @@ function inferGateOrientation(grid: Tile[][], x: number, y: number, gridSize: nu
   return ew > ns ? 1 : 0;
 }
 
-/** 判断地块类型是否属于指定轨道类型（道路包含所有机动车道） */
-function matchesTrackType(type: BuildingType, trackType: 'road' | 'rail'): boolean {
-  return trackType === 'rail' ? type === 'rail' : isCarRoadType(type);
+/**
+ * 判断地块是否属于指定桥面承载类型：
+ *  - road：所有机动车道
+ *  - rail：普通铁路（不含高铁轨道）
+ *  - hsr：高铁专用轨道（railGrade='high_speed'），只与高铁轨道对接成桥
+ */
+function matchesTrackType(tile: Tile, trackType: BridgeCarrier): boolean {
+  const b = tile.building;
+  if (trackType === 'rail') return b.type === 'rail' && b.railGrade !== 'high_speed';
+  if (trackType === 'hsr') return b.type === 'rail' && b.railGrade === 'high_speed';
+  return isCarRoadType(b.type);
 }
 
 /** Bridge opportunity data */
@@ -1009,7 +1022,7 @@ interface BridgeOpportunity {
   span: number;
   bridgeType: BridgeType;
   waterTiles: { x: number; y: number }[];
-  trackType: 'road' | 'rail'; // What the bridge carries
+  trackType: BridgeCarrier; // What the bridge carries
 }
 
 /** Scan for a bridge opportunity in a specific direction */
@@ -1021,7 +1034,7 @@ function scanForBridgeInDirection(
   dx: number,
   dy: number,
   orientation: BridgeOrientation,
-  trackType: 'road' | 'rail'
+  trackType: BridgeCarrier
 ): BridgeOpportunity | null {
   const waterTiles: { x: number; y: number }[] = [];
   let x = startX + dx;
@@ -1038,7 +1051,7 @@ function scanForBridgeInDirection(
       if (waterTiles.length > MAX_BRIDGE_SPAN) {
         return null; // Too wide to bridge
       }
-    } else if (matchesTrackType(tile.building.type, trackType)) {
+    } else if (matchesTrackType(tile, trackType)) {
       // Found the same track type on the other side - valid bridge opportunity!
       // Note: We only connect to the same track type, NOT to bridges
       // This prevents creating spurious bridges when placing tracks near existing bridges
@@ -1080,14 +1093,14 @@ function detectBridgeOpportunity(
   gridSize: number,
   x: number,
   y: number,
-  trackType: 'road' | 'rail'
+  trackType: BridgeCarrier
 ): BridgeOpportunity | null {
   const tile = grid[y]?.[x];
   if (!tile) return null;
   
   // Only check from the specified track type tiles, not bridges
   // Bridges should only be created when dragging across water to another tile of the same type
-  if (!matchesTrackType(tile.building.type, trackType)) {
+  if (!matchesTrackType(tile, trackType)) {
     return null;
   }
   
@@ -1167,7 +1180,7 @@ function checkAndCreateBridges(
   gridSize: number,
   placedX: number,
   placedY: number,
-  trackType: 'road' | 'rail'
+  trackType: BridgeCarrier
 ): void {
   // Check for bridge opportunities from the placed tile
   const opportunity = detectBridgeOpportunity(grid, gridSize, placedX, placedY, trackType);
@@ -1187,13 +1200,13 @@ function checkAndCreateBridges(
  * 
  * @param state - Current game state
  * @param pathTiles - Array of {x, y} coordinates that were part of the drag
- * @param trackType - Whether this is a 'road' or 'rail' bridge
+ * @param trackType - 桥面承载类型：'road' 道路桥 / 'rail' 普铁桥 / 'hsr' 高铁高架桥
  * @returns Updated game state with bridges created
  */
 export function createBridgesOnPath(
   state: GameState,
   pathTiles: { x: number; y: number }[],
-  trackType: 'road' | 'rail' = 'road'
+  trackType: BridgeCarrier = 'road'
 ): GameState {
   if (pathTiles.length === 0) return state;
   
@@ -1214,8 +1227,8 @@ export function createBridgesOnPath(
   // Check each tile of the specified track type in the path for bridge opportunities
   for (const tile of pathTiles) {
     // Only check from actual track type tiles (not water or other types)
-    const placedType = newGrid[tile.y]?.[tile.x]?.building.type;
-    if (placedType && matchesTrackType(placedType, trackType)) {
+    const placedTile = newGrid[tile.y]?.[tile.x];
+    if (placedTile && matchesTrackType(placedTile, trackType)) {
       checkAndCreateBridges(newGrid, state.gridSize, tile.x, tile.y, trackType);
     }
   }
@@ -1485,6 +1498,43 @@ export function getBuildingEffectSummary(type: BuildingType, level: number = 1):
       break;
     default:
       break;
+  }
+
+  // 公共交通设施：真实运营规则说明
+  if (type === 'bus_stop') {
+    lines.push('公交站牌：须紧邻机动车道；与公交总站连通后自动开通环线，公交车到站停靠');
+    lines.push('起终点都在同一条线路站点 3 格内可改乘公交；所在线路车场紧邻轨道站时可在枢纽换乘轨道');
+  } else if (type === 'bus_terminal') {
+    lines.push('公交总站（车场）：须临机动车道；自动串联周边 2–6 个公交站开行环线，并按线路长度配车');
+    lines.push('与轨道站（地铁站/火车站/高铁站）间距 ≤2 格时组成综合换乘枢纽，支持公交 ↔ 轨道联程出行');
+  } else if (type === 'grand_rail_terminal') {
+    lines.push('高铁站：用「高铁轨道」连接另一座高铁站后开行站间动车组，中途停靠高铁站；高铁跨水自动架设带桥墩的高架桥');
+    lines.push('7 格内覆盖居民/岗位，长途通勤更快；也可作为 P+R 换乘停车场的目标站');
+    lines.push('与接路公交总站间距 ≤2 格时组成综合换乘枢纽，公交 ↔ 高铁可同台换乘');
+  } else if (type === 'rail_station') {
+    lines.push('火车站：与接路公交总站间距 ≤2 格时组成综合换乘枢纽，可公交 ↔ 普铁联程换乘');
+  } else if (type === 'subway_station') {
+    lines.push('地铁站：与接路公交总站间距 ≤2 格时组成综合换乘枢纽，可公交 ↔ 地铁联程换乘');
+  } else if (type === 'container_port') {
+    lines.push('须紧邻与外海连通的水域；远洋集装箱船会靠泊卸货，单次贸易收入约为普通码头的 2.4 倍');
+  }
+
+  // 停车场：车位数、运营条件与特性说明
+  if (isParkingBuildingType(type)) {
+    const spec = getParkingSpec(type);
+    if (spec) {
+      if (spec.kind === 'bike') {
+        lines.push(`可停放约 ${spec.capacity} 辆自行车，提升周边骑行出行吸引力`);
+      } else {
+        lines.push(`提供 ${spec.capacity} 个公共停车位（服务半径 5 格）`);
+        if (spec.kind === 'parkAndRide') lines.push('紧邻地铁/火车站时，可让附近居民停车换乘轨道进城');
+        if (spec.kind === 'ev') lines.push('充电车位：需通电运营，提升周边地价与满意度');
+        if (spec.kind === 'garage' || spec.kind === 'underground' || spec.kind === 'tower') {
+          lines.push('需接入道路并通电运营；占地小、车位密度高');
+        }
+        if (spec.kind === 'eco') lines.push('透水铺装与树阵：净化环境并提升地价');
+      }
+    }
   }
 
   const stats = BUILDING_STATS[type];
@@ -2281,7 +2331,12 @@ function updateBudgetCosts(grid: Tile[][], budget: Budget): Budget {
 }
 
 // PERF: Generate advisor messages - single pass through grid for all building counts
-function generateAdvisorMessages(stats: Stats, services: ServiceCoverage, grid: Tile[][]): AdvisorMessage[] {
+function generateAdvisorMessages(
+  stats: Stats,
+  services: ServiceCoverage,
+  grid: Tile[][],
+  parking?: GameState['parking']
+): AdvisorMessage[] {
   const messages: AdvisorMessage[] = [];
 
   // PERF: Single pass through grid to collect all building stats
@@ -2327,6 +2382,22 @@ function generateAdvisorMessages(stats: Stats, services: ServiceCoverage, grid: 
       icon: 'water',
       messages: [`${unwateredBuildings} 栋建筑缺水，多建水塔、净水厂、中水厂，或临水建海水淡化厂！`],
       priority: unwateredBuildings > 10 ? 'high' : 'medium',
+    });
+  }
+
+  // 停车顾问：公共车位缺口（需求含时段曲线，满足率 < 75% 时提醒）
+  if (parking && parking.totalDemand > 10 && parking.satisfactionRate < 0.75) {
+    const pct = Math.round(parking.satisfactionRate * 100);
+    const gap = Math.round(parking.overflow);
+    messages.push({
+      name: '停车顾问',
+      icon: 'parking',
+      messages: [
+        parking.satisfactionRate < 0.4
+          ? `公共车位严重不足（满足率 ${pct}%，约 ${gap} 个车位缺口）：车辆占道违停、绕行寻位并拉低满意度。请在写字楼/商场/公寓 5 格内补建停车楼、立体车库或地下停车场，并确保紧邻道路、通电运营。`
+          : `公共车位偏紧（满足率 ${pct}%，约 ${gap} 个车位缺口）：高峰时段容易满位。可在「数据视图 → 停车」图层查看缺口（绿=充足，红=紧缺），就近补建停车场或换乘停车场。`,
+      ],
+      priority: parking.satisfactionRate < 0.4 ? 'high' : 'medium',
     });
   }
 
@@ -2926,8 +2997,13 @@ export function simulateTick(state: GameState): GameState {
   // 写实化分层调度（ISOCITY_REALISM_PLAN.md §1.2 / §1.3）
   // ============================================================
 
+  // ---------- L1 停车层（每 tick）：车位供给 / 占用率 / 寻位时间 / P+R 覆盖 ----------
+  // 先于交通层运行：目的地停车寻位时间与换乘覆盖会进入出行方式选择
+  const parkingResult = runParkingLayer(state, newGrid, size, clock, realismConfig);
+  const newParkingState = parkingResult.state;
+
   // ---------- L1 交通（每 tick）：推进旧 trip → 到达 → 生成新 trip → 新 flow/speed ----------
-  const trafficResult = runTrafficLayer(state, newGrid, clock, realismConfig);
+  const trafficResult = runTrafficLayer(state, newGrid, clock, realismConfig, parkingResult);
   const newRoadStates = realismConfig.features.traffic ? trafficResult.roadStates : {};
   const newTrips = realismConfig.features.traffic ? trafficResult.trips : [];
   telemetry.trip_generated += trafficResult.generatedGroups;
@@ -2943,6 +3019,30 @@ export function simulateTick(state: GameState): GameState {
           getModifiableTile(x, y).traffic = 0;
         }
       }
+    }
+  }
+
+  // 把停车压力写回建筑地块（供「停车压力」图层与检查器读取；无需求/非停车场不写入）
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const flat = y * size + x;
+      const rawStress = parkingResult.stress[flat];
+      if (rawStress < 0) continue;
+      const rounded = Math.round(rawStress * 100) / 100;
+      const baseTile = newGrid[y]?.[x];
+      if (!baseTile) continue;
+      const prevStress = baseTile.sim?.parkingStress;
+      if (prevStress !== undefined && Math.abs(prevStress - rounded) < 0.01) continue;
+      const tile = getModifiableTile(x, y);
+      const prevSim = tile.sim;
+      tile.sim = {
+        accessibility: prevSim?.accessibility ?? 0,
+        landValue: prevSim?.landValue ?? tile.landValue,
+        noise: prevSim?.noise ?? 0,
+        pollution: prevSim?.pollution ?? tile.pollution,
+        developScore: prevSim?.developScore ?? 0,
+        parkingStress: rounded,
+      };
     }
   }
 
@@ -3002,6 +3102,21 @@ export function simulateTick(state: GameState): GameState {
     crimePressure = Math.max(0, crimePressure - dailyCrimePressureDecay(calculateAverageCoverage(services.police)));
   }
 
+  // 公共交通日均客流：本 tick 到达客流 × 96 折算为日客流估计，再随 tick 指数平滑，避免单 tick 抖动
+  const prevRidership = prevMetrics.transitDailyRidership ?? { bus: 0, metro: 0, rail: 0, high_speed: 0 };
+  const smoothRidership = (kind: keyof typeof prevRidership): number => {
+    const perTick = trafficResult.arrivedByKind[kind] ?? 0;
+    const target = Math.min(9_999_999, perTick * TICKS_PER_DAY);
+    const prev = prevRidership[kind] ?? 0;
+    return Math.round(prev + (target - prev) * 0.08);
+  };
+  const transitDailyRidership = {
+    bus: smoothRidership('bus'),
+    metro: smoothRidership('metro'),
+    rail: smoothRidership('rail'),
+    high_speed: smoothRidership('high_speed'),
+  };
+
   // 聚合指标
   const metrics = {
     ...prevMetrics,
@@ -3021,6 +3136,13 @@ export function simulateTick(state: GameState): GameState {
     monthCrimesEscaped,
     monthCrimeResponseSec: Math.round(monthCrimeResponseSec * 10) / 10,
     crimePressure: Math.round(crimePressure * 10) / 10,
+    parkingSatisfactionRate: newParkingState.satisfactionRate,
+    parkingDemand: newParkingState.totalDemand,
+    parkingCapacity: newParkingState.totalCapacity,
+    parkingOccupied: newParkingState.totalOccupied,
+    parkingOverflow: newParkingState.overflow,
+    parkingSearchMinutes: newParkingState.avgSearchMinutes,
+    transitDailyRidership,
   };
 
   // ---------- L3 土地与经济（每日） ----------
@@ -3166,7 +3288,7 @@ export function simulateTick(state: GameState): GameState {
   newStats.money = INFINITE_MONEY;
 
   // Generate advisor messages
-  const advisorMessages = generateAdvisorMessages(newStats, services, newGrid);
+  const advisorMessages = generateAdvisorMessages(newStats, services, newGrid, newParkingState);
 
   // Keep existing notifications
   const newNotifications = [...state.notifications];
@@ -3214,6 +3336,7 @@ export function simulateTick(state: GameState): GameState {
     yearbook: newYearbook,
     realismMetrics: metrics,
     telemetry,
+    parking: newParkingState,
   };
 }
 
@@ -3693,6 +3816,10 @@ export function placeBuilding(
   const tile = state.grid[y]?.[x];
   if (!tile) return state;
 
+  // 高铁轨道工具（hsr）：以 type='rail' 落位，但打上 railGrade='high_speed' 标记
+  const placingHsr = buildingType === 'rail' && state.selectedTool === 'hsr';
+  const existingIsHsrRail = tile.building.type === 'rail' && tile.building.railGrade === 'high_speed';
+
   // Can't build on water
   if (tile.building.type === 'water') return state;
 
@@ -3704,6 +3831,11 @@ export function placeBuilding(
     isRoadType(tile.building.type) &&
     tile.building.type !== buildingType
   ) {
+    return state;
+  }
+
+  // 普通机动车道不能直接压在高铁轨道上（高铁不设平交道口，需先拆除高铁轨道）
+  if (buildingType && isCarRoadType(buildingType) && existingIsHsrRail) {
     return state;
   }
 
@@ -3720,10 +3852,18 @@ export function placeBuilding(
 
   // Can't place rail on existing buildings (only allow on grass, tree, existing rail, or road - rail+road creates combined tile)
   if (buildingType === 'rail') {
-    const allowed = tile.building.type === 'grass' || tile.building.type === 'tree' ||
-      tile.building.type === 'rail' || isCarRoadType(tile.building.type);
-    if (!allowed) {
-      return state; // Can't place rail on existing building
+    if (placingHsr) {
+      // 高铁专线：只铺在草地/树/已有高铁轨道上；不能与普通铁路混铺，也不设平交道口
+      const allowedHsr = tile.building.type === 'grass' || tile.building.type === 'tree' || existingIsHsrRail;
+      if (!allowedHsr) return state;
+    } else {
+      // 普通铁路：不能铺在高铁轨道或已有高铁站上（高铁站只通高铁）
+      if (existingIsHsrRail || isHsrStationFootprint(state.grid, x, y, state.gridSize)) return state;
+      const allowed = tile.building.type === 'grass' || tile.building.type === 'tree' ||
+        tile.building.type === 'rail' || isCarRoadType(tile.building.type);
+      if (!allowed) {
+        return state; // Can't place rail on existing building
+      }
     }
   }
 
@@ -3737,8 +3877,12 @@ export function placeBuilding(
     return state;
   }
 
-  // Placing rail on a road that already carries a rail overlay changes nothing
-  if (buildingType === 'rail' && tile.hasRailOverlay) {
+  // Placing classic rail on a road that already carries a rail overlay changes nothing
+  if (buildingType === 'rail' && !placingHsr && tile.hasRailOverlay) {
+    return state;
+  }
+  // Placing HSR on an existing HSR tile changes nothing
+  if (placingHsr && existingIsHsrRail) {
     return state;
   }
 
@@ -3759,6 +3903,11 @@ export function placeBuilding(
         return state; // Waterfront buildings must be placed next to water
       }
       shouldFlip = waterCheck.shouldFlip;
+    }
+
+    // 公交站牌必须紧邻可通车的机动车道（含公路桥、车行大门），否则无法落位
+    if (buildingType === 'bus_stop' && !hasAdjacentCarRoad(state.grid, state.gridSize, x, y)) {
+      return state;
     }
     
     if (size.width > 1 || size.height > 1) {
@@ -3805,6 +3954,9 @@ export function placeBuilding(
       } else {
         // Normal placement
         newGrid[y][x].building = createBuilding(buildingType);
+        if (buildingType === 'rail' && placingHsr) {
+          newGrid[y][x].building.railGrade = 'high_speed';
+        }
         newGrid[y][x].zone = 'none';
         // Clear rail overlay if placing non-combined building
         if (!isCarRoadType(buildingType)) {
@@ -3841,6 +3993,35 @@ export function placeBuilding(
   }
 
   return { ...state, grid: newGrid };
+}
+
+/** 某个地块是否落在 2×2 高铁站（grand_rail_terminal）的占地范围内 */
+function isHsrStationFootprint(grid: Tile[][], x: number, y: number, gridSize: number): boolean {
+  for (const [dx, dy] of [[0, 0], [-1, 0], [0, -1], [-1, -1]] as const) {
+    const ox = x + dx;
+    const oy = y + dy;
+    if (ox < 0 || oy < 0 || ox >= gridSize || oy >= gridSize) continue;
+    const t = grid[oy]?.[ox]?.building.type;
+    if (t === 'grand_rail_terminal') return true;
+  }
+  return false;
+}
+
+/** 公交站牌落位校验：四邻至少有一格可通车道路（机动车道 / 公路桥 / 车行大门） */
+function hasAdjacentCarRoad(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
+    const b = grid[ny]?.[nx]?.building;
+    if (!b) continue;
+    if (b.type === 'bridge') {
+      if (isRoadBridgeTrack(b.bridgeTrackType)) return true;
+      continue;
+    }
+    if (isCarRoadType(b.type) || isVehicleGateType(b.type)) return true;
+  }
+  return false;
 }
 
 // Find the origin tile of a multi-tile building that contains the given tile

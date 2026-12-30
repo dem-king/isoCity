@@ -7,7 +7,7 @@
 
 import type { BuildingType } from '../types/buildings';
 import type { Tile, ZoneType } from '@/types/game';
-import type { DestType, RoadSegmentState, Trip, TripMode, WorldClock } from '../types/realism';
+import type { DestType, RoadSegmentState, TransitKind, Trip, TripMode, WorldClock } from '../types/realism';
 import type { GameState } from '../types/game';
 import { COMMERCIAL_BUILDINGS } from '../types/buildings';
 import { isCarRoadType, isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
@@ -17,6 +17,9 @@ import {
   type RealismConfig,
 } from '../config/realism';
 import { isWeekendOrHoliday } from './clock';
+import type { ParkingLayerResult } from './parking';
+import { planBusLines } from '../transit/busNetwork';
+import { findInterchangeHubs, hubTransitKinds } from '../transit/interchange';
 import {
   BRIDGE_FREE_SPEED,
   buildRoadGraph,
@@ -35,12 +38,24 @@ export interface TrafficLayerResult {
   generatedGroups: number;
   peakCongestion: number;
   overflowCount: number;
+  /** 本 tick 到达的公共交通客流（人次，按制式） */
+  arrivedByKind: Record<TransitKind, number>;
+}
+
+function emptyByKind(): Record<TransitKind, number> {
+  return { bus: 0, metro: 0, rail: 0, high_speed: 0 };
 }
 
 interface Anchor {
   x: number;
   y: number;
   capacity: number;
+  /** 目的地停车寻位时间（分钟；住宅/站点等非目的地锚点不填） */
+  searchMinutes?: number;
+  /** 目的地是否有自行车停放点覆盖 */
+  bikeParking?: boolean;
+  /** 公交/轨道站点制式（transitStops 专用）；缺省按地铁处理（兼容旧数据） */
+  kind?: TransitKind;
 }
 
 const COMMERCIAL_SET = new Set<string>(COMMERCIAL_BUILDINGS);
@@ -154,18 +169,56 @@ interface DestinationLists {
   transitStops: Anchor[];
 }
 
-function collectCityAnchors(grid: Tile[][], size: number): {
-  homes: Array<{ x: number; y: number; pop: number; zone: ZoneType }>;
+/** 换乘枢纽联程选项：枢纽车场的公交站点序列 + 可换乘的轨道制式 */
+interface HubOption {
+  routes: Array<Array<{ x: number; y: number }>>;
+  kinds: TransitKind[];
+}
+
+function collectCityAnchors(grid: Tile[][], size: number, parking?: ParkingLayerResult | null): {
+  homes: Array<{ x: number; y: number; pop: number; zone: ZoneType; parkAndRide: boolean }>;
   dests: DestinationLists;
   totalPop: number;
+  /** 每条已开通公交环线的站点序列（含车场），用于「同一线路」乘车判定 */
+  busRoutes: Array<Array<{ x: number; y: number }>>;
+  /** 综合换乘枢纽（总站 + 轨道站同台） */
+  hubs: HubOption[];
 } {
-  const homes: Array<{ x: number; y: number; pop: number; zone: ZoneType }> = [];
+  const homes: Array<{ x: number; y: number; pop: number; zone: ZoneType; parkAndRide: boolean }> = [];
   const jobs: Anchor[] = [];
   const shops: Anchor[] = [];
   const schools: Anchor[] = [];
   const parks: Anchor[] = [];
   const transitStops: Anchor[] = [];
   let totalPop = 0;
+
+  // 公交服务：按真实线路判定——只有能由接路总站串联 2 个以上接路站牌成线的
+  // 站牌/总站才算运营中的公交站点，未连通道路的站牌不进入方式分担
+  const busLines = planBusLines(grid, size);
+  const busRoutes: Array<Array<{ x: number; y: number }>> = [];
+  const busStopKeys = new Set<string>();
+  const busDepotKeys = new Set<string>();
+  const routeByLineId = new Map<number, Array<{ x: number; y: number }>>();
+  for (const line of busLines) {
+    const points: Array<{ x: number; y: number }> = [{ x: line.depot.x, y: line.depot.y }];
+    busDepotKeys.add(`${line.depot.x},${line.depot.y}`);
+    for (const s of line.stops) {
+      busStopKeys.add(`${s.x},${s.y}`);
+      points.push({ x: s.x, y: s.y });
+    }
+    busRoutes.push(points);
+    routeByLineId.set(line.id, points);
+  }
+
+  // 综合换乘枢纽：总站紧邻轨道站（≤2 格）时，可「公交接驳轨道」或「轨道接驳公交」联程
+  const hubs: HubOption[] = [];
+  for (const hub of findInterchangeHubs(grid, size, busLines)) {
+    const routes = hub.lineIds
+      .map((id) => routeByLineId.get(id))
+      .filter((r): r is Array<{ x: number; y: number }> => !!r);
+    if (routes.length === 0) continue;
+    hubs.push({ routes, kinds: hubTransitKinds(hub) as TransitKind[] });
+  }
 
   for (let y = 0; y < size; y++) {
     const row = grid[y];
@@ -176,14 +229,20 @@ function collectCityAnchors(grid: Tile[][], size: number): {
       const b = tile.building;
       const type = b.type as BuildingType;
       if (!isOperational(tile)) continue;
+      const flat = y * size + x;
+      const searchMinutes = parking?.searchMinutesByFlat?.[flat];
+      const bikeParking = parking ? parking.bikeParkingByFlat[flat] === 1 : false;
       if (b.population > 0) {
-        homes.push({ x, y, pop: b.population, zone: tile.zone });
+        homes.push({
+          x, y, pop: b.population, zone: tile.zone,
+          parkAndRide: parking ? parking.parkAndRideByFlat[flat] === 1 : false,
+        });
         totalPop += b.population;
       }
       if (b.jobs > 0) {
-        jobs.push({ x, y, capacity: b.jobs });
+        jobs.push({ x, y, capacity: b.jobs, searchMinutes, bikeParking });
         if (COMMERCIAL_SET.has(type)) {
-          shops.push({ x, y, capacity: b.jobs });
+          shops.push({ x, y, capacity: b.jobs, searchMinutes, bikeParking });
         }
       }
       if (type === 'school') {
@@ -192,18 +251,27 @@ function collectCityAnchors(grid: Tile[][], size: number): {
         schools.push({ x, y, capacity: Math.round(260 * Math.pow(1.5, Math.max(0, b.level - 1))) });
       }
       if (PARK_TYPES.has(type)) {
-        parks.push({ x, y, capacity: 40 + 10 * (b.level || 1) });
+        parks.push({ x, y, capacity: 40 + 10 * (b.level || 1), searchMinutes, bikeParking });
       }
-      if (type === 'subway_station' || type === 'rail_station') {
-        transitStops.push({ x, y, capacity: 1 });
+      if (type === 'subway_station') {
+        transitStops.push({ x, y, capacity: 1, kind: 'metro' });
+      } else if (type === 'rail_station') {
+        transitStops.push({ x, y, capacity: 1, kind: 'rail' });
+      } else if (type === 'grand_rail_terminal') {
+        // 高铁站：城市门户，更大的集散能力
+        transitStops.push({ x, y, capacity: 2, kind: 'high_speed' });
+      } else if (busStopKeys.has(`${x},${y}`)) {
+        transitStops.push({ x, y, capacity: 1, kind: 'bus' });
+      } else if (busDepotKeys.has(`${x},${y}`)) {
+        transitStops.push({ x, y, capacity: 2, kind: 'bus' });
       }
     }
   }
 
-  return { homes, dests: { jobs, shops, schools, parks, transitStops }, totalPop };
+  return { homes, dests: { jobs, shops, schools, parks, transitStops }, totalPop, busRoutes, hubs };
 }
 
-function nearTransit(stops: Anchor[], x: number, y: number, radius: number): boolean {
+function nearTransit(stops: ReadonlyArray<{ x: number; y: number }>, x: number, y: number, radius: number): boolean {
   for (let i = 0; i < stops.length; i++) {
     const s = stops[i];
     if (Math.abs(s.x - x) + Math.abs(s.y - y) <= radius) return true;
@@ -215,6 +283,21 @@ interface ModeCost {
   mode: TripMode;
   utility: number;
   cost: number;
+  /** 选用公共交通时实际乘坐的制式 */
+  transitKind?: TransitKind;
+}
+
+interface ModeChoiceContext {
+  /** 目的地停车寻位时间（分钟，含基础寻位与车位紧张带来的额外巡游） */
+  searchMinutes: number;
+  /** 出发点附近有可用的换乘停车场（P+R 且靠近轨道站） */
+  parkAndRide: boolean;
+  /** 目的地有自行车停放点覆盖 */
+  bikeParking: boolean;
+  /** 已开通公交环线的站点序列（同一线路起终点都有站才可乘公交） */
+  busRoutes: Array<Array<{ x: number; y: number }>>;
+  /** 综合换乘枢纽（公交 ↔ 轨道联程） */
+  hubs: HubOption[];
 }
 
 function chooseMode(
@@ -223,7 +306,14 @@ function chooseMode(
   destX: number,
   destY: number,
   transitStops: Anchor[],
-  config: RealismConfig
+  config: RealismConfig,
+  ctx: ModeChoiceContext = {
+    searchMinutes: config.modeChoice.carParkingMinutes,
+    parkAndRide: false,
+    bikeParking: false,
+    busRoutes: [],
+    hubs: [],
+  }
 ): ModeCost {
   const mc = config.modeChoice;
   const dist = Math.abs(destX - originX) + Math.abs(destY - originY);
@@ -234,19 +324,95 @@ function chooseMode(
     options.push({ mode: 'walk', cost, utility: -mc.beta.walk * cost + mc.alpha.walk });
   }
   if (dist <= mc.maxBikeTiles) {
-    const cost = dist * mc.speed.bike;
+    // 目的地有自行车停放点：省去寻找/停放自行车的麻烦
+    const cost = Math.max(0.2, dist * mc.speed.bike - (ctx.bikeParking ? config.parking.bikeTimeSavingMinutes : 0));
     options.push({ mode: 'bike', cost, utility: -mc.beta.bike * cost + mc.alpha.bike });
   }
-  const transitAccessible =
-    transitStops.length > 0 &&
-    nearTransit(transitStops, originX, originY, mc.transitAccessTiles) &&
-    nearTransit(transitStops, destX, destY, mc.transitAccessTiles);
-  if (transitAccessible) {
-    const cost = dist * mc.speed.transit + mc.transitWaitMinutes + mc.transitTransferMinutes;
-    options.push({ mode: 'transit', cost, utility: -mc.beta.transit * cost + mc.alpha.transit });
+  // ---------- 公共交通：按制式分层计算广义成本 ----------
+  // 公交（站牌/总站）、地铁、普速铁路、高铁各有速度 / 候车 / 覆盖半径；
+  // 轨道/高铁：起终点同时落在同一制式的覆盖半径内即可乘车；
+  // 公交：起终点必须分别靠近「同一条线路」的站点（或车场），才能乘该线路直达。
+  const transitModes = mc.transitModes;
+  let bestTransitCost = Number.POSITIVE_INFINITY;
+  let bestTransitKind: TransitKind | undefined;
+  if (transitModes) {
+    const busParams = transitModes.bus;
+    if (busParams) {
+      for (const route of ctx.busRoutes) {
+        if (!nearTransit(route, originX, originY, busParams.accessTiles)) continue;
+        if (!nearTransit(route, destX, destY, busParams.accessTiles)) continue;
+        const cost = dist * busParams.speed + busParams.waitMinutes + busParams.transferMinutes;
+        if (cost < bestTransitCost) {
+          bestTransitCost = cost;
+          bestTransitKind = 'bus';
+        }
+        break; // 同制式成本相同，找到一条可用线路即可
+      }
+    }
+    for (const kind of ['high_speed', 'rail', 'metro'] as TransitKind[]) {
+      const params = transitModes[kind];
+      if (!params) continue;
+      const stops = transitStops.filter((s) => (s.kind ?? 'metro') === kind);
+      if (stops.length === 0) continue;
+      if (!nearTransit(stops, originX, originY, params.accessTiles)) continue;
+      if (!nearTransit(stops, destX, destY, params.accessTiles)) continue;
+      const cost = dist * params.speed + params.waitMinutes + params.transferMinutes;
+      if (cost < bestTransitCost) {
+        bestTransitCost = cost;
+        bestTransitKind = kind;
+      }
+    }
+    // 综合换乘枢纽联程：出发地靠近枢纽公交线路站点、目的地靠近轨道站（公交 → 轨道），
+    // 或反向（轨道 → 公交）；额外计入一次公交换乘候车与站内换乘时间
+    if (busParams && ctx.hubs.length > 0) {
+      for (const hub of ctx.hubs) {
+        for (const kind of hub.kinds) {
+          const params = transitModes[kind];
+          if (!params) continue;
+          const stops = transitStops.filter((s) => (s.kind ?? 'metro') === kind);
+          if (stops.length === 0) continue;
+          const nearBusOrigin = hub.routes.some((r) => nearTransit(r, originX, originY, busParams.accessTiles));
+          const nearBusDest = hub.routes.some((r) => nearTransit(r, destX, destY, busParams.accessTiles));
+          const nearRailOrigin = nearTransit(stops, originX, originY, params.accessTiles);
+          const nearRailDest = nearTransit(stops, destX, destY, params.accessTiles);
+          const usable = (nearBusOrigin && nearRailDest) || (nearRailOrigin && nearBusDest);
+          if (!usable) continue;
+          const cost = dist * params.speed + params.waitMinutes + params.transferMinutes +
+            mc.transitTransferMinutes + busParams.waitMinutes;
+          if (cost < bestTransitCost) {
+            bestTransitCost = cost;
+            bestTransitKind = kind;
+          }
+        }
+      }
+    }
+    if (!Number.isFinite(bestTransitCost) && ctx.parkAndRide) {
+      // 换乘停车（P+R）：先开车到轨道站旁的换乘停车场，再乘轨道/高铁进城
+      for (const kind of ['high_speed', 'rail', 'metro'] as TransitKind[]) {
+        const params = transitModes[kind];
+        if (!params) continue;
+        const stops = transitStops.filter((s) => (s.kind ?? 'metro') === kind);
+        if (stops.length === 0) continue;
+        if (!nearTransit(stops, destX, destY, params.accessTiles)) continue;
+        const cost = dist * params.speed + params.waitMinutes + params.transferMinutes + config.parking.parkAndRideMinutes;
+        if (cost < bestTransitCost) {
+          bestTransitCost = cost;
+          bestTransitKind = kind;
+        }
+      }
+    }
+  }
+  if (Number.isFinite(bestTransitCost)) {
+    options.push({
+      mode: 'transit',
+      cost: bestTransitCost,
+      utility: -mc.beta.transit * bestTransitCost + mc.alpha.transit,
+      transitKind: bestTransitKind,
+    });
   }
   {
-    const cost = dist * mc.speed.car + mc.carParkingMinutes;
+    // 自驾广义成本：行驶时间 + 目的地停车寻位时间（车位越紧张，寻位越久）
+    const cost = dist * mc.speed.car + ctx.searchMinutes;
     options.push({ mode: 'car', cost, utility: -mc.beta.car * cost + mc.alpha.car });
   }
 
@@ -282,7 +448,8 @@ export function runTrafficLayer(
   state: GameState,
   grid: Tile[][],
   clock: WorldClock,
-  config: RealismConfig
+  config: RealismConfig,
+  parking?: ParkingLayerResult | null
 ): TrafficLayerResult {
   const size = state.gridSize;
   const total = size * size;
@@ -295,6 +462,7 @@ export function runTrafficLayer(
     generatedGroups: 0,
     peakCongestion: 0,
     overflowCount: 0,
+    arrivedByKind: emptyByKind(),
   };
 
   if (!config.features.traffic) {
@@ -312,6 +480,7 @@ export function runTrafficLayer(
   const nextTrips: Trip[] = [];
   let arrivedCommuteWeighted = 0;
   let arrivedWeight = 0;
+  const arrivedByKind = emptyByKind();
 
   // ---------- 1) 推进现有 trip ----------
   const existing = state.trips ?? [];
@@ -323,7 +492,8 @@ export function runTrafficLayer(
     if (t.mode === 'car' && t.path && t.path.length > 0) {
       const pathLen = t.path.length;
       if (pathLen <= 1) {
-        arrivedCommuteWeighted += Math.min(240, Math.max(0, age * 15)) * (t.weight ?? 1);
+        const shortCommute = Math.min(240, Math.max(0, age * 15 + (t.parkingSearchMinutes ?? 0)));
+        arrivedCommuteWeighted += shortCommute * (t.weight ?? 1);
         arrivedWeight += t.weight ?? 1;
         continue;
       }
@@ -353,7 +523,7 @@ export function runTrafficLayer(
       }
 
       if (idx >= pathLen - 1 - 1e-6) {
-        const commute = Math.min(240, Math.max(0, age * 15));
+        const commute = Math.min(240, Math.max(0, age * 15 + (t.parkingSearchMinutes ?? 0)));
         arrivedCommuteWeighted += commute * (t.weight ?? 1);
         arrivedWeight += t.weight ?? 1;
       } else {
@@ -365,6 +535,10 @@ export function runTrafficLayer(
         const commute = Math.min(240, Math.max(0, age * 15));
         arrivedCommuteWeighted += commute * (t.weight ?? 1);
         arrivedWeight += t.weight ?? 1;
+        // 公共交通到达客流：按实际乘坐制式累计（旧存档 trip 无 transitKind 时按地铁计）
+        if (t.mode === 'transit') {
+          arrivedByKind[t.transitKind ?? 'metro'] += t.weight ?? 1;
+        }
       } else {
         nextTrips.push(t);
       }
@@ -372,8 +546,8 @@ export function runTrafficLayer(
   }
 
   // ---------- 2) 生成新 trip ----------
-  const city = collectCityAnchors(grid, size);
-  const { homes, dests, totalPop } = city;
+  const city = collectCityAnchors(grid, size, parking);
+  const { homes, dests, totalPop, busRoutes, hubs } = city;
   let generatedGroups = 0;
 
   if (homes.length > 0 && totalPop > 0) {
@@ -409,7 +583,14 @@ export function runTrafficLayer(
         const dest = pickGravityDestination(list, home.x, home.y, config, rng);
         if (!dest) continue;
 
-        const modeCost = chooseMode(home.x, home.y, dest.x, dest.y, dests.transitStops, config);
+        const searchMinutes = dest.searchMinutes ?? config.modeChoice.carParkingMinutes;
+        const modeCost = chooseMode(home.x, home.y, dest.x, dest.y, dests.transitStops, config, {
+          searchMinutes,
+          parkAndRide: home.parkAndRide,
+          bikeParking: dest.bikeParking === true,
+          busRoutes,
+          hubs,
+        });
         const dist = Math.abs(dest.x - home.x) + Math.abs(dest.y - home.y);
         let mode: TripMode = modeCost.mode;
         let pathCoords: Array<{ x: number; y: number }> | undefined;
@@ -460,6 +641,8 @@ export function runTrafficLayer(
           pathIndex: 0,
           weight: aggWeight,
           arriveTick,
+          parkingSearchMinutes: mode === 'car' ? searchMinutes : undefined,
+          transitKind: mode === 'transit' ? modeCost.transitKind : undefined,
         });
         seq++;
         generatedGroups++;
@@ -507,5 +690,6 @@ export function runTrafficLayer(
     generatedGroups,
     peakCongestion,
     overflowCount,
+    arrivedByKind,
   };
 }

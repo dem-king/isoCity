@@ -1,4 +1,4 @@
-import { HD_BUILDINGS_SRC } from '@/lib/renderConfig';
+import { HD_BUILDINGS_SRC, PARK_GATE_SPRITE_SRC } from '@/lib/renderConfig';
 import { LANDMARK_SHEETS } from '@/games/isocity/types/landmarks';
 import { removeRedBackdrop, type SpriteFilterOptions } from './spriteFilter';
 
@@ -162,7 +162,8 @@ export function loadSpriteImage(src: string, applyFilter = true): Promise<Sprite
   return loadOnce(src, sheets, sheetRequests, true, async () => {
     const image = await loadImage(src);
     // PNG 和 WebP 均自带透明通道，抠红会抹掉消防站、校舍和医院标志。
-    if (src === HD_BUILDINGS_SRC) return image;
+    // 公园大门图集已是透明底，且灯笼/木牌的暖橙与纯红距离在抠红阈值内，同样跳过。
+    if (src === HD_BUILDINGS_SRC || src === PARK_GATE_SPRITE_SRC) return image;
     // 农场图集里的南瓜、番茄和红色拖拉机与背景色接近，默认阈值会把它们挖空。
     return prepareSheet(image, src === LANDMARK_SHEETS.farm.src ? { threshold: 95, edgeRadius: 5 } : undefined);
   });

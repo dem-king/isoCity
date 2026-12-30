@@ -4,6 +4,8 @@ import { GameState, Tile, Building, ZoneType, BuildingType } from '@/types/game'
 import { BASE_DECOR_DEFINITIONS, EXTRA_DECOR_DEFINITIONS } from '@/games/isocity/types/decorations';
 import { BASE_LANDMARK_DEFINITIONS } from '@/games/isocity/types/landmarks';
 import { CITY_BUILDINGS } from '@/games/isocity/types/cityBuildings';
+import { PARKING_DEFINITIONS } from '@/games/isocity/types/parking';
+import { TRANSIT_DEFINITIONS } from '@/games/isocity/types/transit';
 import { BUILDING_STYLE_IDS, normalizeBuildingStyleId } from '@/lib/renderConfig';
 
 // Short key mappings for maximum compression
@@ -38,6 +40,10 @@ const BUILDING_TYPES: BuildingType[] = [
   ...BASE_LANDMARK_DEFINITIONS.map(({ type }) => type),
   ...EXTRA_DECOR_DEFINITIONS.map(({ type }) => type),
   ...CITY_BUILDINGS.map(({ type }) => type),
+  // 停车场目录（追加在末尾，不改变既有分享码中的建筑编号）
+  ...PARKING_DEFINITIONS.map(({ type }) => type),
+  // 公共交通设施目录（公交站等，继续追加在末尾）
+  ...TRANSIT_DEFINITIONS.map(({ type }) => type),
 ];
 
 const BUILDING_MAP: Record<BuildingType, number> = BUILDING_TYPES.reduce((acc, type, idx) => {
@@ -55,7 +61,7 @@ const BUILDING_REVERSE: Record<number, BuildingType> = BUILDING_TYPES.reduce((ac
 // bridgeMeta（可选，仅桥）: [orientation(0=ns,1=ew), variant, position(0=start,1=middle,2=end), index, span, trackType(0=road,1=rail), bridgeType(0=small,1=medium,2=large,3=suspension)]
 // orientation（可选，1=南北向，2=东西向，仅朝向敏感设施）
 type MinBridgeMeta = [number, number, number, number, number, number, number];
-type MinTile = [number, number, number, number, number, number, number, number, number, number, number, number, number, number?, MinBridgeMeta?, number?];
+type MinTile = [number, number, number, number, number, number, number, number, number, number, number, number, number, number?, MinBridgeMeta?, number?, number?];
 // 写实层紧凑地块指标：[accessibility, noise, developScore]
 type MinTileSim = [number, number, number];
 
@@ -108,7 +114,8 @@ function minifyTile(tile: Tile): MinTile {
       tile.building.bridgePosition === 'start' ? 0 : tile.building.bridgePosition === 'end' ? 2 : 1,
       tile.building.bridgeIndex ?? 0,
       tile.building.bridgeSpan ?? 1,
-      tile.building.bridgeTrackType === 'rail' ? 1 : 0,
+      // 桥面承载类型：0 道路 / 1 普速铁路 / 2 高铁高架
+      tile.building.bridgeTrackType === 'hsr' ? 2 : tile.building.bridgeTrackType === 'rail' ? 1 : 0,
       BRIDGE_TYPE_CODES[tile.building.bridgeType ?? 'large'] ?? 2,
     ]);
   } else if (styleIndex >= 0) {
@@ -118,6 +125,11 @@ function minifyTile(tile: Tile): MinTile {
   if (tile.building.orientation !== undefined) {
     while (result.length < 15) result.push(0);
     result.push(tile.building.orientation + 1);
+  }
+  // 高铁专用轨道标记（可选，追加在末尾）：1 = railGrade 'high_speed'
+  if (tile.building.type === 'rail' && tile.building.railGrade === 'high_speed') {
+    while (result.length < 16) result.push(0);
+    result.push(1);
   }
   return result;
 }
@@ -150,6 +162,11 @@ function expandTile(min: MinTile, x: number, y: number): Tile {
   if (orientationSlot === 1 || orientationSlot === 2) {
     building.orientation = (orientationSlot - 1) as 0 | 1;
   }
+  // 高铁专用轨道（可选末尾标记）
+  const railGradeSlot = min[16];
+  if (building.type === 'rail' && railGradeSlot === 1) {
+    building.railGrade = 'high_speed';
+  }
   // 桥的轴测元数据（新分享码携带；旧分享码在 restoreLegacyBridges 中按邻居补全）
   const bridgeMeta = min[14];
   if (building.type === 'bridge' && Array.isArray(bridgeMeta)) {
@@ -158,7 +175,7 @@ function expandTile(min: MinTile, x: number, y: number): Tile {
     building.bridgePosition = bridgeMeta[2] === 0 ? 'start' : bridgeMeta[2] === 2 ? 'end' : 'middle';
     building.bridgeIndex = bridgeMeta[3] ?? 0;
     building.bridgeSpan = bridgeMeta[4] ?? 1;
-    building.bridgeTrackType = bridgeMeta[5] === 1 ? 'rail' : 'road';
+    building.bridgeTrackType = bridgeMeta[5] === 2 ? 'hsr' : bridgeMeta[5] === 1 ? 'rail' : 'road';
     building.bridgeType = BRIDGE_TYPE_BY_CODE[bridgeMeta[6]] ?? (building.bridgeSpan <= 1 ? 'small' : building.bridgeSpan <= 5 ? 'large' : 'suspension');
   }
 
@@ -229,13 +246,22 @@ function restoreLegacyBridges(grid: Tile[][], gridSize: number): void {
       }
 
       const span = run.length;
+      const touchesHsr = (px: number, py: number): boolean => {
+        if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
+        const t = grid[py]?.[px];
+        return !!t && t.building.type === 'rail' && t.building.railGrade === 'high_speed';
+      };
       const touchesRail = (px: number, py: number): boolean => {
         if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
         const t = grid[py]?.[px];
-        return !!t && (t.building.type === 'rail' || t.hasRailOverlay === true);
+        return !!t && ((t.building.type === 'rail' && t.building.railGrade !== 'high_speed') || t.hasRailOverlay === true);
       };
-      const trackType: 'road' | 'rail' =
-        touchesRail(sx - dx, sy - dy) && touchesRail(cx, cy) ? 'rail' : 'road';
+      const trackType: 'road' | 'rail' | 'hsr' =
+        touchesHsr(sx - dx, sy - dy) && touchesHsr(cx, cy)
+          ? 'hsr'
+          : touchesRail(sx - dx, sy - dy) && touchesRail(cx, cy)
+            ? 'rail'
+            : 'road';
       const bridgeType = span === 1 ? 'small' : span <= 5 ? 'large' : 'suspension';
       const variantSeed = (((run[0].x * 31 + run[0].y * 17) % 100) + 100) % 100;
       const variant = variantSeed % (BRIDGE_VARIANT_COUNT[bridgeType] ?? 1);

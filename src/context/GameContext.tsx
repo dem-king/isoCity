@@ -88,8 +88,8 @@ type GameContextValue = {
   placeAtTile: (x: number, y: number, isRemote?: boolean, styleOverride?: string, toolOverride?: Tool) => void;
   zoneArea: (start: TileCoord, end: TileCoord, tool: Tool) => void;
   setPlaceCallback: (callback: ((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null) => void;
-  finishTrackDrag: (pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail', isRemote?: boolean) => void; // Create bridges after road/rail drag
-  setBridgeCallback: (callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' }) => void) | null) => void;
+  finishTrackDrag: (pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail' | 'hsr', isRemote?: boolean) => void; // Create bridges after road/rail drag
+  setBridgeCallback: (callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' | 'hsr' }) => void) | null) => void;
   connectToCity: (cityId: string) => void;
   discoverCity: (cityId: string) => void;
   checkAndDiscoverCities: (onDiscover?: (city: { id: string; direction: 'north' | 'south' | 'east' | 'west'; name: string }) => void) => void;
@@ -177,6 +177,7 @@ const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   dirt_road: 'dirt_road',
   road_ramp: 'road_ramp',
   rail: 'rail',
+  hsr: 'rail',
   rail_station: 'rail_station',
   tree: 'tree',
   police_station: 'police_station',
@@ -291,6 +292,7 @@ const TOOL_ACTION_LABEL: Partial<Record<Tool, string>> = {
   dirt_road: '铺设泥土路',
   road_ramp: '铺设匝道',
   rail: '铺设铁路',
+  hsr: '铺设高铁轨道',
   subway: '铺设地铁',
   tree: '种植树木',
   zone_residential: '划定住宅区',
@@ -827,7 +829,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
   
   // Callback for multiplayer action broadcast
   const placeCallbackRef = useRef<((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null>(null);
-  const bridgeCallbackRef = useRef<((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' }) => void) | null>(null);
+  const bridgeCallbackRef = useRef<((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' | 'hsr' }) => void) | null>(null);
   
   // 当前画笔风格（新放置的建筑用它；每个建筑自身也可单独换风格）
   const [currentStyleId, setCurrentStyleId] = useState<string>(DEFAULT_BUILDING_STYLE_ID);
@@ -1311,7 +1313,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
       } else if (zone) {
         nextState = placeBuilding(prev, x, y, null, zone);
       } else if (building) {
-        nextState = placeBuilding(prev, x, y, building, null, capturedStyleId, placementOrientationRef.current);
+        // 以实际使用的工具为准（联机/3D 面板可用 toolOverride 落位，例如 hsr 与 rail 同用 building='rail'）
+        const placeState = tool === prev.selectedTool ? prev : { ...prev, selectedTool: tool };
+        nextState = placeBuilding(placeState, x, y, building, null, capturedStyleId, placementOrientationRef.current);
       } else {
         return prev;
       }
@@ -1350,11 +1354,14 @@ export function GameProvider({ children, startFresh = false }: { children: React
   }, [recordUndoSnapshot]);
 
   // Called after a road/rail drag operation to create bridges for water crossings
-  const finishTrackDrag = useCallback((pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail', isRemote = false) => {
+  const finishTrackDrag = useCallback((pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail' | 'hsr', isRemote = false) => {
     setState((prev) => {
       const nextState = createBridgesOnPath(prev, pathTiles, trackType);
       if (nextState !== prev && !isRemote) {
-        recordUndoSnapshot(prev, trackType === 'rail' ? '架设铁路桥' : '架设道路桥');
+        recordUndoSnapshot(
+          prev,
+          trackType === 'hsr' ? '架设高铁高架桥' : trackType === 'rail' ? '架设铁路桥' : '架设道路桥'
+        );
       }
       return nextState;
     });
@@ -1536,7 +1543,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
     placeCallbackRef.current = callback;
   }, []);
 
-  const setBridgeCallback = useCallback((callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' }) => void) | null) => {
+  const setBridgeCallback = useCallback((callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' | 'hsr' }) => void) | null) => {
     bridgeCallbackRef.current = callback;
   }, []);
 

@@ -47,7 +47,7 @@ const CONNECTION_DIRS: Array<{ key: keyof FenceConnections; vx: number; vy: numb
 
 /**
  * 计算某个视图格上的围栏与四邻的连接关系。
- * 邻居是任意围栏/围墙，或可通行门道（大门/道闸/人行门禁/车库入口）的侧面时视为相连。
+ * 邻居是任意围栏/围墙，或可通行门道（大门/道闸/人行门禁/车库入口/公园大门）的侧面时视为相连。
  */
 export function computeFenceConnections(
   grid: Tile[][],
@@ -84,6 +84,34 @@ export function computeFenceConnections(
 }
 
 /**
+ * 公园大门是三格宽画作：门洞居中，左右两格由画作自带的花坛/绿篱侧翼覆盖。
+ * 落在这两格（大门门柱一侧的邻格）上的围墙/围栏不再单独绘制，避免与侧翼画作叠图；
+ * 更外侧的围墙仍按四邻连接照常画到侧翼端头。
+ */
+export function isParkGateWingTile(
+  grid: Tile[][],
+  gridSize: number,
+  tx: number,
+  ty: number,
+  rotation: ViewRotation = 0
+): boolean {
+  for (const { vx, vy } of CONNECTION_DIRS) {
+    const nx = tx + vx;
+    const ny = ty + vy;
+    if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
+    const building = grid[ny]?.[nx]?.building;
+    if (building?.type !== 'park_gate') continue;
+    // 视图步进对应的世界轴向：偶数旋转视图 x = 世界 x（ns），奇数旋转两轴互换
+    const worldAxis = vx !== 0
+      ? (rotation % 2 === 0 ? 'ns' : 'ew')
+      : (rotation % 2 === 0 ? 'ew' : 'ns');
+    // 垂直于通道轴（从门柱一侧）的邻格才是侧翼格
+    if (getGateAxis(building.orientation) !== worldAxis) return true;
+  }
+  return false;
+}
+
+/**
  * 围栏臂原本会一路伸到邻格中心；邻格是门道时，把该方向的臂截断在门柱基座处，
  * 这样围墙既与门柱接上，又不会横穿门洞。
  *
@@ -91,7 +119,8 @@ export function computeFenceConnections(
  * 按各类门道精灵里柱基到门中心的比例标定：
  *  - 小区大门 / 地下车库入口：柱基约在 0.4 格处 → 从邻格算 1 - 0.4 = 0.6 格；
  *  - 车辆道闸：两机箱间距略窄（约 0.84 格）→ 0.59；
- *  - 人行门禁：两立柱间距约 0.77 格 → 0.62。
+ *  - 人行门禁：两立柱间距约 0.77 格 → 0.62；
+ *  - 公园大门：侧翼格上的围墙整格让位给门楼画作（见 isParkGateWingTile），无需收头。
  */
 const GATE_ARM_STOP: Record<string, number> = {
   community_gate_main: 0.61,

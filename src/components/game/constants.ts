@@ -3,8 +3,21 @@ import { DirectionMeta } from '@/core/types';
 import { CarDirection, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { getViewRotation, rotateDirection, ViewRotation } from './viewRotation';
 
-// Vehicle colors (duller/muted versions)
-export const CAR_COLORS = ['#d97777', '#d4a01f', '#2ba67a', '#4d84c8', '#9a6ac9'];
+// Vehicle colors (realistic car paint palette)
+export const CAR_COLORS = [
+  '#e6e8eb', // 珍珠白
+  '#b9bfc7', // 银灰
+  '#6e7681', // 石墨灰
+  '#2e333a', // 曜石黑
+  '#b3382c', // 珍珠红
+  '#8f2a24', // 酒红
+  '#c47a2b', // 琥珀橙
+  '#d9b62a', // 出租黄
+  '#2f7d5b', // 森林绿
+  '#2a7f93', // 青蓝
+  '#2f5c9e', // 海军蓝
+  '#1f3f73', // 深蓝
+];
 export const BUS_COLORS = ['#f59e0b', '#ef4444', '#3b82f6', '#10b981', '#9333ea'];
 
 // Bus system constants
@@ -21,9 +34,9 @@ export const BUS_STOP_DURATION_MAX = 3.5;
 
 // Pedestrian appearance colors - includes lighter skin tones
 export const PEDESTRIAN_SKIN_COLORS = ['#ffe4c4', '#ffd5b8', '#ffc8a8', '#fdbf7e', '#e0ac69', '#c68642', '#8d5524', '#613318'];
-export const PEDESTRIAN_SHIRT_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899', '#ffffff', '#1f2937'];
-export const PEDESTRIAN_PANTS_COLORS = ['#1f2937', '#374151', '#4b5563', '#1e3a8a', '#7c2d12', '#365314'];
-export const PEDESTRIAN_HAT_COLORS = ['#ef4444', '#3b82f6', '#22c55e', '#f97316', '#8b5cf6', '#1f2937', '#ffffff'];
+export const PEDESTRIAN_SHIRT_COLORS = ['#c94f45', '#d4783a', '#d9b44a', '#5a9c6b', '#4a7fb5', '#7a6bb5', '#c26a8e', '#e8e6e1', '#33383f'];
+export const PEDESTRIAN_PANTS_COLORS = ['#2b323c', '#3d4654', '#5b6470', '#31456b', '#6b4a33', '#4d5a3a'];
+export const PEDESTRIAN_HAT_COLORS = ['#b3382c', '#2f5c9e', '#2f7d5b', '#d4783a', '#7a6bb5', '#33383f', '#e8e6e1'];
 
 // Pedestrian behavior constants
 export const PEDESTRIAN_BUILDING_ENTER_TIME = 2.0;  // Time to enter/exit building (seconds) - slow enough to see

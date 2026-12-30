@@ -26,6 +26,14 @@ import {
   SERVICE_UPGRADE_COST_BASE,
   getBuildingEffectSummary,
 } from '@/lib/simulation';
+import { findParkingLotAt, PARK_AND_RIDE_TYPES } from '@/games/isocity/realism/parking';
+import { getParkingSpec, PARKING_KIND_LABELS } from '@/games/isocity/types/parking';
+import { resolveRealismConfig } from '@/games/isocity/config/realism';
+import { isParkingBuildingType } from '@/games/isocity/types/parking';
+import { planBusLines, collectBusDepots, collectBusStops, busFleetSizes } from '@/games/isocity/transit/busNetwork';
+import { findInterchangeHubs } from '@/games/isocity/transit/interchange';
+import { countRailTiles, findPathOnRails, findRailStations } from '@/components/game/railSystem';
+import { MAX_BUSES, MAX_BUSES_MOBILE } from '@/components/game/constants';
 
 interface TileInfoPanelProps {
   tile: Tile;
@@ -53,6 +61,103 @@ export function TileInfoPanel({
   
   // Check if this is a service building
   const isServiceBuilding = SERVICE_BUILDING_TYPES.has(tile.building.type);
+
+  // 停车场信息：占用 / 需求 / 接入与运营状态 / 特性提示
+  const parkingInfo = useMemo(() => {
+    const lot = findParkingLotAt(state.parking, x, y);
+    if (!lot) return null;
+    const spec = getParkingSpec(lot.type);
+    const isBike = lot.kind === 'bike';
+    let transitNearby = false;
+    if (lot.kind === 'parkAndRide') {
+      const access = resolveRealismConfig(state.realism).modeChoice.transitAccessTiles;
+      const x0 = Math.max(0, lot.x - access);
+      const x1 = Math.min(state.gridSize - 1, lot.x + lot.size - 1 + access);
+      const y0 = Math.max(0, lot.y - access);
+      const y1 = Math.min(state.gridSize - 1, lot.y + lot.size - 1 + access);
+      for (let yy = y0; yy <= y1 && !transitNearby; yy++) {
+        for (let xx = x0; xx <= x1; xx++) {
+          const t = state.grid[yy]?.[xx]?.building.type;
+          if (t === 'subway_station' || t === 'rail_station' || t === 'grand_rail_terminal') { transitNearby = true; break; }
+        }
+      }
+    }
+    return { lot, spec, isBike, transitNearby };
+  }, [state.parking, state.grid, state.gridSize, state.realism, x, y]);
+
+  const isParkingTile = isParkingBuildingType(tile.building.type);
+  // 非停车场地块：周边公共停车满足率（停车层写入的停车压力 = 1 - 覆盖率）
+  const parkingStress = !isParkingTile ? tile.sim?.parkingStress : undefined;
+
+  // 公交 / 高铁运营信息：线路、配车、站间连通状态与日均客流
+  const transitInfo = useMemo(() => {
+    const t = tile.building.type;
+    const ridership = state.realismMetrics?.transitDailyRidership;
+    if (t === 'bus_stop' || t === 'bus_terminal') {
+      const lines = planBusLines(state.grid, state.gridSize);
+      const fleet = busFleetSizes(lines, isMobile ? MAX_BUSES_MOBILE : MAX_BUSES);
+      const related = lines
+        .map((line, i) => ({ line, buses: fleet[i] ?? 0 }))
+        .filter(({ line }) =>
+          t === 'bus_terminal'
+            ? line.depot.x === x && line.depot.y === y
+            : line.stops.some((s) => s.x === x && s.y === y)
+        );
+      return {
+        kind: 'bus' as const,
+        lines: related,
+        depotCount: collectBusDepots(state.grid, state.gridSize).length,
+        stopCount: collectBusStops(state.grid, state.gridSize).length,
+        dailyRidership: Math.round(ridership?.bus ?? 0),
+      };
+    }
+    if (t === 'grand_rail_terminal') {
+      const stations = findRailStations(state.grid, state.gridSize, 'high_speed');
+      const trackTiles = countRailTiles(state.grid, state.gridSize, 'high_speed');
+      let connectedStation = false;
+      for (const s of stations) {
+        if (s.x === x && s.y === y) continue;
+        if (findPathOnRails(state.grid, state.gridSize, x, y, s.x, s.y, 'high_speed')) {
+          connectedStation = true;
+          break;
+        }
+      }
+      return {
+        kind: 'hsr' as const,
+        stationCount: stations.length,
+        trackTiles,
+        connectedStation,
+        dailyRidership: Math.round(ridership?.high_speed ?? 0),
+      };
+    }
+    return null;
+  }, [tile.building.type, state.grid, state.gridSize, state.realismMetrics, x, y, isMobile]);
+
+  // 综合换乘枢纽：总站紧邻轨道站（≤2 格）时同台换乘；站牌所在线路直达枢纽车场也算接入
+  const interchangeInfo = useMemo(() => {
+    const t = tile.building.type;
+    if (t !== 'bus_terminal' && t !== 'bus_stop' && t !== 'rail_station' && t !== 'subway_station' && t !== 'grand_rail_terminal') {
+      return null;
+    }
+    const lines = planBusLines(state.grid, state.gridSize);
+    const hubs = findInterchangeHubs(state.grid, state.gridSize, lines);
+    if (hubs.length === 0) return null;
+    let matched: typeof hubs[number] | null = null;
+    if (t === 'bus_terminal') {
+      matched = hubs.find((h) => h.depot.x === x && h.depot.y === y) ?? null;
+    } else if (t === 'bus_stop') {
+      const relatedLineIds = lines
+        .filter((l) => l.stops.some((s) => s.x === x && s.y === y))
+        .map((l) => l.id);
+      matched = hubs.find((h) => h.lineIds.some((id) => relatedLineIds.includes(id))) ?? null;
+    } else {
+      matched = hubs.find((h) => h.stations.some((s) => s.x === x && s.y === y)) ?? null;
+    }
+    if (!matched) return null;
+    const kindName: Record<string, string> = { high_speed: '高铁', rail: '普铁', metro: '地铁' };
+    const kinds = Array.from(new Set(matched.stations.map((s) => kindName[s.kind] ?? s.kind)));
+    return { summary: kinds.map((k) => `公交 ↔ ${k}`).join(' / ') };
+  }, [tile.building.type, state.grid, state.gridSize, x, y]);
 
   const buildingDescription = TOOL_INFO[tile.building.type as Tool]?.description;
   const effectSummary = useMemo(
@@ -238,6 +343,182 @@ export function TileInfoPanel({
           <span className="text-muted-foreground">岗位</span>
           <span>{tile.building.jobs}</span>
         </div>
+
+        {transitInfo && (
+          <div className="rounded-md border border-sky-400/25 bg-sky-500/10 p-2.5 space-y-1.5 text-xs" data-city-ui>
+            {transitInfo.kind === 'bus' ? (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-sky-200">公交线路</span>
+                  <span className={transitInfo.lines.length > 0 ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
+                    {transitInfo.lines.length > 0 ? '运营中' : '未成线'}
+                  </span>
+                </div>
+                {transitInfo.lines.length > 0 ? (
+                  <>
+                    {transitInfo.lines.map(({ line: l, buses }) => (
+                      <div key={l.id} className="flex justify-between">
+                        <span>
+                          <span className="inline-block h-2 w-2 rounded-full mr-1.5" style={{ background: l.color }} />
+                          {l.name}（环线）
+                        </span>
+                        <span className="font-mono">{l.stops.length} 站 · {l.length} 格 · 配车 {buses} 辆</span>
+                      </div>
+                    ))}
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">全城公交日均客流</span>
+                      <span className="font-mono">约 {transitInfo.dailyRidership} 人次</span>
+                    </div>
+                    <p className="text-muted-foreground leading-relaxed">
+                      车辆按线路循环、到站停靠；起终点都靠近同一条线路站点的通勤者才会改乘公交（覆盖半径 3 格）。
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-amber-300/90 leading-relaxed">
+                    {tile.building.type === 'bus_terminal'
+                      ? `尚未开通线路：至少需要 2 个紧邻机动车道的「公交站」，并能经道路与总站连通（当前 ${transitInfo.stopCount} 个站、${transitInfo.depotCount} 个可用车场）。`
+                      : '本站暂未接入线路：请把站牌建在紧邻机动车道的位置，并确保城里有临路的「公交总站」，且站牌能经道路到达总站。'}
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-sky-200">高铁运营</span>
+                  <span className={transitInfo.connectedStation ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
+                    {transitInfo.connectedStation ? '已通动车组' : '未连通'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">高铁站 / 高铁轨道</span>
+                  <span className="font-mono">{transitInfo.stationCount} 座 / {transitInfo.trackTiles} 格</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">高铁日均客流</span>
+                  <span className="font-mono">约 {transitInfo.dailyRidership} 人次</span>
+                </div>
+                {!transitInfo.connectedStation && (
+                  <p className="text-amber-300/90 leading-relaxed">
+                    需用「高铁轨道」把本站与另一座「中央火车总站」连通，才会开行站间动车组并在中途高铁站停靠。
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {interchangeInfo && (
+          <div className="rounded-md border border-amber-400/30 bg-amber-500/10 p-2.5 space-y-1.5 text-xs" data-city-ui>
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-amber-200">综合换乘枢纽</span>
+              <span className="text-emerald-400 font-medium">同台换乘</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">可换乘</span>
+              <span className="font-mono">{interchangeInfo.summary}</span>
+            </div>
+            <p className="text-muted-foreground leading-relaxed">
+              总站与轨道站相邻（≤2 格）组成枢纽：先乘公交到枢纽再换乘轨道/高铁（或反向）的联程出行已纳入通勤方式选择。
+            </p>
+          </div>
+        )}
+
+        {parkingInfo && (() => {
+          const { lot, isBike, transitNearby } = parkingInfo;
+          const utilizationPct = Math.round(lot.utilization * 100);
+          const built = (tile.building.constructionProgress ?? 100) >= 100;
+          const statusText = !built
+            ? `施工中 ${Math.floor(tile.building.constructionProgress ?? 0)}%`
+            : tile.building.abandoned
+              ? '已废弃'
+              : !lot.connected
+                ? '未接入道路（无法停车）'
+                : !lot.operational
+                  ? '未通电（无法运营）'
+                  : '运营中';
+          const statusClass = statusText === '运营中'
+            ? 'text-emerald-400'
+            : statusText.startsWith('施工中')
+              ? 'text-amber-400'
+              : 'text-red-400';
+          const barColor = utilizationPct >= 92 ? 'bg-red-500' : utilizationPct >= 70 ? 'bg-amber-500' : 'bg-emerald-500';
+          return (
+            <div className="rounded-md border border-indigo-400/25 bg-indigo-500/10 p-2.5 space-y-2 text-xs" data-city-ui>
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-indigo-200">
+                  {PARKING_KIND_LABELS[lot.kind] ?? '停车场'}
+                </span>
+                <span className={`${statusClass} font-medium`}>{statusText}</span>
+              </div>
+              <div>
+                <div className="flex justify-between mb-1">
+                  <span className="text-muted-foreground">{isBike ? '停放自行车' : '车位占用'}</span>
+                  <span className="font-mono">
+                    {isBike ? Math.round(lot.occupied) : lot.occupied.toFixed(1)} / {lot.capacity} {isBike ? '辆' : '位'}
+                    <span className="ml-1 text-muted-foreground">({utilizationPct}%)</span>
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-background/60">
+                  <div className={`h-full ${barColor} transition-all`} style={{ width: `${Math.min(100, utilizationPct)}%` }} />
+                </div>
+              </div>
+              {!isBike && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">本时段需求 / 满位溢出</span>
+                  <span className="font-mono">{lot.demand.toFixed(1)} / {lot.overflow.toFixed(1)}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">累计周转</span>
+                <span className="font-mono">{Math.round(lot.turnover)} {isBike ? '辆次' : '辆次'}</span>
+              </div>
+              {built && !tile.building.abandoned && !lot.connected && (
+                <p className="text-amber-300/90 leading-relaxed">
+                  停车场 2 格内没有可通车道路，车辆进不来。请把道路修到停车场旁边。
+                </p>
+              )}
+              {built && lot.connected && !tile.building.powered && !lot.operational && (
+                <p className="text-amber-300/90 leading-relaxed">
+                  停车楼照明 / 充电桩 / 升降机需要通电，接入电网后才开始运营。
+                </p>
+              )}
+              {lot.kind === 'parkAndRide' && (
+                <p className={transitNearby ? 'text-emerald-300/90 leading-relaxed' : 'text-amber-300/90 leading-relaxed'}>
+                  {transitNearby
+                    ? '换乘已生效：附近居民可开车到此停车，再换乘地铁 / 火车 / 高铁进城。'
+                    : '换乘未生效：需建在地铁站、火车站或高铁站 5 格范围内，才能吸引开车族换乘轨道。'}
+                </p>
+              )}
+              {lot.kind === 'ev' && lot.operational && (
+                <p className="text-emerald-300/90 leading-relaxed">充电桩运营中：提升周边地价与居民满意度。</p>
+              )}
+              {lot.operational && !isBike && lot.overflow > 0.5 && (
+                <p className="text-red-300/90 leading-relaxed">
+                  车位已满：仍有约 {lot.overflow.toFixed(1)} 个车位需求没停进来，周边会出现违停与绕行寻位。
+                </p>
+              )}
+              {lot.operational && !isBike && lot.overflow <= 0.5 && utilizationPct >= 88 && (
+                <p className="text-amber-300/90 leading-relaxed">接近满位，高峰时段可能溢出，可考虑扩建停车楼。</p>
+              )}
+            </div>
+          );
+        })()}
+
+        {parkingStress !== undefined && !parkingInfo && (
+          <div className="rounded-md bg-muted/40 p-2 text-xs space-y-1" data-city-ui>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">周边公共停车满足率</span>
+              <span className={parkingStress > 0.5 ? 'text-red-400' : parkingStress > 0.25 ? 'text-amber-400' : 'text-emerald-400'}>
+                {Math.round((1 - parkingStress) * 100)}%
+              </span>
+            </div>
+            {parkingStress > 0.3 && (
+              <p className="text-amber-300/90 leading-relaxed">
+                周边车位偏紧：车辆会占道违停或绕行寻位，拉低居民满意度。可在 5 格服务半径内增设停车场；「数据视图 → 停车」图层可查看缺口（绿=充足，红=紧缺）。
+              </p>
+            )}
+          </div>
+        )}
 
         {isOrientedDecorType(tile.building.type) && (
           <div className="rounded-md bg-muted/40 p-2">

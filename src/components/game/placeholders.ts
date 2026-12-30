@@ -86,6 +86,8 @@ const LANDMARK_PLACEHOLDER_COLORS: Record<LandmarkGroup, PlaceholderColor> = {
   sports: PLACEHOLDER_COLORS.tennis,
   waterfront: DECOR_PLACEHOLDER_COLORS.waterfront,
   community: DECOR_PLACEHOLDER_COLORS.community,
+  parking: { top: '#9aa3ad', left: '#4b5560', right: '#7d8792', height: 0.18 },
+  transit: { top: '#60a5fa', left: '#1e40af', right: '#93c5fd', height: 0.55 },
 };
 
 for (const definition of LANDMARK_DEFINITION_LIST) {

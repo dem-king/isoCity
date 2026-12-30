@@ -23,6 +23,8 @@ import {
 } from './utils';
 import { getTrafficLightState, canProceedThroughIntersection } from './trafficSystem';
 import { isRailroadCrossing, shouldStopAtCrossing } from './railSystem';
+import { isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
+import { drawBikeSprite } from './sprites/vehicleSprites';
 
 // ============================================================================
 // Types & Constants
@@ -84,7 +86,6 @@ interface NetworkCache {
 
 const NON_MOTORIZED_MIN_ZOOM = 0.45;
 const NON_MOTORIZED_MIN_ZOOM_MOBILE = 0.55;
-const SIMPLE_LOD_ZOOM = 0.65;
 
 const BIKE_FRAME_COLORS = [
   '#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316', '#e11d48',
@@ -122,6 +123,8 @@ function laneSignForDirection(direction: CarDirection): number {
  */
 function getTargetLaneOffset(direction: CarDirection, roadType: string): number {
   const sign = laneSignForDirection(direction);
+  // 门道格：收拢到门洞中线附近穿行，避免贴着门柱被挡住
+  if (isVehicleGateType(roadType) || isPedestrianGateType(roadType)) return sign * 1.8;
   if (roadType === 'bike_lane') return sign * 1.0;
   if (roadType === 'pedestrian_path') return sign * 3.6;
   if (roadType === 'cobblestone_road') return sign * 3.1;
@@ -183,114 +186,7 @@ function pickNextDirectionForCyclist(
 }
 
 // ============================================================================
-// Canvas Vector Drawing
-// ============================================================================
-
-function drawSimpleNonMotorized(ctx: CanvasRenderingContext2D, v: NonMotorizedVehicle): void {
-  ctx.fillStyle = v.kind === 'bicycle' ? v.color : '#334155';
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 4.2, 2.0, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = v.shirtColor;
-  ctx.beginPath();
-  ctx.arc(-0.2, 0, 2.0, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawBicycle(ctx: CanvasRenderingContext2D, v: NonMotorizedVehicle, simpleLod: boolean): void {
-  if (simpleLod) {
-    drawSimpleNonMotorized(ctx, v);
-    return;
-  }
-
-  // 前后车轮（空心圆环，俯视微缩比例下辨识度极高）
-  ctx.strokeStyle = '#1e293b';
-  ctx.lineWidth = 0.95;
-  ctx.beginPath();
-  ctx.arc(-3.4, 0, 1.65, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(3.4, 0, 1.65, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // 彩色车架连杆
-  ctx.strokeStyle = v.color;
-  ctx.lineWidth = 1.6;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(-3.3, 0);
-  ctx.lineTo(3.2, 0);
-  ctx.stroke();
-
-  // 车把横杠（自行车标志性特征）
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(2.4, -2.2, 0.85, 4.4);
-
-  // 骑行者身体（上衣色椭圆）
-  ctx.fillStyle = v.shirtColor;
-  ctx.beginPath();
-  ctx.ellipse(-0.4, 0, 1.85, 1.6, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 头部：戴头盔显示亮色头盔，否则显示发色头顶
-  ctx.fillStyle = v.helmetColor ?? '#4a3728';
-  ctx.beginPath();
-  ctx.arc(0.25, 0, 1.32, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawEBike(ctx: CanvasRenderingContext2D, v: NonMotorizedVehicle, simpleLod: boolean): void {
-  if (simpleLod) {
-    drawSimpleNonMotorized(ctx, v);
-    return;
-  }
-
-  // 踏板车身主体（圆润外壳）
-  ctx.fillStyle = v.color;
-  ctx.beginPath();
-  ctx.roundRect(-4.6, -2.1, 9.2, 4.2, 1.6);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
-  ctx.lineWidth = 0.5;
-  ctx.stroke();
-
-  // 车头踏板浅色区与黑色车把柱
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-  ctx.beginPath();
-  ctx.roundRect(1.3, -1.55, 2.2, 3.1, 0.5);
-  ctx.fill();
-
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(3.5, -1.9, 1.0, 3.8);
-
-  // 后座外卖箱 / 储物箱（黄蓝配色生活气息）
-  if (v.hasBox) {
-    ctx.fillStyle = v.boxColor;
-    ctx.beginPath();
-    ctx.roundRect(-6.9, -2.05, 3.2, 4.1, 0.55);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
-    ctx.lineWidth = 0.45;
-    ctx.stroke();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-    ctx.fillRect(-5.85, -1.2, 0.65, 2.4);
-  }
-
-  // 骑手身体
-  ctx.fillStyle = v.shirtColor;
-  ctx.beginPath();
-  ctx.ellipse(-0.6, 0, 1.9, 1.7, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 亮色头盔圆头
-  ctx.fillStyle = v.helmetColor ?? '#ffffff';
-  ctx.beginPath();
-  ctx.arc(0.35, 0, 1.55, 0, Math.PI * 2);
-  ctx.fill();
-}
-
+// 绘制（预渲染精细精灵）
 // ============================================================================
 // Hook
 // ============================================================================
@@ -620,7 +516,6 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
     const viewRight = viewLeft + viewWidth + TILE_WIDTH * 2;
     const viewBottom = viewTop + viewHeight + TILE_HEIGHT * 3;
 
-    const simpleLod = currentZoom < SIMPLE_LOD_ZOOM;
     const visible: { v: NonMotorizedVehicle; x: number; y: number; angle: number }[] = [];
 
     for (const v of vehiclesRef.current) {
@@ -644,11 +539,7 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
       ctx.save();
       ctx.translate(item.x, item.y);
       ctx.rotate(item.angle);
-      if (item.v.kind === 'bicycle') {
-        drawBicycle(ctx, item.v, simpleLod);
-      } else {
-        drawEBike(ctx, item.v, simpleLod);
-      }
+      drawBikeSprite(ctx, item.v.kind, item.v.id);
       ctx.restore();
     }
 

@@ -300,6 +300,25 @@ function buildLandmarkExtraSheets(): ExtraSpriteSheet[] {
 
 const LANDMARK_EXTRA_SHEETS: ExtraSpriteSheet[] = buildLandmarkExtraSheets();
 
+/**
+ * 公园大门专用图集（单格 1024×1024，已抠好的透明底，不走红底过滤）：
+ * 三格宽的整体画作——中间一格是跨路牌坊门洞，左右各一格是花坛/绿篱/景观灯装饰。
+ * 落点用锚点把门洞地面中心（两柱脚底中点）吸附到地块中心；图像按每 1 游戏像素 = 10 图集像素
+ * 排布，3 格沿 u 轴的水平投影（96px）正好等于画作宽度，左右花坛自然铺到相邻两格上。
+ */
+export const PARK_GATE_SPRITE_SRC = '/assets/coaster/park_gate.png';
+
+const PARK_GATE_EXTRA_SHEET: ExtraSpriteSheet = {
+  id: 'park-gate',
+  src: PARK_GATE_SPRITE_SRC,
+  cols: 1,
+  rows: 1,
+  buildings: { park_gate: { row: 0, col: 0 } },
+  // 102.4px 显示宽 / (64 × 1.2 × 0.8) = 1.6667
+  scales: { park_gate: 1.666667 },
+  anchors: { park_gate: { x: 0.48064, y: 0.62232 } },
+};
+
 // ============================================================================
 // SPRITE PACK: SPRITES4 (Default)
 // ============================================================================
@@ -544,10 +563,9 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     marina_docks_small: { row: 4, col: 0 },
     pier_large: { row: 4, col: 1 },
     roller_coaster_small: { row: 4, col: 4 },
-    // Row 5: community_garden, pond_park, park_gate, mountain_lodge, mountain_trailhead
+    // Row 5: community_garden, pond_park, (park_gate 已改用专用图集), mountain_lodge, mountain_trailhead
     community_garden: { row: 5, col: 0 },
     pond_park: { row: 5, col: 1 },
-    park_gate: { row: 5, col: 2 },
     mountain_lodge: { row: 5, col: 3 },
     mountain_trailhead: { row: 5, col: 4 },
   },
@@ -577,7 +595,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     roller_coaster_small: -0.50,  // shifted up 0.15 tiles from -0.35
     community_garden: -0.15,
     pond_park: -0.15,  // shifted down 0.08 tiles from -0.23
-    park_gate: -0.15,
     mountain_lodge: -0.55,  // shifted down 0.3 from -0.85
     mountain_trailhead: -1.0,  // 3x3, shifted down 0.5 tiles
   },
@@ -937,8 +954,8 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     city_hall: 'city_hall',
     amusement_park: 'amusement_park',
   },
-  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）+ 摩天楼/地标附加图集
-  extraSheets: [...DECOR_EXTRA_SHEETS, ...LANDMARK_EXTRA_SHEETS],
+  // 装饰元素（水景 / 街道家具 / 景观树木 / 摊位）+ 摩天楼/地标附加图集 + 公园大门专用图集
+  extraSheets: [...DECOR_EXTRA_SHEETS, ...LANDMARK_EXTRA_SHEETS, PARK_GATE_EXTRA_SHEET],
 };
 
 // ============================================================================

@@ -294,7 +294,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       }
       if (t === 'bridge') {
         const alongX = b.bridgeOrientation !== 'ew';
-        const edge = b.bridgeTrackType === 'rail' ? 0.183 : 0.253;
+        const edge = b.bridgeTrackType === 'rail' || b.bridgeTrackType === 'hsr' ? 0.183 : 0.253;
         const tower = b.bridgeType === 'suspension' &&
           (b.bridgeIndex === 1 || b.bridgeIndex === (b.bridgeSpan ?? 0) - 2);
         for (const sign of [-1, 1]) {
@@ -530,7 +530,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         part('cone', x, 1.06, z, 0.47, 0.18, 0.47, light ? 0xae4c42 : steel);
         continue;
       }
-      if (isFenceType(t) || isPedestrianGateType(t) || t === 'stone_arch' || t === 'park_gate') {
+      if (isFenceType(t) || isPedestrianGateType(t) || t === 'stone_arch') {
         const gate = !isFenceType(t);
         const alongZ = gate ? b.orientation !== 1 : b.orientation === 1 ||
           grid[gz - 1]?.[gx]?.building.type === t || grid[gz + 1]?.[gx]?.building.type === t;

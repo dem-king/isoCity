@@ -11,6 +11,8 @@ import type { ZoneType } from './zones';
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type Weather = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'heatwave';
 export type TripMode = 'walk' | 'bike' | 'transit' | 'car';
+/** 公共交通制式：公交 / 地铁 / 普速铁路 / 高铁 */
+export type TransitKind = 'bus' | 'metro' | 'rail' | 'high_speed';
 export type DestType = 'job' | 'shop' | 'school' | 'park' | 'home';
 export type ServiceNodeType = 'police' | 'fire' | 'health' | 'education' | 'power' | 'water';
 export type RealismIntensity = 'casual' | 'realistic' | 'hardcore';
@@ -84,6 +86,10 @@ export interface Trip {
   weight?: number;
   /** 非自驾/固定时长出行的到达 tick */
   arriveTick?: number;
+  /** 目的地停车寻位附加时间（分钟，仅自驾；由停车层按车位覆盖写入） */
+  parkingSearchMinutes?: number;
+  /** 公共交通出行实际选用的制式（仅 mode='transit'；用于分制式客流统计） */
+  transitKind?: TransitKind;
 }
 
 export interface TileSim {
@@ -97,6 +103,8 @@ export interface TileSim {
   pollution: number;
   /** 预期开发收益，供开发队列排序 */
   developScore: number;
+  /** 停车压力 0..1（1 = 周边公共车位完全不足）；由停车层写入 */
+  parkingStress?: number;
 }
 
 export interface DevApplication {
@@ -186,6 +194,87 @@ export interface RealismMetrics {
   lastMonthPopulation: number;
   monthInMigration: number;
   monthOutMigration: number;
+  /** 停车满足率 0..1 */
+  parkingSatisfactionRate: number;
+  /** 公共停车需求（车位当量） */
+  parkingDemand: number;
+  /** 正常运营的小汽车车位总数 */
+  parkingCapacity: number;
+  /** 当前停放车辆数（车位当量） */
+  parkingOccupied: number;
+  /** 未满足的停车需求（车位当量，违停/巡游） */
+  parkingOverflow: number;
+  /** 全城平均寻位时间（分钟） */
+  parkingSearchMinutes: number;
+  /** 公共交通日均客流估算（人次/日，按制式；由到达客流指数平滑得到） */
+  transitDailyRidership: Record<TransitKind, number>;
+}
+
+// ---------------------------------------------------------------------------
+// 停车场（写实停车系统）
+// ---------------------------------------------------------------------------
+
+export type ParkingKindId =
+  | 'surface'
+  | 'eco'
+  | 'garage'
+  | 'underground'
+  | 'ev'
+  | 'parkAndRide'
+  | 'bike'
+  | 'tower';
+
+/** 单个停车场的运行状态（由 L1 停车层每 tick 更新，随存档持久化） */
+export interface ParkingLotState {
+  /** 地块原点 key：`${x},${y}` */
+  key: string;
+  x: number;
+  y: number;
+  type: BuildingType;
+  kind: ParkingKindId;
+  /** 占地边长（格） */
+  size: number;
+  /** 车位总数（自行车停放点为自行车数） */
+  capacity: number;
+  /** 当前占用（车位，保留 1 位小数） */
+  occupied: number;
+  /** 本 tick 需求（车位当量，按比例分配后的目标占用） */
+  demand: number;
+  /** 利用率 0..1 */
+  utilization: number;
+  /** 是否接入道路（2 格内有可通车道路） */
+  connected: boolean;
+  /** 是否正常运营（建成、未废弃、接路，且通电/充电/升降机要求满足） */
+  operational: boolean;
+  /** 累计周转（辆次） */
+  turnover: number;
+  /** 本 tick 满位溢出（车位当量） */
+  overflow: number;
+}
+
+/** 全城停车状态与汇总指标 */
+export interface ParkingState {
+  lots: ParkingLotState[];
+  /** 正常运营的小汽车车位总数 */
+  totalCapacity: number;
+  /** 当前停放车辆数（车位当量） */
+  totalOccupied: number;
+  /** 公共停车需求（车位当量；不含住宅/单位自有车位） */
+  totalDemand: number;
+  /** 被停车场满足的需求（车位当量） */
+  served: number;
+  /** 未满足的停车需求（车位当量）= 违停/巡游寻位 */
+  overflow: number;
+  /** 停车满足率 0..1（= served / totalDemand；无需求时为 1） */
+  satisfactionRate: number;
+  /** 全城平均寻位时间（分钟） */
+  avgSearchMinutes: number;
+  /** 换乘停车场（P+R）本 tick 服务的换乘停车需求（人次） */
+  parkAndRideTrips: number;
+  /** 自行车停放点总容量（辆） */
+  bikeCapacity: number;
+  /** 最近一次更新的 tick */
+  updatedTick: number;
 }
 
 /** 本地标注埋点计数器（不上传，仅本地观察） */

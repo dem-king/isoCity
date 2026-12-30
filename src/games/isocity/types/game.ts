@@ -11,6 +11,7 @@ import { Stats, Budget, CityEconomy, HistoryPoint } from './economy';
 import { ServiceCoverage } from './services';
 import type {
   DevApplication,
+  ParkingState,
   RealismMetrics,
   RealismSettings,
   RealismTelemetry,
@@ -24,7 +25,7 @@ import type {
 } from './realism';
 
 export type Tool =
-  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'rail' | 'subway'
+  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'rail' | 'hsr' | 'subway'
   | 'expand_city' | 'shrink_city' | 'tree'
   | 'zone_residential' | 'zone_commercial' | 'zone_industrial' | 'zone_dezone'
   | 'zone_water' | 'zone_land'
@@ -98,6 +99,7 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   dirt_road: { name: msg('泥土路'), cost: 10, description: msg('低成本土路，带车辙印记，可通行') },
   road_ramp: { name: msg('匝道'), cost: 40, description: msg('高速与普通道路之间的合流过渡路段') },
   rail: { name: msg('Rail'), cost: 40, description: msg('Build railway tracks') },
+  hsr: { name: msg('高铁轨道'), cost: 120, description: msg('无砟轨道与接触网，仅通行高铁动车组；不可与道路平交，请连接中央火车总站；跨水拖拽自动架设带桥墩的高铁高架桥') },
   subway: { name: msg('Subway'), cost: 50, description: msg('Underground transit') },
   expand_city: { name: msg('Expand City'), cost: 0, description: msg('Add 15 tiles to each edge') },
   shrink_city: { name: msg('Shrink City'), cost: 0, description: msg('Remove 15 tiles from each edge') },
@@ -165,7 +167,7 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   roller_coaster_small: { name: msg('Roller Coaster'), cost: 3000, description: msg('Thrill ride (2x2)'), size: 2 },
   community_garden: { name: msg('Community Garden'), cost: 200, description: msg('Shared gardening space'), size: 1 },
   pond_park: { name: msg('Pond Park'), cost: 350, description: msg('Park with scenic pond'), size: 1 },
-  park_gate: { name: msg('Park Gate'), cost: 150, description: msg('Decorative park entrance'), size: 1 },
+  park_gate: { name: msg('Park Gate'), cost: 150, description: msg('公园牌坊大门，朝向自动对准道路，两侧可与围墙衔接，人车从门洞穿行（快捷键 F 切换朝向）'), size: 1 },
   mountain_lodge: { name: msg('Mountain Lodge'), cost: 1500, description: msg('Nature retreat lodge (2x2)'), size: 2 },
   mountain_trailhead: { name: msg('Trailhead'), cost: 400, description: msg('Hiking trail entrance (3x3)'), size: 3 },
   // Services-2 sprite sheet buildings
@@ -303,6 +305,8 @@ export interface GameState {
   realismMetrics: RealismMetrics;
   /** 本地埋点计数（不上传） */
   telemetry: RealismTelemetry;
+  /** 全城停车场状态与停车指标（L1 停车层每 tick 更新） */
+  parking: ParkingState;
 }
 
 export interface SavedCityMeta {
