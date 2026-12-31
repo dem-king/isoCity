@@ -44,6 +44,8 @@ const BUILDING_TYPES: BuildingType[] = [
   ...PARKING_DEFINITIONS.map(({ type }) => type),
   // 公共交通设施目录（公交站等，继续追加在末尾）
   ...TRANSIT_DEFINITIONS.map(({ type }) => type),
+  // 小区内部道路（追加在末尾，不改变既有分享码中的建筑编号）
+  'community_road', 'community_path', 'fire_lane', 'garage_ramp',
 ];
 
 const BUILDING_MAP: Record<BuildingType, number> = BUILDING_TYPES.reduce((acc, type, idx) => {

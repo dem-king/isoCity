@@ -18,12 +18,11 @@ import {
   isOrientedDecorType,
   isVehicleGateType,
 } from '@/games/isocity/types/orientation';
-import { 
-  SERVICE_CONFIG, 
-  SERVICE_BUILDING_TYPES,
+import {
+  SERVICE_CONFIG,
   SERVICE_MAX_LEVEL,
-  SERVICE_RANGE_INCREASE_PER_LEVEL,
-  SERVICE_UPGRADE_COST_BASE,
+  getServiceRange,
+  getServiceUpgradeInfo,
   getBuildingEffectSummary,
 } from '@/lib/simulation';
 import { findParkingLotAt, PARK_AND_RIDE_TYPES } from '@/games/isocity/realism/parking';
@@ -59,9 +58,6 @@ export function TileInfoPanel({
   const { state, upgradeServiceBuilding, setBuildingStyle, setBuildingOrientation } = useGame();
   const m = useMessages();
   
-  // Check if this is a service building
-  const isServiceBuilding = SERVICE_BUILDING_TYPES.has(tile.building.type);
-
   // 停车场信息：占用 / 需求 / 接入与运营状态 / 特性提示
   const parkingInfo = useMemo(() => {
     const lot = findParkingLotAt(state.parking, x, y);
@@ -216,6 +212,9 @@ export function TileInfoPanel({
     []
   );
 
+  const upgradeInfo = getServiceUpgradeInfo(tile.building, state.stats.money);
+  const nextLevel = upgradeInfo?.next;
+
   // Estimate enrolled students from the residential population inside this
   // school's service radius. Higher level schools can teach more students.
   const studentInfo = useMemo(() => {
@@ -223,8 +222,7 @@ export function TileInfoPanel({
     if (type !== 'school' && type !== 'university') return null;
 
     const level = tile.building.level;
-    const baseRange = SERVICE_CONFIG[type]?.range ?? 0;
-    const range = Math.floor(baseRange * (1 + (level - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL));
+    const range = getServiceRange(SERVICE_CONFIG[type].range, level);
     const rangeSq = range * range;
 
     let servedPopulation = 0;
@@ -248,52 +246,13 @@ export function TileInfoPanel({
 
     return { enrolled, capacity, servedPopulation: Math.round(servedPopulation) };
   }, [tile.building.type, tile.building.level, state.grid, state.gridSize, x, y, services, RESIDENTIAL_TYPES]);
-  
-  // Calculate upgrade cost and info for service buildings
-  const upgradeInfo = useMemo(() => {
-    if (!isServiceBuilding) return null;
-    
-    const buildingType = tile.building.type;
-    // Service buildings are also Tools, so we can safely cast
-    const baseCost = (TOOL_INFO as Record<string, { cost: number }>)[buildingType]?.cost ?? 0;
-    const currentLevel = tile.building.level;
-    
-    if (currentLevel >= SERVICE_MAX_LEVEL) return null;
-    
-    const upgradeCost = baseCost * Math.pow(SERVICE_UPGRADE_COST_BASE, currentLevel);
-    const canAfford = state.stats.money >= upgradeCost;
-    const isUnderConstruction = tile.building.constructionProgress !== undefined && tile.building.constructionProgress < 100;
-    const isAbandoned = tile.building.abandoned;
-    
-    // Get base range and calculate effective range
-    const config = SERVICE_CONFIG[buildingType as keyof typeof SERVICE_CONFIG];
-    const baseRange = config?.range ?? 0;
-    const currentEffectiveRange = Math.floor(baseRange * (1 + (currentLevel - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL));
-    const nextEffectiveRange = Math.floor(baseRange * (1 + currentLevel * SERVICE_RANGE_INCREASE_PER_LEVEL));
-    
-    return {
-      cost: upgradeCost,
-      canAfford,
-      isUnderConstruction,
-      isAbandoned,
-      currentLevel,
-      maxLevel: SERVICE_MAX_LEVEL,
-      baseRange,
-      currentEffectiveRange,
-      nextEffectiveRange,
-    };
-  }, [isServiceBuilding, tile.building, state.stats.money]);
-  
+
   const handleUpgrade = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    if (!upgradeInfo || !upgradeInfo.canAfford) return;
-    const success = upgradeServiceBuilding(x, y);
-    if (success) {
-      // Optionally add notification here
-    }
+    upgradeServiceBuilding(x, y);
   };
-  
+
   const handleCardClick = (e: React.MouseEvent) => {
     e.stopPropagation();
   };
@@ -333,7 +292,7 @@ export function TileInfoPanel({
         </div>
         <div className="flex justify-between">
           <span className="text-muted-foreground">等级</span>
-          <span>{tile.building.level}/5</span>
+          <span>{tile.building.level}/{SERVICE_MAX_LEVEL}</span>
         </div>
         <div className="flex justify-between">
           <span className="text-muted-foreground">人口</span>
@@ -728,45 +687,35 @@ export function TileInfoPanel({
           </div>
         </div>
         
-        {upgradeInfo && (
+        {upgradeInfo && nextLevel && (
           <>
             <Separator />
             <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-2">升级</div>
             <div className="space-y-2">
               <div className="flex justify-between text-xs">
-                <span className="text-muted-foreground">覆盖范围</span>
+                <span className="text-muted-foreground">基础半径</span>
                 <span className="font-mono">
-                  {upgradeInfo.currentEffectiveRange} → {upgradeInfo.nextEffectiveRange} 格
+                  {upgradeInfo.range} → {nextLevel.range} 格
                 </span>
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-muted-foreground">升级费用</span>
-                <span className={`font-mono ${upgradeInfo.canAfford ? 'text-foreground' : 'text-red-400'}`}>
-                  ${upgradeInfo.cost.toLocaleString()}
+                <span className={`font-mono ${nextLevel.blockedReason === '资金不足' ? 'text-red-400' : 'text-foreground'}`}>
+                  ${nextLevel.cost.toLocaleString()}
                 </span>
               </div>
               <Button
                 onClick={handleUpgrade}
                 onMouseDown={(e) => e.stopPropagation()}
-                disabled={!upgradeInfo.canAfford || upgradeInfo.isUnderConstruction || upgradeInfo.isAbandoned}
+                disabled={!!nextLevel.blockedReason}
                 className="w-full"
                 size="sm"
               >
-                升级到 {upgradeInfo.currentLevel + 1} 级
+                升级到 {nextLevel.level} 级
               </Button>
-              {!upgradeInfo.canAfford && (
+              {nextLevel.blockedReason && (
                 <p className="text-xs text-muted-foreground text-center">
-                  资金不足
-                </p>
-              )}
-              {upgradeInfo.isUnderConstruction && (
-                <p className="text-xs text-muted-foreground text-center">
-                  建筑正在施工
-                </p>
-              )}
-              {upgradeInfo.isAbandoned && (
-                <p className="text-xs text-muted-foreground text-center">
-                  建筑已废弃
+                  {nextLevel.blockedReason}
                 </p>
               )}
             </div>

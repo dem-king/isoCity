@@ -417,7 +417,6 @@ export default function Game({ onExit }: { onExit?: () => void }) {
           {/* Mobile Top Bar */}
           <MobileTopBar 
             selectedTile={selectedTile && state.selectedTool === 'select' ? state.grid[selectedTile.y]?.[selectedTile.x] ?? null : null}
-            services={state.services}
             onCloseTile={() => setSelectedTile(null)}
             onShare={() => setShowShareModal(true)}
             onExit={onExit}
@@ -460,22 +459,24 @@ export default function Game({ onExit }: { onExit?: () => void }) {
             )}
 
             {/* Mobile view rotation buttons */}
-            <div className="absolute right-3 bottom-[calc(6.5rem+env(safe-area-inset-bottom))] z-20 flex gap-2">
+            <div className="absolute right-[calc(0.75rem+env(safe-area-inset-right))] bottom-[calc(6.5rem+env(safe-area-inset-bottom))] z-20 flex gap-2">
               <button
                 type="button"
                 onClick={() => rotateView(-1)}
-                className="w-10 h-10 rounded-full bg-slate-900/85 border border-slate-700 text-white flex items-center justify-center shadow-lg active:scale-95 transition-transform"
+                className="flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl border border-white/15 bg-slate-950/80 text-[11px] text-white shadow-lg active:scale-95"
                 aria-label="向左旋转视角"
               >
-                <RotateCcw className="w-5 h-5" />
+                <RotateCcw size={17} />
+                左转
               </button>
               <button
                 type="button"
                 onClick={() => rotateView(1)}
-                className="w-10 h-10 rounded-full bg-slate-900/85 border border-slate-700 text-white flex items-center justify-center shadow-lg active:scale-95 transition-transform"
+                className="flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl border border-white/15 bg-slate-950/80 text-[11px] text-white shadow-lg active:scale-95"
                 aria-label="向右旋转视角"
               >
-                <RotateCw className="w-5 h-5" />
+                <RotateCw size={17} />
+                右转
               </button>
             </div>
             
@@ -620,7 +621,7 @@ export default function Game({ onExit }: { onExit?: () => void }) {
                 </div>
               )}
 
-              <div className="pointer-events-auto flex items-end gap-3">
+              <div className="flex items-end gap-3 [&>*]:pointer-events-auto">
                 <ViewRotateControl viewRotation={viewRotation} onRotate={rotateView} />
                 {!miniMapCollapsed && (
                   <MiniMap onNavigate={(x, y) => setNavigationTarget({ x, y })} viewport={viewport} viewRotation={viewRotation} />

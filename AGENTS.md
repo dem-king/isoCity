@@ -4,10 +4,11 @@
 - `npm run dev` - Start development server
 - `npm run build` - Production build (also type-checks)
 - `npm run lint` - Run ESLint
-- No test framework configured
+- `npm run test:city-life` / `npm run test:transit` / `npm run test:realism` - Node regression scripts (esbuild bundle + node, no test framework)
 
 ## Architecture
 Next.js 16 + React 19 isometric city-builder game with canvas rendering.
+- `src/components/game/cityLife/` - City-life trip director: residents leave homes, pick destinations/modes (walk, bike, car, bus, metro, rail, high-speed, plane), spawn only at doors/curbs/stops/edge; `useCityLife` hooks it into the canvas loop, `engine.ts` holds the logic, `cityIndex.ts`/`tripPlanner.ts` are pure helpers.
 - `src/app/` - Next.js App Router pages
   - `src/app/page.tsx` - Unified game hub / launcher (choose a game)
   - `src/app/city/page.tsx` - IsoCity landing page + game

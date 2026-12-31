@@ -1,6 +1,6 @@
 /**
- * 道路类型注册表 —— 所有道路（含新增的林荫大道、高速公路、匝道、自行车道、
- * 鹅卵石路、泥土路、步行街）的统一元数据与连通规则。
+ * 道路类型注册表 —— 所有道路（含林荫大道、高速公路、匝道、自行车道、
+ * 鹅卵石路、泥土路、步行街，以及小区内部道路）的统一元数据与连通规则。
  *
  * 渲染、交通、模拟、小地图、分享序列化都从这里读取，避免各处散落硬编码。
  */
@@ -18,9 +18,14 @@ export type RoadBuildingType =
   | 'dirt_road'
   | 'bike_lane'
   | 'road_ramp'
-  | 'pedestrian_path';
+  | 'pedestrian_path'
+  // 小区内部道路
+  | 'community_road'
+  | 'community_path'
+  | 'fire_lane'
+  | 'garage_ramp';
 
-/** 所有道路类建筑类型（包含步行街） */
+/** 所有道路类建筑类型（包含步行街与小区内部道路） */
 export const ROAD_BUILDING_TYPES: readonly RoadBuildingType[] = [
   'road',
   'road_oneway',
@@ -31,9 +36,13 @@ export const ROAD_BUILDING_TYPES: readonly RoadBuildingType[] = [
   'bike_lane',
   'road_ramp',
   'pedestrian_path',
+  'community_road',
+  'community_path',
+  'fire_lane',
+  'garage_ramp',
 ];
 
-/** 侧边栏 / 工具栏中道路工具的建议排列顺序 */
+/** 侧边栏 / 工具栏中城市道路工具的建议排列顺序 */
 export const ROAD_TOOL_ORDER: RoadBuildingType[] = [
   'road',
   'road_oneway',
@@ -44,6 +53,14 @@ export const ROAD_TOOL_ORDER: RoadBuildingType[] = [
   'dirt_road',
   'bike_lane',
   'pedestrian_path',
+];
+
+/** 小区内部道路工具（与小区大门、围墙、小区设施配套使用） */
+export const COMMUNITY_ROAD_TOOL_ORDER: RoadBuildingType[] = [
+  'community_road',
+  'community_path',
+  'fire_lane',
+  'garage_ramp',
 ];
 
 const ROAD_TYPE_SET = new Set<string>(ROAD_BUILDING_TYPES);
@@ -228,6 +245,74 @@ export const ROAD_TYPE_META: Record<RoadBuildingType, RoadTypeMeta> = {
     freeSpeed: 2.5,
     capacity: 12,
   },
+  community_road: {
+    // 小区宅间车行道：窄幅沥青 + 减速带 + 窄人行道，限速缓行、不设信号灯
+    baseColor: '#56764d',
+    baseStroke: '#3d5638',
+    laneWidthRatio: 0.115,
+    motor: true,
+    bike: true,
+    sidewalk: true,
+    surfaceDetail: false,
+    streetLamps: true,
+    crosswalks: false,
+    trafficLights: false,
+    merges: false,
+    minimapColor: '#7d8b7a',
+    freeSpeed: 6,
+    capacity: 12,
+  },
+  community_path: {
+    // 宅间步道：透水砖花园小径，行人/自行车慢行，禁机动车与电动车
+    baseColor: '#56764d',
+    baseStroke: '#3d5638',
+    laneWidthRatio: 0.105,
+    motor: false,
+    bike: true,
+    sidewalk: false,
+    surfaceDetail: false,
+    streetLamps: false,
+    crosswalks: false,
+    trafficLights: false,
+    merges: false,
+    minimapColor: '#dfb99e',
+    freeSpeed: 2.5,
+    capacity: 10,
+  },
+  fire_lane: {
+    // 消防通道：黄色禁停网格，机动车低速通行，应急车辆优先
+    baseColor: '#4a4d50',
+    baseStroke: '#34373b',
+    laneWidthRatio: 0.125,
+    motor: true,
+    bike: true,
+    sidewalk: false,
+    surfaceDetail: false,
+    streetLamps: false,
+    crosswalks: false,
+    trafficLights: false,
+    merges: false,
+    minimapColor: '#d9a441',
+    freeSpeed: 7,
+    capacity: 14,
+  },
+  garage_ramp: {
+    // 地下车库出入口坡道：黄黑警示边与防滑槽，仅机动车通行
+    baseColor: '#43474c',
+    baseStroke: '#2e3237',
+    laneWidthRatio: 0.12,
+    motor: true,
+    bike: false,
+    sidewalk: false,
+    surfaceDetail: false,
+    streetLamps: false,
+    crosswalks: false,
+    trafficLights: false,
+    merges: false,
+    minimapColor: '#8a97a8',
+    freeSpeed: 4,
+    capacity: 8,
+  },
 };
 
 /** 是否为道路类建筑（含步行街） */
@@ -255,7 +340,12 @@ export function isRoadTool(tool: Tool | string | null | undefined): boolean {
  * 慢行道可以贴着机动车道并排走，但并排经过时不接入机动车道，也不会生成路口。
  */
 export function isSlowRoadType(type: BuildingType | string | null | undefined): boolean {
-  return type === 'bike_lane' || type === 'pedestrian_path' || type === 'cobblestone_road';
+  return (
+    type === 'bike_lane' ||
+    type === 'pedestrian_path' ||
+    type === 'cobblestone_road' ||
+    type === 'community_path'
+  );
 }
 
 export type NonMotorizedKind = 'bicycle' | 'ebike';
@@ -269,9 +359,9 @@ export function isBikeAllowedType(type: BuildingType | string | null | undefined
   return isRoadType(type) && ROAD_TYPE_META[type].bike;
 }
 
-/** 电动车可通行：与自行车一致，但步行街禁止电动车进入 */
+/** 电动车可通行：与自行车一致，但步行街与宅间步道禁止电动车进入 */
 export function isEBikeAllowedType(type: BuildingType | string | null | undefined): boolean {
-  if (type === 'pedestrian_path') return false;
+  if (type === 'pedestrian_path' || type === 'community_path') return false;
   return isBikeAllowedType(type);
 }
 
@@ -282,9 +372,9 @@ export function isNonMotorizedAllowedType(
   return kind === 'bicycle' ? isBikeAllowedType(type) : isEBikeAllowedType(type);
 }
 
-/** 行人可通行的道路类地块：所有普通道路与慢行道均可，高速公路与匝道除外 */
+/** 行人可通行的道路类地块：所有普通道路与慢行道均可，高速公路、匝道与地库坡道除外 */
 export function isPedestrianWalkableType(type: BuildingType | string | null | undefined): boolean {
-  return isRoadType(type) && type !== 'highway' && type !== 'road_ramp';
+  return isRoadType(type) && type !== 'highway' && type !== 'road_ramp' && type !== 'garage_ramp';
 }
 
 /** 道路四个方向（与等距网格的四个相邻格对应） */
@@ -310,7 +400,7 @@ function isRoadLikeType(type: BuildingType | string | null | undefined): boolean
  * 注意：这里只做类型兼容判断；考虑周围道路走向的完整判定请用 connectsToRoad。
  * 规则保持简单直观：
  *  - 所有道路类型（含普通路、单行道、林荫大道、高速公路、匝道、自行车道、
- *    泥土路、鹅卵石路、步行街）互相兼容；
+ *    泥土路、鹅卵石路、步行街及小区内部道路）互相兼容；
  *  - 桥梁与所有道路兼容。
  */
 export function areRoadsConnected(
@@ -329,7 +419,7 @@ export function areRoadsConnected(
 /**
  * 完整连通判定：相邻的两格是否真的“接上”（画连接路面、算作路口）。
  *
- * 核心规则：慢行道（自行车道 / 步行街）贴着机动车道**并排经过**时不算接上，
+ * 核心规则：慢行道（自行车道 / 步行街 / 宅间步道）贴着机动车道**并排经过**时不算接上，
  * 只有收头、拐角或垂直穿越才算。否则沿着一条路再铺一条自行车道，
  * 每一格都会变成三岔路口，整条路长满红绿灯和斑马线。
  *

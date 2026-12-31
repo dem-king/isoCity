@@ -90,3 +90,41 @@ export function getFireSuppressionAt(x: number, y: number): number {
   }
   return total;
 }
+
+// ---------------------------------------------------------------------------
+// 分类起火率：建筑类型 × 季节 × 楼龄
+// 替换旧「全类型统一 0.00003/天」——化工厂不会和民宅一样易燃，
+// 冬季取暖/夏季空调电路过载推高住宅火灾，老旧建筑线路老化更危险。
+// ---------------------------------------------------------------------------
+
+const FIRE_PRONE_CRITICAL = new Set<string>(['chemical_plant', 'heavy_factory']);
+const FIRE_PRONE_HIGH = new Set<string>(['factory_large', 'industrial_complex', 'warehouse', 'refinery']);
+const FIRE_PRONE_MEDIUM = new Set<string>([
+  'factory_small', 'factory_medium', 'tank_factory', 'aircraft_hangar',
+  'data_center', 'logistics_center', 'construction_site',
+]);
+const RESIDENTIAL_TYPES = new Set<string>([
+  'house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high', 'cabin_house',
+]);
+
+/** 基准起火率：每建筑每日（原值 0.00003，住宅取 0.7 倍略降，使商业工业火灾相对更常见） */
+const BASE_IGNITE_PER_DAY = 0.00003;
+
+export function randomFireIgniteChance(
+  type: string,
+  ageDays: number,
+  season: 'spring' | 'summer' | 'autumn' | 'winter'
+): number {
+  let typeFactor = 1;
+  if (FIRE_PRONE_CRITICAL.has(type)) typeFactor = 4;
+  else if (FIRE_PRONE_HIGH.has(type)) typeFactor = 3;
+  else if (FIRE_PRONE_MEDIUM.has(type)) typeFactor = 2.5;
+  else if (RESIDENTIAL_TYPES.has(type)) typeFactor = 0.7;
+
+  // 季节：冬季取暖（含住宅明火）、夏季空调电路过载
+  const seasonFactor = season === 'winter' ? 1.25 : season === 'summer' ? 1.15 : 1;
+  // 楼龄：电气线路老化，最老建筑 +60%
+  const ageFactor = 1 + Math.min(0.6, Math.max(0, ageDays) / 200);
+
+  return BASE_IGNITE_PER_DAY * typeFactor * seasonFactor * ageFactor;
+}

@@ -251,6 +251,7 @@ export function createGround(grid: Tile[][]): THREE.Group {
 const ROAD_HALF_WIDTH: Record<RoadBuildingType, number> = {
   road: 0.175, road_oneway: 0.135, highway: 0.39, avenue: 0.285, road_ramp: 0.15,
   dirt_road: 0.145, pedestrian_path: 0.135, bike_lane: 0.09, cobblestone_road: 0.14,
+  community_road: 0.115, community_path: 0.105, fire_lane: 0.125, garage_ramp: 0.12,
 };
 
 // 衔接两侧直线轨道，内外轨与道床共享弧心，枕木沿半径方向铺设。
@@ -316,7 +317,9 @@ function roadNetwork(group: THREE.Group, grid: Tile[][], bulbs: Instance[], pool
       const half = ROAD_HALF_WIDTH[kind];
       const edge = half + (meta.sidewalk ? 0.075 : 0.022);
       const paint = kind === 'dirt_road' ? 0xb69b75 : kind === 'bike_lane' ? 0x498673 :
-        kind === 'pedestrian_path' ? 0xcbbfa7 : kind === 'cobblestone_road' ? 0x9c9387 : 0x4c5359;
+        kind === 'pedestrian_path' ? 0xcbbfa7 : kind === 'cobblestone_road' ? 0x9c9387 :
+        kind === 'community_road' ? 0x555b5e : kind === 'community_path' ? 0xc9a383 :
+        kind === 'fire_lane' ? 0x484c50 : kind === 'garage_ramp' ? 0x3f4348 : 0x4c5359;
       const arms = DIRECTIONS.filter(dir => bridge
         ? Boolean(ROAD_DIRECTION_OFFSETS[dir].dx) === alongX
         : connectsToRoad(type, x, z, dir, getType, orientation));

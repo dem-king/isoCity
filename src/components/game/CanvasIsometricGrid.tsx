@@ -1,5 +1,7 @@
 'use client';
 
+import { speedMultiplierFor } from './speedMultiplier';
+import { usePrecipitationSystem, type PrecipitationParticle } from './precipitationSystem';
 import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useMessages, T, Var, useGT } from 'gt-next';
 import { Orbit } from 'lucide-react';
@@ -9,7 +11,8 @@ import { useGame } from '@/context/GameContext';
 import { TOOL_INFO, Tile, BuildingType, AdjacentCity, Tool } from '@/types/game';
 import { getBuildingSize, getRoadAdjacency, requiresWaterAdjacency, getWaterAdjacency, inferGateOrientation } from '@/lib/simulation';
 import { getBuildingStylePack } from '@/lib/renderConfig';
-import { drawBuildingSprite, hasBuildingSprite } from '@/components/game/buildingSprite';
+import { drawBuildingSprite, drawSpriteOp, getBuildingSpriteDrawOp, hasBuildingSprite } from '@/components/game/buildingSprite';
+import type { BuildingOccluder } from '@/components/game/buildingOcclusion';
 import { forEachVisibleTile, visibleSpritePaths } from '@/components/game/visibleTiles';
 
 // Import shadcn components
@@ -48,6 +51,7 @@ import {
   TRAIN_MIN_ZOOM,
 } from '@/components/game/constants';
 import {
+  clockForRendering,
   gridToScreen,
   viewGridToScreen,
 } from '@/components/game/utils';
@@ -87,7 +91,7 @@ import {
   OVERLAY_CIRCLE_FILL_COLORS,
   OVERLAY_HIGHLIGHT_COLORS,
 } from '@/components/game/overlays';
-import { SERVICE_CONFIG, SERVICE_RANGE_INCREASE_PER_LEVEL } from '@/lib/simulation';
+import { SERVICE_CONFIG, getServiceRange } from '@/lib/simulation';
 import { drawPlaceholderBuilding } from '@/components/game/placeholders';
 import { loadImage, preloadMapSheets, onImageLoaded, getCachedImage } from '@/components/game/imageLoader';
 import { TileInfoPanel } from '@/components/game/panels';
@@ -101,10 +105,10 @@ import {
 import { drawAirplanes as drawAirplanesUtil, drawHelicopters as drawHelicoptersUtil, drawSeaplanes as drawSeaplanesUtil } from '@/components/game/drawAircraft';
 import { useVehicleSystems, VehicleSystemRefs, VehicleSystemState } from '@/components/game/vehicleSystems';
 import { useNonMotorizedSystem, NonMotorizedSystemRefs, NonMotorizedSystemState, NonMotorizedVehicle } from '@/components/game/nonMotorizedSystem';
+import { useCityLife } from '@/components/game/cityLife/useCityLife';
 import { ALL_PARK_TYPES, createBuildingOriginFinder, createTileMetadataLookup } from '@/components/game/buildingHelpers';
 import { drawLotGround } from '@/components/game/landscapeGround';
-import { drawParkedCarsOnLot, resetParkingVisuals, subscribeParkingChanges } from '@/components/game/parkingVisual';
-import { isParkingBuildingType } from '@/games/isocity/types/parking';
+import { resetParkingVisuals } from '@/components/game/parkingVisual';
 import { planBusLines } from '@/games/isocity/transit/busNetwork';
 import { findInterchangeHubs } from '@/games/isocity/transit/interchange';
 import { useAircraftSystems, AircraftSystemRefs, AircraftSystemState } from '@/components/game/aircraftSystems';
@@ -117,9 +121,14 @@ import {
   analyzeMergedRoad,
 } from '@/components/game/trafficSystem';
 import { drawRoad, RoadDrawingOptions } from '@/components/game/roadDrawing';
+import {
+  buildStraightPath, moveTouchTrack, snapTrackEnd, surfaceTrackType, trackPreview,
+  type RoadPathPoint, type TrackAxis, type TrackDrag,
+} from '@/components/game/trackDrag';
 import { isRoadType, isRoadTool, isSlowRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
 import { clearAllFireSuppression } from '@/games/isocity/realism/fireCombat';
 import { clearCrimeOutcomes, type CrimeIncident } from '@/games/isocity/realism/crimeWatch';
+import { clearAccidentOutcomes, type AccidentIncident } from '@/games/isocity/realism/accidents';
 import { IncidentTooltip } from '@/components/game/IncidentTooltip';
 import {
   isOrientedDecorType,
@@ -186,42 +195,9 @@ export interface CanvasIsometricGridProps {
   onCancel?: () => void;
 }
 
-type RoadPathPoint = { x: number; y: number };
-
 /** 使用直线拖动铺设的线性工具（所有道路类型 + 铁路 + 高铁轨道 + 地铁 + 围栏/围墙） */
 function isLinearTrackTool(tool: Tool): boolean {
-  return isRoadTool(tool) || tool === 'rail' || tool === 'hsr' || tool === 'subway' || isFenceType(tool);
-}
-
-/**
- * Build an ordered straight path from start to end (original drag behaviour).
- * axis locks the drag to a single row ('h') or column ('v'); when it is null the
- * dominant movement axis is used. Adjacent points are always 4-neighbours and
- * the path never bends around a corner.
- */
-function buildStraightPath(start: RoadPathPoint, end: RoadPathPoint, axis: 'h' | 'v' | null): RoadPathPoint[] {
-  const path: RoadPathPoint[] = [{ x: start.x, y: start.y }];
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  const direction = axis ?? (Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v');
-
-  if (direction === 'h') {
-    if (dx === 0) return path;
-    const step = dx > 0 ? 1 : -1;
-    for (let x = start.x + step; ; x += step) {
-      path.push({ x, y: start.y });
-      if (x === end.x) break;
-    }
-  } else {
-    if (dy === 0) return path;
-    const step = dy > 0 ? 1 : -1;
-    for (let y = start.y + step; ; y += step) {
-      path.push({ x: start.x, y });
-      if (y === end.y) break;
-    }
-  }
-
-  return path;
+  return surfaceTrackType(tool) !== null || tool === 'subway' || isFenceType(tool);
 }
 
 // Canvas-based Isometric Grid - HIGH PERFORMANCE
@@ -333,6 +309,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const emergencyDispatchTimerRef = useRef(0);
   const activeCrimeIncidentsRef = useRef<Map<string, CrimeIncident>>(new Map()); // Persistent crime incidents (含派警状态)
   const crimeSpawnTimerRef = useRef(0); // Timer for spawning new crime incidents
+  const activeAccidentsRef = useRef<Map<string, AccidentIncident>>(new Map()); // 交通事故现场（含派车状态）
+  const accidentSpawnTimerRef = useRef(0); // Timer for spawning new accidents
+  const truckSpawnTimerRef = useRef(0); // 配送货车生成计时器
+  const precipitationParticlesRef = useRef<PrecipitationParticle[]>([]); // 雨雪粒子
+  const precipitationSpawnAccRef = useRef(0); // 生成累积器
   
   // Pedestrian system refs
   const pedestriansRef = useRef<Pedestrian[]>([]);
@@ -340,7 +321,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const pedestrianSpawnTimerRef = useRef(0);
   
   // Touch gesture state for mobile
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; time: number; track: TrackDrag | null } | null>(null);
+  // Keep the touch preview on the lightweight overlay. The ref also covers a release
+  // arriving before React has painted the last move.
+  const [touchTrack, setTouchTrack] = useState<TrackDrag | null>(null);
   const initialPinchDistanceRef = useRef<number | null>(null);
   const initialZoomRef = useRef<number>(zoom);
   const lastTouchCenterRef = useRef<{ x: number; y: number } | null>(null);
@@ -440,6 +424,9 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     overlayQueue: [] as OverlayDrawItem[],
   });
 
+  // 建筑层重绘时记录的建筑精灵占位，供行人 / 进场车辆判断前后遮挡（它们都画在建筑层之上）
+  const buildingOccludersRef = useRef<BuildingOccluder[]>([]);
+
   const worldStateRef = useRef<WorldRenderState>({
     grid: worldGrid,
     gridSize,
@@ -448,7 +435,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     speed,
     canvasSize: { width: 1200, height: 800 },
   });
-  const [roadDrawDirection, setRoadDrawDirection] = useState<'h' | 'v' | null>(null);
+  const [roadDrawDirection, setRoadDrawDirection] = useState<TrackAxis>(null);
   const placedRoadTilesRef = useRef<Set<string>>(new Set());
   const [preparedCity, setPreparedCity] = useState<string | null>(null);
   const imagesLoaded = isStateReady && preparedCity === state.id;
@@ -456,8 +443,6 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const loadingRef = useRef<HTMLDivElement>(null);
   // Counter to trigger re-renders when new images become available
   const [imageLoadVersion, setImageLoadVersion] = useState(0);
-  // 停车场有车辆停好/驶离时触发建筑画布重绘（节流合并，避免每辆车都整屏重绘）
-  const [parkingVersion, setParkingVersion] = useState(0);
   const [canvasSize, setCanvasSize] = useState({ width: 1200, height: 800 });
   const [viewportSize, setViewportSize] = useState({ width: 1200, height: 800 });
   const cancelWheelZoom = useCallback(() => {
@@ -542,9 +527,13 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     emergencyDispatchTimerRef,
     activeCrimeIncidentsRef,
     crimeSpawnTimerRef,
+    activeAccidentsRef,
+    accidentSpawnTimerRef,
+    truckSpawnTimerRef,
     pedestriansRef,
     pedestrianIdRef,
     pedestrianSpawnTimerRef,
+    buildingOccludersRef,
     trafficLightTimerRef,
     trainsRef,
   };
@@ -562,10 +551,10 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   };
 
   const {
-    spawnRandomCar,
-    spawnPedestrian,
     spawnCrimeIncidents,
     updateCrimeIncidents,
+    spawnAccidentIncidents,
+    updateAccidentIncidents,
     dispatchEmergencyVehicle,
     updateEmergencyDispatch,
     updateEmergencyVehicles,
@@ -573,12 +562,20 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     updateBuses,
     updatePedestrians,
     drawCars,
+    drawParkingTransitions,
     drawBuses,
     drawPedestrians,
     drawRecreationPedestrians,
     drawEmergencyVehicles,
+    drawAccidentScenes,
     drawIncidentIndicators,
   } = useVehicleSystems(vehicleSystemRefs, vehicleSystemState);
+
+  // 降水粒子（雨/雪）：天气可见化
+  const { updatePrecipitation, drawPrecipitation } = usePrecipitationSystem(
+    { particlesRef: precipitationParticlesRef, spawnAccRef: precipitationSpawnAccRef },
+    { worldStateRef, isMobile }
+  );
 
   // Non-motorized system (bicycles & e-bikes on bike lanes, slow streets and road shoulders)
   const nonMotorizedSystemRefs: NonMotorizedSystemRefs = {
@@ -599,6 +596,22 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   const { updateNonMotorizedVehicles, drawNonMotorizedVehicles } = useNonMotorizedSystem(
     nonMotorizedSystemRefs,
     nonMotorizedSystemState
+  );
+
+  // 城市生活调度器：居民从家门口出发、按方式（步行/骑行/自驾/公交/轨道/飞机）去上班/购物/上学/休闲/去机场
+  const { updateCityLife, resetCityLife } = useCityLife(
+    {
+      worldStateRef,
+      gridVersionRef,
+      pedestriansRef,
+      pedestrianIdRef,
+      carsRef,
+      carIdRef,
+      nonMotorizedVehiclesRef,
+      nonMotorizedIdRef,
+      busesRef,
+    },
+    { isMobile }
   );
 
   // Use extracted aircraft systems
@@ -718,21 +731,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     { worldStateRef, isMobile }
   );
   
-  // 停车场停放状态变化（车辆停好 / 驶离）→ 节流重绘，保证建筑层上的停放车辆及时刷新
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribe = subscribeParkingChanges(() => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        setParkingVersion((v) => v + 1);
-      }, 300);
-    });
-    return () => {
-      unsubscribe();
-      if (timer) clearTimeout(timer);
-    };
-  }, []);
+  // 停车场车辆（已停 + 进出车位的过渡车）改由动画层每帧绘制（见 drawParkingTransitions），
+  // 不再需要监听车位变化来重绘建筑画布，交接零延迟。
 
   // PERF: Sync worldStateRef from latestStateRef (real-time) instead of React state (throttled)
   // This runs on every animation frame via the render loop, not on React state changes
@@ -749,6 +749,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   useEffect(() => {
     let animFrameId: number;
     let lastGridVersion = 0;
+    let lastClock: typeof latestStateRef.current.clock | undefined;
+    let lastWeatherEnabled: boolean | undefined;
     
     const syncFromRef = () => {
       animFrameId = requestAnimationFrame(syncFromRef);
@@ -769,6 +771,16 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       // 停车状态每 tick 更新一次，交给停车场可视化同步占用率
       if (latest && latest.parking !== worldStateRef.current.parking) {
         worldStateRef.current.parking = latest.parking ?? null;
+      }
+      // 时钟与路况每 tick 更新：画面层按时段调制车流/人流，车辆速度响应拥堵
+      const weatherEnabled = latest?.realism?.features?.weather !== false;
+      if (latest && (latest.clock !== lastClock || weatherEnabled !== lastWeatherEnabled)) {
+        lastClock = latest.clock;
+        lastWeatherEnabled = weatherEnabled;
+        worldStateRef.current.clock = lastClock ? clockForRendering(lastClock, weatherEnabled) : null;
+      }
+      if (latest && latest.roadStates !== worldStateRef.current.roadStates) {
+        worldStateRef.current.roadStates = latest.roadStates ?? null;
       }
     };
     
@@ -796,6 +808,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   useEffect(() => {
     // Clear parking visuals (parked cars live in a module-level runtime store)
     resetParkingVisuals();
+    resetCityLife(); // 清空城市生活调度器的待返程队列与设施索引
     // Clear all vehicle refs
     carsRef.current = [];
     carIdRef.current = 0;
@@ -805,8 +818,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     emergencyDispatchTimerRef.current = 0;
     clearAllFireSuppression();
     clearCrimeOutcomes();
+    clearAccidentOutcomes();
     activeCrimeIncidentsRef.current.clear();
     crimeSpawnTimerRef.current = 0;
+    activeAccidentsRef.current.clear();
+    accidentSpawnTimerRef.current = 0;
     
     // Clear pedestrians
     pedestriansRef.current = [];
@@ -862,7 +878,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     
     // Reset traffic light timer
     trafficLightTimerRef.current = 0;
-  }, [gameVersion]);
+  }, [gameVersion, resetCityLife]);
 
   // Rotating or resizing should keep the same world location under the crosshair.
   // Game version also changes on undo, so only frame the town on first load / city switch.
@@ -1174,7 +1190,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     const railTileCount = countRailTiles(currentGrid, currentGridSize, 'standard');
     const hsrTileCount = countRailTiles(currentGrid, currentGridSize, 'high_speed');
 
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2 : 3;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     const spawnInterval = isMobile ? TRAIN_SPAWN_INTERVAL_MOBILE : TRAIN_SPAWN_INTERVAL;
     const hsrSpawnInterval = isMobile ? HSR_SPAWN_INTERVAL_MOBILE : HSR_SPAWN_INTERVAL;
 
@@ -1186,7 +1202,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
 
     // 普速列车调度（至少 MIN_RAIL_TILES_FOR_TRAINS 格普通轨道）
-    trainSpawnTimerRef.current -= delta;
+    trainSpawnTimerRef.current -= delta * speedMultiplier;
     if (trainSpawnTimerRef.current <= 0) {
       if (railTileCount >= MIN_RAIL_TILES_FOR_TRAINS) {
         const maxTrainsLimit = isMobile ? MAX_TRAINS_MOBILE : MAX_TRAINS;
@@ -1204,7 +1220,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
 
     // 高铁动车组调度：需要 2 座以上高铁站（中央火车总站）且站间有高铁轨道连通
-    hsrSpawnTimerRef.current -= delta;
+    hsrSpawnTimerRef.current -= delta * speedMultiplier;
     if (hsrSpawnTimerRef.current <= 0) {
       if (hsrTileCount >= MIN_HSR_TRACK_TILES) {
         const maxHsrLimit = isMobile ? MAX_HSR_TRAINS_MOBILE : MAX_HSR_TRAINS;
@@ -1755,10 +1771,8 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         if (!drawBuildingSprite(ctx, tile.building, world, x, y, activePack, viewRotation, getTileMetadata(tile.x, tile.y))) {
           // Sprite sheet not loaded yet - draw placeholder building
           drawPlaceholderBuilding(ctx, x, y, buildingType, w, h);
-        } else if (isParkingBuildingType(buildingType) && !isUnderConstruction && !tile.building.abandoned) {
-          // 已建成的停车场：在精灵之上绘制真实停放的车辆（与建筑同一深度层）
-          drawParkedCarsOnLot(ctx, world.x, world.y, x, y, tile.x, tile.y, gridSize, viewRotation, zoom);
         }
+        // 停车场内已停车辆由动画层（drawParkingVehicles）与过渡车一起绘制，保证进出车位全程连贯
       }
       
       // Draw fire effect
@@ -1781,6 +1795,38 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         ctx.ellipse(fireX, fireY + 8, 5, 8, 0, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // 记录建筑精灵的绘制指令与占地范围：行人画在建筑层之上后，
+    // 靠这些记录把真正位于行人前方的建筑重新压回行人上面。
+    function collectBuildingOccluder(tile: Tile, screenX: number, screenY: number): BuildingOccluder | null {
+      const buildingType = tile.building.type;
+      // 路面/桥梁/围栏不走建筑精灵路径，不参与遮挡
+      if (isRoadType(buildingType) || buildingType === 'bridge') return null;
+      if (isFenceType(buildingType)) return null;
+      const constructionProgress = tile.building.constructionProgress ?? 100;
+      if (tile.building.constructionProgress !== undefined && constructionProgress < 40) return null;
+      const activePack = getBuildingStylePack(tile.building.style);
+      if (!hasBuildingSprite(buildingType, activePack)) return null;
+
+      const worldSize = getBuildingSize(buildingType);
+      const world = viewToWorldOrigin(tile.x, tile.y, worldSize.width, worldSize.height, gridSize, viewRotation);
+      const op = getBuildingSpriteDrawOp(
+        tile.building, world, screenX, screenY, activePack, viewRotation, getTileMetadata(tile.x, tile.y)
+      );
+      if (!op) return null;
+      const viewSize = getViewBuildingSize(buildingType, viewRotation);
+      return {
+        tileX: tile.x,
+        tileY: tile.y,
+        maxTileX: tile.x + viewSize.width - 1,
+        maxTileY: tile.y + viewSize.height - 1,
+        screenMinX: op.drawX - 2,
+        screenMinY: op.drawY - 2,
+        screenMaxX: op.drawX + op.destWidth + 2,
+        screenMaxY: op.drawY + op.destHeight + 2,
+        draw: (target) => drawSpriteOp(target, op),
+      };
     }
     
     // Drag selection rectangle in VIEW coordinates (90° rotations keep it axis-aligned)
@@ -2095,9 +2141,13 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         
         // Draw buildings on the buildings canvas
         // PERF: Use for loop instead of forEach
+        const buildingOccluders = buildingOccludersRef.current;
+        buildingOccluders.length = 0;
         for (let i = 0; i < buildingQueue.length; i++) {
           const { tile, screenX, screenY } = buildingQueue[i];
           drawBuilding(buildingsCtx, screenX, screenY, tile);
+          const occluder = collectBuildingOccluder(tile, screenX, screenY);
+          if (occluder) buildingOccluders.push(occluder);
         }
         
         // Draw suspension bridge towers ON TOP of buildings
@@ -2256,11 +2306,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
               const config = SERVICE_CONFIG[tile.building.type as keyof typeof SERVICE_CONFIG];
               if (!config || !('range' in config)) continue;
               
-              // Calculate effective range based on building level (linear increase per level)
-              // Level 1: 100%, Level 2: 120%, Level 3: 140%, Level 4: 160%, Level 5: 180%
-              const baseRange = config.range;
-              const effectiveRange = baseRange * (1 + (tile.building.level - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL);
-              const range = Math.floor(effectiveRange);
+              const range = getServiceRange(config.range, tile.building.level);
               
               // NOTE: For multi-tile service buildings (e.g. 2x2 hospital, 3x3 university),
               // coverage is computed from the building's anchor tile (top-left of footprint)
@@ -2361,7 +2407,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       }
     };
   // PERF: hoveredTile and selectedTile removed from deps - now rendered on separate hover canvas layer
-  }, [worldGrid, viewGrid, viewRotation, gridSize, offset, zoom, overlayMode, imagesLoaded, imageLoadVersion, parkingVersion, canvasSize, dragStartTile, dragEndTile, state.id, state.services, currentStyle, waterBodies, getTileMetadata, getViewBuildingSizeBound, showsDragGrid, selectedTool, isMobile, visualHour, sceneHour, roam]);
+  }, [worldGrid, viewGrid, viewRotation, gridSize, offset, zoom, overlayMode, imagesLoaded, imageLoadVersion, canvasSize, dragStartTile, dragEndTile, state.id, state.services, currentStyle, waterBodies, getTileMetadata, getViewBuildingSizeBound, showsDragGrid, selectedTool, isMobile, visualHour, sceneHour, roam]);
   
   // PERF: Lightweight hover/selection overlay - renders ONLY tile highlights
   // This runs frequently (on mouse move) but is extremely fast since it only draws simple shapes
@@ -2630,87 +2676,16 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     // Draw road/rail/subway drag preview with bridge validity indication
-    if (isDragging && isLinearTrackTool(selectedTool) && dragStartTile && dragEndTile) {
-      // Use the same straight-line path that is placed during the drag / committed on mouse up
-      const pathTiles = buildStraightPath(dragStartTile, dragEndTile, roadDrawDirection)
-        .filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
+    const track = touchTrack ?? (isDragging && dragStartTile && dragEndTile
+      ? { start: dragStartTile, end: dragEndTile, axis: roadDrawDirection, tool: selectedTool }
+      : null);
+    if (track && track.tool === selectedTool && isLinearTrackTool(selectedTool)) {
+      const pathTiles = buildStraightPath(track.start, track.end, track.axis);
 
-      const isWaterAt = (p: { x: number; y: number }) => worldGrid[p.y]?.[p.x]?.building.type === 'water';
-      const isSubway = selectedTool === 'subway';
-
-      // Analyze the path for bridge validity
-      // A valid bridge: water tiles bounded by land/road on both ends of the path
-      // An invalid partial crossing: water tiles that don't form a complete bridge
-      const analyzePathForBridges = () => {
-        const result: Map<string, 'valid' | 'invalid' | 'land'> = new Map();
-
-        // Check the grid tile just outside the path at an endpoint (if it exists)
-        const hasLandOutsidePath = (edge: { x: number; y: number }, neighborInPath: { x: number; y: number } | undefined) => {
-          if (!neighborInPath) return false;
-          // Direction pointing away from the path
-          const checkX = edge.x + (edge.x - neighborInPath.x);
-          const checkY = edge.y + (edge.y - neighborInPath.y);
-          if (checkX < 0 || checkY < 0 || checkX >= gridSize || checkY >= gridSize) return false;
-          return worldGrid[checkY][checkX].building.type !== 'water';
-        };
-
-        // Find water segments along the ordered path and check if they're valid bridges
-        let i = 0;
-        while (i < pathTiles.length) {
-          const tile = pathTiles[i];
-
-          if (!isWaterAt(tile)) {
-            // Land tile
-            result.set(`${tile.x},${tile.y}`, 'land');
-            i++;
-            continue;
-          }
-
-          // Found water - find the extent of this water segment
-          const waterStart = i;
-          while (i < pathTiles.length && isWaterAt(pathTiles[i])) {
-            i++;
-          }
-          const waterEnd = i - 1;
-          const waterLength = waterEnd - waterStart + 1;
-
-          // Check if this water segment is bounded by land on both sides
-          const hasLandBefore = waterStart > 0 && !isWaterAt(pathTiles[waterStart - 1]);
-          const hasLandAfter = waterEnd < pathTiles.length - 1 && !isWaterAt(pathTiles[waterEnd + 1]);
-
-          // Also check existing land/road adjacent to the start/end of the path
-          let hasExistingLandBefore = false;
-          let hasExistingLandAfter = false;
-
-          if (waterStart === 0 && pathTiles.length > 1) {
-            hasExistingLandBefore = hasLandOutsidePath(pathTiles[0], pathTiles[1]);
-          }
-          if (waterEnd === pathTiles.length - 1 && pathTiles.length > 1) {
-            hasExistingLandAfter = hasLandOutsidePath(pathTiles[pathTiles.length - 1], pathTiles[pathTiles.length - 2]);
-          }
-
-          const isValidBridge = !isSubway &&
-                                (hasLandBefore || hasExistingLandBefore) &&
-                                (hasLandAfter || hasExistingLandAfter) &&
-                                waterLength <= 10; // Max bridge span（高铁跨水生成带桥墩的高架桥）
-
-          // Mark all water tiles in this segment
-          for (let j = waterStart; j <= waterEnd; j++) {
-            const waterTile = pathTiles[j];
-            result.set(`${waterTile.x},${waterTile.y}`, isValidBridge ? 'valid' : 'invalid');
-          }
-        }
-
-        return result;
-      };
-
-      const bridgeAnalysis = analyzePathForBridges();
-
-      // Draw preview for each tile in the path
-      for (const tile of pathTiles) {
+      const preview = trackPreview(worldGrid, pathTiles, selectedTool);
+      for (const [index, tile] of pathTiles.entries()) {
         const { screenX, screenY } = gridToScreen(tile.x, tile.y, 0, 0);
-        const key = `${tile.x},${tile.y}`;
-        const status = bridgeAnalysis.get(key) || 'land';
+        const status = preview[index];
 
         if (status === 'valid') {
           // Valid bridge - show blue/cyan placeholder
@@ -2733,7 +2708,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     }
     
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }, [hoveredTile, selectedTile, selectedTool, offset, zoom, gridSize, worldGrid, viewGrid, isDragging, dragStartTile, dragEndTile, roadDrawDirection, viewRotation, state.stats.money, currentStyle, imageLoadVersion, placementOrientation, roam]);
+  }, [hoveredTile, selectedTile, selectedTool, offset, zoom, gridSize, worldGrid, viewGrid, isDragging, dragStartTile, dragEndTile, roadDrawDirection, touchTrack, viewRotation, state.stats.money, currentStyle, imageLoadVersion, placementOrientation, roam]);
 
   // 悬停已有建筑 300ms 后显示轻量信息卡（仅选择模式、非拖动时）
   useEffect(() => {
@@ -2791,18 +2766,25 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       lastTime = time;
       lastRenderTime = time;
       
-      // PERF: Skip ALL vehicle/entity updates during mobile panning/zooming (not just drawing)
-      // This provides a massive performance boost for big cities on mobile
+      // 手势操作期间跳过普通动画，影响城市统计的事故、案件和应急处置继续推进。
       const skipMobileUpdates = isMobile && (isPanningRef.current || isPinchZoomingRef.current);
       
+      if (delta > 0 && worldStateRef.current.speed > 0) {
+        spawnCrimeIncidents(delta);
+        updateCrimeIncidents(delta); // Update/decay crime incidents
+        spawnAccidentIncidents(delta); // 交通事故：车流×时段×雨雪共同决定事故率
+        updateAccidentIncidents(delta); // 事故自清倒计时
+        updateEmergencyVehicles(delta);
+      }
       if (delta > 0 && !skipMobileUpdates) {
         updateCars(delta, !!roam);
         updateBuses(delta);
-        spawnCrimeIncidents(delta, visualHour); // Spawn new crime incidents (时段影响发案率与类型)
-        updateCrimeIncidents(delta); // Update/decay crime incidents
-        updateEmergencyVehicles(delta); // Update emergency vehicles!
+        updatePrecipitation(delta); // 雨/雪粒子（天气可见化）
         // 漫游期间暂停隐藏的 2D 动画。货船结算、列车道口和应急调度仍驱动游戏状态。
         if (!roam) {
+          // 城市生活调度器：生成出行、推进候车/上下车；所有实体都从门口/站台/地图边缘出现。
+          // 放在漫游暂停块内，避免 3D 视角下行人不推进时调度器仍持续生成。
+          updateCityLife(delta);
           updatePedestrians(delta);
           updateNonMotorizedVehicles(delta);
           updateAirplanes(delta);
@@ -2818,9 +2800,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           updateClouds(delta, visualHour);
           updateConstructionEffects(delta);
         }
-        navLightFlashTimerRef.current += delta * 3; // Update nav light flash timer
-        trafficLightTimerRef.current += delta; // Update traffic light cycle timer
-        crossingFlashTimerRef.current += delta; // Update crossing flash timer
+        // 灯光/闪烁类计时器随游戏速度走：红绿灯周期与车速同倍率，避免高速档下绿灯相对时长被拉长
+        const lightSpeedMult = speedMultiplierFor(worldStateRef.current.speed);
+        navLightFlashTimerRef.current += delta * 3 * lightSpeedMult; // Update nav light flash timer
+        trafficLightTimerRef.current += delta * lightSpeedMult; // Update traffic light cycle timer
+        crossingFlashTimerRef.current += delta * lightSpeedMult; // Update crossing flash timer
         
         // Update railroad crossing gate angles based on train proximity
         // PERF: Use cached crossing positions instead of O(n²) grid scan
@@ -2828,7 +2812,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         const gateAngles = crossingGateAnglesRef.current;
         // PERF: Access speed via worldStateRef to avoid animation restart on speed change
         const currentSpeed = worldStateRef.current.speed;
-        const gateSpeedMult = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
+        const gateSpeedMult = speedMultiplierFor(currentSpeed);
         const crossings = crossingPositionsRef.current;
         const currentGridSize = worldStateRef.current.gridSize;
         
@@ -2878,10 +2862,17 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         if (!skipSmallElements) {
           drawSmog(ctx); // Draw factory smog (skip when panning zoomed out on desktop)
         }
-        drawPedestrians(ctx); // Draw walking pedestrians (below buildings)
         drawEmergencyVehicles(ctx); // Draw emergency vehicles!
+        drawAccidentScenes(ctx); // 事故现场警示标记（闪烁双闪 + 严重事故标记）
         clearAirCanvas();
-        
+
+        // 步行行人画在建筑层之上：被后方建筑基座/裙边切掉头部的问题消失，
+        // 真正位于行人身前的建筑由遮挡表擦除行人像素还原。
+        drawPedestrians(airCtx);
+
+        // 正在驶入/驶出车位的过渡车辆同样画在建筑层之上，避免被停车场精灵盖住后"钻进地下"
+        drawParkingTransitions(airCtx);
+
         // Animated construction sites (piling rigs, cranes, dust, progress badges)
         drawConstructionEffects(airCtx);
 
@@ -2896,6 +2887,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
           drawSeaplanes(airCtx); // Draw seaplanes (skip when panning zoomed out on desktop)
         }
         drawClouds(airCtx, visualHour); // Draw atmospheric clouds (above helicopters)
+        drawPrecipitation(airCtx); // 雨/雪覆盖层（屏幕空间，画在云层之上）
         drawAirplanes(airCtx); // Draw airplanes above clouds
         drawFireworks(airCtx); // Draw fireworks above everything (nighttime only)
       }
@@ -2904,7 +2896,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     animationFrameId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animationFrameId);
   // PERF: Removed grid, gridSize, speed from deps - they're accessed via worldStateRef to avoid restarting animation on every tick
-  }, [canvasSize.width, canvasSize.height, updateCars, updateBuses, drawCars, drawBuses, spawnCrimeIncidents, updateCrimeIncidents, updateEmergencyVehicles, drawEmergencyVehicles, updatePedestrians, drawPedestrians, drawRecreationPedestrians, updateNonMotorizedVehicles, drawNonMotorizedVehicles, updateAirplanes, drawAirplanes, updateHelicopters, drawHelicopters, updateSeaplanes, drawSeaplanes, updateBoats, drawBoats, updateBarges, drawBarges, updateTrains, drawTrainsCallback, drawIncidentIndicators, updateFireworks, drawFireworks, updateSmog, drawSmog, updateClouds, drawClouds, updateConstructionEffects, drawConstructionEffects, visualHour, isMobile, roam]);
+  }, [canvasSize.width, canvasSize.height, updateCityLife, updateCars, updateBuses, drawCars, drawParkingTransitions, drawBuses, spawnCrimeIncidents, updateCrimeIncidents, spawnAccidentIncidents, updateAccidentIncidents, drawAccidentScenes, updatePrecipitation, drawPrecipitation, updateEmergencyVehicles, drawEmergencyVehicles, updatePedestrians, drawPedestrians, drawRecreationPedestrians, updateNonMotorizedVehicles, drawNonMotorizedVehicles, updateAirplanes, drawAirplanes, updateHelicopters, drawHelicopters, updateSeaplanes, drawSeaplanes, updateBoats, drawBoats, updateBarges, drawBarges, updateTrains, drawTrainsCallback, drawIncidentIndicators, updateFireworks, drawFireworks, updateSmog, drawSmog, updateClouds, drawClouds, updateConstructionEffects, drawConstructionEffects, visualHour, isMobile, roam]);
   
   // Day/Night cycle lighting rendering - extracted to useLightingSystem hook
   const lightingStyle = useLightingSystem({
@@ -3040,6 +3032,41 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     onNavigationComplete?.();
   }, [navigationTarget, zoom, viewportSize, gridSize, viewRotation, clampOffset, onNavigationComplete, cancelWheelZoom]);
 
+  const placeTrackTiles = useCallback((path: RoadPathPoint[], placed?: Set<string>) => {
+    let hasLand = false;
+    let hasWater = false;
+    for (const { x, y } of path) {
+      const tile = worldGrid[y]?.[x];
+      if (!tile) continue;
+      if (tile.building.type === 'water') {
+        hasWater = true;
+        continue;
+      }
+      hasLand = true;
+      if (placed) {
+        const key = `${x},${y}`;
+        if (placed.has(key)) continue;
+        placed.add(key);
+      }
+      placeAtTile(x, y);
+    }
+    return { hasLand, hasWater };
+  }, [worldGrid, placeAtTile]);
+
+  const commitTrackDrag = useCallback((start: RoadPathPoint, end: RoadPathPoint, axis: TrackAxis, placed?: Set<string>) => {
+    const path = buildStraightPath(start, end, axis);
+    const { hasLand, hasWater } = placeTrackTiles(path, placed);
+
+    // Keep water in the ordered path so the simulation can join the two approaches.
+    const trackType = surfaceTrackType(selectedTool);
+    if (trackType && hasLand) {
+      if (hasWater) finishTrackDrag(path, trackType);
+      setTimeout(() => {
+        checkAndDiscoverCities(city => setCityConnectionDialog({ direction: city.direction }));
+      }, 50);
+    }
+  }, [placeTrackTiles, selectedTool, finishTrackDrag, checkAndDiscoverCities]);
+
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
     pointerClientRef.current = { x: e.clientX, y: e.clientY };
     const rightDrag = rightDragRef.current;
@@ -3155,46 +3182,11 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         }
         // For roads, rail, subways and fences/walls, use straight-line snapping (no bending / turning)
         else if (isDragging && isLinearTrackTool(selectedTool) && dragStartTile) {
-          const dx = Math.abs(gridX - dragStartTile.x);
-          const dy = Math.abs(gridY - dragStartTile.y);
-          const moved = Math.max(dx, dy);
-
-          // 方向锁定要等拖出 2 格再拍板：从已有围栏/道路端点垂直向外拖时，
-          // 起步的半格抖动很容易先跨进旁边一格，过早锁定会把线锁到错误的轴上。
-          let direction = roadDrawDirection;
-          if (!direction && moved >= 2) {
-            // Lock to the axis with more movement, or horizontal if equal
-            direction = dx >= dy ? 'h' : 'v';
-            setRoadDrawDirection(direction);
-          }
-
-          if (!direction) {
-            // 还没锁定方向：只跟随光标（短拖在松开时按主轴补线），不落子
-            setDragEndTile(prev => (prev?.x === gridX && prev?.y === gridY) ? prev : { x: gridX, y: gridY });
-          } else {
-            // Calculate target position along the locked axis
-            let targetX = gridX;
-            let targetY = gridY;
-            if (direction === 'h') {
-              targetY = dragStartTile.y; // Lock to horizontal
-            } else {
-              targetX = dragStartTile.x; // Lock to vertical
-            }
-
-            setDragEndTile(prev => (prev?.x === targetX && prev?.y === targetY) ? prev : { x: targetX, y: targetY });
-
-            // Place all tiles from start to target in a straight line.
-            // Skip water tiles - they'll be handled on mouse up for bridge creation.
-            const lineTiles = buildStraightPath(dragStartTile, { x: targetX, y: targetY }, direction);
-            for (const tile of lineTiles) {
-              const key = `${tile.x},${tile.y}`;
-              if (placedRoadTilesRef.current.has(key)) continue;
-              placedRoadTilesRef.current.add(key);
-
-              const gridTile = worldGrid[tile.y]?.[tile.x];
-              if (!gridTile || gridTile.building.type === 'water') continue;
-              placeAtTile(tile.x, tile.y);
-            }
+          const { end, axis } = snapTrackEnd(dragStartTile, { x: gridX, y: gridY }, roadDrawDirection);
+          if (axis !== roadDrawDirection) setRoadDrawDirection(axis);
+          setDragEndTile(prev => prev?.x === end.x && prev.y === end.y ? prev : end);
+          if (axis) {
+            placeTrackTiles(buildStraightPath(dragStartTile, end, axis), placedRoadTilesRef.current);
           }
         }
         // For other drag-to-place tools, place continuously
@@ -3207,7 +3199,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         setHoveredBuilding(null);
       }
     }
-  }, [isPanning, dragStart, offset, zoom, gridSize, isDragging, showsDragGrid, dragStartTile, selectedTool, supportsDragPlace, placeAtTile, clampOffset, worldGrid, onRotateView, roadDrawDirection]);
+  }, [isPanning, dragStart, offset, zoom, gridSize, isDragging, showsDragGrid, dragStartTile, selectedTool, supportsDragPlace, placeAtTile, clampOffset, worldGrid, onRotateView, roadDrawDirection, placeTrackTiles]);
   
   const handleMouseUp = useCallback((e?: React.MouseEvent) => {
     // 右键：拖动过（平移 / 旋转）就只结束拖动；没拖动直接松开 = 取消当前工具 / 关闭覆盖层 / 取消选中
@@ -3246,33 +3238,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     // Commit the straight-line drag for roads, rail, and subways (tiles are normally
     // already placed while dragging; this catches any remaining ones and builds bridges)
     if (isDragging && isLinearTrackTool(selectedTool) && dragStartTile && dragEndTile) {
-      // Use the same straight-line path that was shown in the drag preview
-      const pathTiles = buildStraightPath(dragStartTile, dragEndTile, roadDrawDirection)
-        .filter(p => p.x >= 0 && p.x < gridSize && p.y >= 0 && p.y < gridSize);
-
-      // Place every land tile along the path (water tiles are handled as bridges below)
-      for (const tile of pathTiles) {
-        const key = `${tile.x},${tile.y}`;
-        if (placedRoadTilesRef.current.has(key)) continue;
-        placedRoadTilesRef.current.add(key);
-
-        const gridTile = worldGrid[tile.y]?.[tile.x];
-        if (!gridTile || gridTile.building.type === 'water') continue;
-        placeAtTile(tile.x, tile.y);
-      }
-
-      if (isRoadTool(selectedTool) || selectedTool === 'rail' || selectedTool === 'hsr') {
-        // Create bridges for valid water crossings in the drag path（高铁跨水生成带桥墩的高架桥）
-        finishTrackDrag(pathTiles, selectedTool === 'hsr' ? 'hsr' : selectedTool === 'rail' ? 'rail' : 'road');
-
-        // Use setTimeout to allow state to update first, then check for discoverable cities
-        setTimeout(() => {
-          checkAndDiscoverCities((discoveredCity) => {
-            // Show dialog for the newly discovered city
-            setCityConnectionDialog({ direction: discoveredCity.direction });
-          });
-        }, 50);
-      }
+      commitTrackDrag(dragStartTile, dragEndTile, roadDrawDirection, placedRoadTilesRef.current);
     }
     
     // 提交本次拖拽/点击的撤销事务（若期间没有任何实际改动则自动丢弃）
@@ -3297,7 +3263,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     if (!containerRef.current) {
       setHoveredTile(null);
     }
-  }, [isDragging, showsDragGrid, dragStartTile, placeAtTile, zoneArea, finishTrackDrag, selectedTool, dragEndTile, checkAndDiscoverCities, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, worldGrid, gridSize, onCancel, endUndoTransaction, setTool]);
+  }, [isDragging, showsDragGrid, dragStartTile, zoneArea, commitTrackDrag, selectedTool, dragEndTile, findBuildingOrigin, setSelectedTile, isPanning, roadDrawDirection, onCancel, endUndoTransaction, setTool]);
   
   const handleWheel = useCallback((e: React.WheelEvent) => {
     // 面板内部滚动（如地块信息面板的长列表）不应缩放地图
@@ -3373,6 +3339,16 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   }, [gridSize, viewportSize, clampOffset, cancelWheelZoom]);
 
   // Touch handlers for mobile
+  const getTouchTile = useCallback((touch: React.Touch): RoadPathPoint | null => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const { gridX: x, gridY: y } = screenToGridElevated(
+      (touch.clientX - rect.left) / zoom, (touch.clientY - rect.top) / zoom,
+      offset.x / zoom, offset.y / zoom,
+    );
+    return x >= 0 && x < gridSize && y >= 0 && y < gridSize ? { x, y } : null;
+  }, [zoom, offset, gridSize]);
+
   const getTouchDistance = useCallback((touch1: React.Touch, touch2: React.Touch) => {
     const dx = touch1.clientX - touch2.clientX;
     const dy = touch1.clientY - touch2.clientY;
@@ -3387,30 +3363,37 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
   }, []);
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    if (isCityUiTarget(e.target)) return;
     if (e.touches.length === 1) {
-      // Single touch - could be pan or tap
+      if (isCityUiTarget(e.target)) return;
       const touch = e.touches[0];
-      touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
-      setDragStart({ x: touch.clientX - offset.x, y: touch.clientY - offset.y });
-      setIsPanning(true);
+      const start = !blueprintStamp && surfaceTrackType(selectedTool) ? getTouchTile(touch) : null;
+      const track = start ? { tool: selectedTool, start, end: start, axis: null } : null;
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now(), track };
+      setTouchTrack(track);
+      if (!track) setDragStart({ x: touch.clientX - offset.x, y: touch.clientY - offset.y });
+      setIsPanning(!track);
       isPinchZoomingRef.current = false;
-    } else if (e.touches.length === 2) {
-      // Two finger touch - pinch to zoom
-      const distance = getTouchDistance(e.touches[0], e.touches[1]);
+    } else if (e.touches.length >= 2) {
+      // Discard the preview before switching to two-finger pan/zoom.
       touchStartRef.current = null;
-      initialPinchDistanceRef.current = distance;
+      setTouchTrack(null);
+      initialPinchDistanceRef.current = getTouchDistance(e.touches[0], e.touches[1]);
       initialZoomRef.current = zoom;
       lastTouchCenterRef.current = getTouchCenter(e.touches[0], e.touches[1]);
       setIsPanning(false);
       isPinchZoomingRef.current = true;
     }
-  }, [offset, zoom, getTouchDistance, getTouchCenter]);
+  }, [offset, zoom, getTouchDistance, getTouchCenter, selectedTool, blueprintStamp, getTouchTile]);
 
   const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    e.preventDefault();
-
-    if (e.touches.length === 1 && isPanning && !initialPinchDistanceRef.current) {
+    // The container's touch-none class handles native scrolling.
+    const gesture = touchStartRef.current;
+    if (e.touches.length === 1 && gesture?.track) {
+      const touch = e.touches[0];
+      const distance = Math.hypot(touch.clientX - gesture.x, touch.clientY - gesture.y);
+      gesture.track = moveTouchTrack(gesture.track, getTouchTile(touch), distance);
+      setTouchTrack(gesture.track);
+    } else if (e.touches.length === 1 && isPanning && !initialPinchDistanceRef.current) {
       // Single touch pan
       const touch = e.touches[0];
       const newOffset = {
@@ -3440,7 +3423,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
         lastTouchCenterRef.current = currentCenter;
       }
     }
-  }, [isPanning, dragStart, zoom, offset, clampOffset, getTouchDistance, getTouchCenter]);
+  }, [isPanning, dragStart, zoom, offset, clampOffset, getTouchDistance, getTouchCenter, getTouchTile]);
 
   const handleTouchEnd = useCallback((e: React.TouchEvent) => {
     const touchStart = touchStartRef.current;
@@ -3448,49 +3431,48 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
     if (e.touches.length === 0 || e.type === 'touchcancel') {
       // A cancellation (e.g. OS gesture) must never be treated as a tap.
       if (e.type === 'touchend' && touchStart && e.changedTouches.length === 1) {
+        // Avoid a synthetic mouse click placing the same tile a second time.
+        if (e.cancelable) e.preventDefault();
         const touch = e.changedTouches[0];
-        const deltaX = Math.abs(touch.clientX - touchStart.x);
-        const deltaY = Math.abs(touch.clientY - touchStart.y);
-        const deltaTime = Date.now() - touchStart.time;
-
-        // Detect tap (short duration, minimal movement)
-        if (deltaTime < 300 && deltaX < 10 && deltaY < 10) {
-          const rect = containerRef.current?.getBoundingClientRect();
-          if (rect) {
-            const mouseX = (touch.clientX - rect.left) / zoom;
-            const mouseY = (touch.clientY - rect.top) / zoom;
-            const { gridX, gridY } = screenToGridElevated(mouseX, mouseY, offset.x / zoom, offset.y / zoom);
-
-            if (gridX >= 0 && gridX < gridSize && gridY >= 0 && gridY < gridSize) {
-              if (blueprintStamp) {
-                const res = stampBlueprintAt(blueprintStamp, gridX, gridY);
-                if (!res.ok) {
-                  addNotification('无法放置蓝图', res.reason ?? '目标区域被占用', 'blueprint');
-                }
-              } else if (selectedTool === 'select') {
-                const origin = findBuildingOrigin(gridX, gridY);
-                if (origin) {
-                  setSelectedTile({ x: origin.originX, y: origin.originY });
-                } else {
-                  setSelectedTile({ x: gridX, y: gridY });
-                }
-              } else {
-                placeAtTile(gridX, gridY);
-              }
+        const point = getTouchTile(touch);
+        const dx = touch.clientX - touchStart.x;
+        const dy = touch.clientY - touchStart.y;
+        const { track } = touchStart;
+        if (track) {
+          if (track.tool === selectedTool && !blueprintStamp) {
+            // Use the lift position even if a quick swipe skipped the last move.
+            const { end, axis } = moveTouchTrack(track, point, Math.hypot(dx, dy));
+            beginUndoTransaction('城市编辑');
+            commitTrackDrag(track.start, end, axis);
+            endUndoTransaction();
+          }
+        } else if (point && Date.now() - touchStart.time < 300 && Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+          const { x, y } = point;
+          if (blueprintStamp) {
+            const res = stampBlueprintAt(blueprintStamp, x, y);
+            if (!res.ok) {
+              addNotification('无法放置蓝图', res.reason ?? '目标区域被占用', 'blueprint');
             }
+          } else if (selectedTool === 'select') {
+            const origin = findBuildingOrigin(x, y);
+            setSelectedTile(origin ? { x: origin.originX, y: origin.originY } : point);
+          } else {
+            placeAtTile(x, y);
           }
         }
       }
 
       // Reset all touch state
       setIsPanning(false);
-      setIsDragging(false);
+      setTouchTrack(null);
       isPinchZoomingRef.current = false;
       touchStartRef.current = null;
       initialPinchDistanceRef.current = null;
       lastTouchCenterRef.current = null;
     } else if (e.touches.length === 1) {
       // Went from 2 touches to 1 - reset to pan mode
+      touchStartRef.current = null;
+      setTouchTrack(null);
       const touch = e.touches[0];
       setDragStart({ x: touch.clientX - offset.x, y: touch.clientY - offset.y });
       setIsPanning(true);
@@ -3498,7 +3480,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       initialPinchDistanceRef.current = null;
       lastTouchCenterRef.current = null;
     }
-  }, [zoom, offset, gridSize, selectedTool, placeAtTile, setSelectedTile, findBuildingOrigin, blueprintStamp, stampBlueprintAt, addNotification]);
+  }, [offset, selectedTool, placeAtTile, setSelectedTile, findBuildingOrigin, blueprintStamp, stampBlueprintAt, addNotification, getTouchTile, beginUndoTransaction, commitTrackDrag, endUndoTransaction]);
   
   return (
     <>
@@ -3792,7 +3774,7 @@ export function CanvasIsometricGrid({ overlayMode, selectedTile, setSelectedTile
       <button
         type="button"
         onClick={openRoam}
-        className={`absolute z-20 flex h-10 items-center gap-2 rounded-xl border border-white/15 bg-slate-950/80 px-3 text-sm font-medium text-white shadow-lg backdrop-blur-md transition-colors hover:bg-slate-800 ${isMobile ? 'bottom-[calc(6.5rem+env(safe-area-inset-bottom))] right-28' : selectedTile && selectedTool === 'select' ? 'top-4 right-80' : 'top-4 right-4'}`}
+        className={`absolute z-20 flex items-center gap-2 rounded-xl border border-white/15 bg-slate-950/80 px-3 text-sm font-medium text-white shadow-lg backdrop-blur-md transition-colors hover:bg-slate-800 ${isMobile ? 'h-11 bottom-[calc(6.5rem+env(safe-area-inset-bottom))] right-[calc(7.25rem+env(safe-area-inset-right))]' : selectedTile && selectedTool === 'select' ? 'h-10 top-4 right-80' : 'h-10 top-4 right-4'}`}
         title="进入 3D 自由漫游 (V)"
       >
         <Orbit size={17} className="text-sky-300" />3D 漫游

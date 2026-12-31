@@ -1,3 +1,4 @@
+import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { Seaplane, WorldRenderState, TILE_WIDTH, TILE_HEIGHT, WakeParticle } from './types';
 import {
@@ -131,10 +132,10 @@ export function useSeaplaneSystem(
     const maxSeaplanes = Math.min(maxSeaplaneLimit, Math.max(minSeaplanes, Math.min(populationBased, bayBased)));
     
     // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 1.5 : 2;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // Spawn timer
-    seaplaneSpawnTimerRef.current -= delta;
+    seaplaneSpawnTimerRef.current -= delta * speedMultiplier;
     if (seaplanesRef.current.length < maxSeaplanes && seaplaneSpawnTimerRef.current <= 0) {
       // Pick a random bay
       const bay = bays[Math.floor(Math.random() * bays.length)];
@@ -199,9 +200,7 @@ export function useSeaplaneSystem(
     }
 
     // Update existing seaplanes
-    const updatedSeaplanes: Seaplane[] = [];
-    
-    for (const seaplane of seaplanesRef.current) {
+    seaplanesRef.current = seaplanesRef.current.filter((seaplane) => {
       // Update contrail particles when at altitude
       const contrailMaxAge = isMobile ? 0.8 : CONTRAIL_MAX_AGE;
       const contrailSpawnInterval = isMobile ? 0.06 : CONTRAIL_SPAWN_INTERVAL;
@@ -240,7 +239,7 @@ export function useSeaplaneSystem(
           // Safety check: if we're not over water, despawn (stuck on land)
           if (!isOverWaterCallback(seaplane.x, seaplane.y)) {
             // Stuck on land, despawn
-            continue;
+            return false;
           }
           
           const distToDock = Math.hypot(seaplane.x - seaplane.dockScreenX, seaplane.y - seaplane.dockScreenY);
@@ -305,7 +304,7 @@ export function useSeaplaneSystem(
           if (seaplane.dockScreenX !== null && seaplane.dockScreenY !== null) {
             if (!isOverWaterCallback(seaplane.dockScreenX, seaplane.dockScreenY)) {
               // Dock is no longer over water (e.g., marina was demolished), despawn
-              continue;
+              return false;
             }
           }
           
@@ -335,7 +334,7 @@ export function useSeaplaneSystem(
           // Safety check: if we're not over water, despawn (stuck on land)
           if (!isOverWaterCallback(seaplane.x, seaplane.y)) {
             // Stuck on land, despawn
-            continue;
+            return false;
           }
           
           // Normalize current angle to 0-2PI to prevent wraparound issues
@@ -493,7 +492,7 @@ export function useSeaplaneSystem(
           const maxFlyingDistance = TILE_WIDTH * 25;
           if (distFromBayFlying > maxFlyingDistance) {
             // Too far from bay, despawn to prevent getting lost/stuck
-            continue;
+            return false;
           }
           
           // Time to land - head back to bay
@@ -517,12 +516,12 @@ export function useSeaplaneSystem(
                 seaplane.targetAltitude = 0;
               } else {
                 // Bay no longer valid, despawn
-                continue;
+                return false;
               }
             }
           } else if (seaplane.lifeTime <= 0) {
             // Out of time - despawn
-            continue;
+            return false;
           }
           
           // Gentle course corrections while flying
@@ -540,7 +539,7 @@ export function useSeaplaneSystem(
           // Safety check: if bay is no longer valid water, despawn before landing on land
           if (!isOverWaterCallback(seaplane.bayScreenX, seaplane.bayScreenY)) {
             // Bay is no longer water, despawn
-            continue;
+            return false;
           }
           
           // Smoothly adjust angle toward bay center (prevents sudden jumps)
@@ -600,13 +599,13 @@ export function useSeaplaneSystem(
             // Check if we've completed enough flights to despawn
             if (seaplane.flightCount >= SEAPLANE_MAX_FLIGHTS) {
               // Seaplane has done enough flights, remove it
-              continue;
+              return false;
             }
             
             // Check if we're actually over water - if not, despawn (landed on land/outside map)
             if (!isOverWaterCallback(seaplane.x, seaplane.y)) {
               // Landed on land or outside map, despawn
-              continue;
+              return false;
             }
             
             // Otherwise, continue the cycle - taxi to dock or taxi around
@@ -632,10 +631,8 @@ export function useSeaplaneSystem(
       seaplane.x = nextX;
       seaplane.y = nextY;
       
-      updatedSeaplanes.push(seaplane);
-    }
-    
-    seaplanesRef.current = updatedSeaplanes;
+      return true;
+    });
   }, [worldStateRef, gridVersionRef, cachedPopulationRef, seaplanesRef, seaplaneIdRef, seaplaneSpawnTimerRef, findBaysCallback, findDocksCallback, isOverWaterCallback, isMobile]);
 
   return {

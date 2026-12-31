@@ -7,12 +7,12 @@
 
 import type { BuildingType } from '../types/buildings';
 import type { Tile, ZoneType } from '@/types/game';
-import type { DestType, RoadSegmentState, TransitKind, Trip, TripMode, WorldClock } from '../types/realism';
+import type { DestType, RoadSegmentState, TileCoord, TransitKind, Trip, TripMode, Weather, WorldClock } from '../types/realism';
 import type { GameState } from '../types/game';
-import { COMMERCIAL_BUILDINGS } from '../types/buildings';
-import { isCarRoadType, isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
-import { isVehicleGateType } from '../types/orientation';
+import { COMMERCIAL_BUILDINGS, INDUSTRIAL_BUILDINGS } from '../types/buildings';
 import {
+  TICK_MINUTES,
+  TICKS_PER_DAY,
   departureProbability,
   type RealismConfig,
 } from '../config/realism';
@@ -21,8 +21,8 @@ import type { ParkingLayerResult } from './parking';
 import { planBusLines } from '../transit/busNetwork';
 import { findInterchangeHubs, hubTransitKinds } from '../transit/interchange';
 import {
-  BRIDGE_FREE_SPEED,
   buildRoadGraph,
+  collectNeighbors,
   findRoadPath,
   nearestRoadNode,
   pathNodesToCoords,
@@ -59,6 +59,9 @@ interface Anchor {
 }
 
 const COMMERCIAL_SET = new Set<string>(COMMERCIAL_BUILDINGS);
+const INDUSTRIAL_SET = new Set<string>(INDUSTRIAL_BUILDINGS);
+/** 货运出发点：仓库与物流中心 */
+const FREIGHT_ORIGIN_TYPES = new Set<string>(['warehouse', 'logistics_center']);
 
 const PARK_TYPES = new Set<string>([
   'park', 'park_large', 'tennis', 'basketball_courts', 'playground_small', 'playground_large',
@@ -92,20 +95,33 @@ function createRng(seed: number): () => number {
   };
 }
 
-function speedAtTile(
-  grid: Tile[][],
-  roadStates: Record<string, RoadSegmentState> | undefined,
-  x: number,
-  y: number,
-  weatherFactor: number
-): number {
-  const st = roadStates?.[`${x},${y}`];
-  if (st && st.speed > 0) return st.speed;
-  const type = grid[y]?.[x]?.building.type;
-  if (type === 'bridge') return BRIDGE_FREE_SPEED * weatherFactor;
-  if (isVehicleGateType(type)) return 3.0 * weatherFactor;
-  if (type && isCarRoadType(type) && isRoadType(type)) return ROAD_TYPE_META[type].freeSpeed * weatherFactor;
-  return 6 * weatherFactor;
+/** 确定性稳定随机（家庭拥车判定用）：同一天同一户结果恒定，隔天重掷 */
+function stableUnit(a: number, b: number): number {
+  let h = (a | 0) * 374761393 + (b | 0) * 668265263;
+  h = (h ^ (h >>> 13)) * 1274126177;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** 在当前路网上寻路。出发地和目的地为建筑时，先找到对应的接入路段。 */
+function drivePath(graph: RoadGraph, origin: TileCoord, dest: TileCoord): TileCoord[] | undefined {
+  const route = findRoadPath(graph, nearestRoadNode(graph, origin.x, origin.y), nearestRoadNode(graph, dest.x, dest.y));
+  return route ? pathNodesToCoords(graph, route.path) : undefined;
+}
+
+/** 已在途的车辆只能沿仍然连通的边行驶，包括门道方向限制。 */
+function routeStillOpen(graph: RoadGraph, path: TileCoord[], start: number, neighbors: Int32Array): boolean {
+  let node = nearestRoadNode(graph, path[start].x, path[start].y, 0);
+  if (node < 0) return false;
+  for (let i = start + 1; i < path.length; i++) {
+    const next = nearestRoadNode(graph, path[i].x, path[i].y, 0);
+    if (next < 0) return false;
+    const count = collectNeighbors(graph, node, neighbors);
+    let k = 0;
+    while (k < count && neighbors[k] !== next) k++;
+    if (k === count) return false;
+    node = next;
+  }
+  return true;
 }
 
 function pickDestType(hour: number, weekend: boolean, rng: () => number): DestType {
@@ -113,8 +129,12 @@ function pickDestType(hour: number, weekend: boolean, rng: () => number): DestTy
   if (weekend) {
     if (hour >= 9 && hour <= 19) {
       weights = [['shop', 0.44], ['park', 0.38], ['job', 0.16], ['school', 0.02]];
+    } else if (hour >= 6 && hour < 9) {
+      // 周末清晨：晨练与早市为主，几乎没有通勤，也不上学
+      weights = [['park', 0.55], ['shop', 0.3], ['job', 0.15]];
     } else {
-      weights = [['shop', 0.42], ['job', 0.22], ['park', 0.3], ['school', 0.06]];
+      // 深夜：夜班通勤与少量便利店购物，不去公园/学校
+      weights = [['job', 0.6], ['shop', 0.4]];
     }
   } else if (hour >= 6 && hour <= 9) {
     weights = [['job', 0.66], ['school', 0.23], ['shop', 0.06], ['park', 0.05]];
@@ -122,8 +142,12 @@ function pickDestType(hour: number, weekend: boolean, rng: () => number): DestTy
     weights = [['shop', 0.42], ['job', 0.2], ['park', 0.24], ['school', 0.14]];
   } else if (hour >= 16 && hour <= 19) {
     weights = [['shop', 0.44], ['job', 0.2], ['park', 0.3], ['school', 0.06]];
+  } else if (hour >= 20 && hour <= 22) {
+    // 晚间：加班返工、夜间购物与散步
+    weights = [['shop', 0.4], ['job', 0.35], ['park', 0.25]];
   } else {
-    weights = [['shop', 0.4], ['job', 0.25], ['park', 0.3], ['school', 0.05]];
+    // 深夜（23-5点）：只有夜班通勤与便利店/药店类购物，不去学校
+    weights = [['job', 0.7], ['shop', 0.3]];
   }
   let r = rng();
   for (const [type, w] of weights) {
@@ -131,6 +155,35 @@ function pickDestType(hour: number, weekend: boolean, rng: () => number): DestTy
     r -= w;
   }
   return weights[weights.length - 1][0];
+}
+
+/**
+ * 目的地停留时长（tick）。返程在「到达 + 停留」后出发，
+ * 形成 出门 → 活动 → 回家 的完整出行链闭环。
+ */
+function pickDwellTicks(destType: DestType, hour: number, weekend: boolean, rng: () => number): number {
+  switch (destType) {
+    case 'job': {
+      // 工作班次：工作日约 8 小时（32 tick）；周末兼职/轮班偏短
+      const base = weekend ? 20 : 32;
+      return Math.round(base * 0.85 + rng() * base * 0.5);
+    }
+    case 'school':
+      // 在校 6-8 小时
+      return 24 + Math.round(rng() * 8);
+    case 'shop': {
+      // 深夜便利店短买 15-40 分钟；白天购物 40-130 分钟
+      const night = hour >= 21 || hour < 7;
+      const baseMin = night ? 15 : 40;
+      const spanMin = night ? 25 : 90;
+      return Math.max(1, Math.round((baseMin + rng() * spanMin) / TICK_MINUTES));
+    }
+    case 'park':
+      // 30-120 分钟
+      return Math.max(1, Math.round((30 + rng() * 90) / TICK_MINUTES));
+    default:
+      return 2;
+  }
 }
 
 function pickGravityDestination(
@@ -176,20 +229,25 @@ interface HubOption {
 }
 
 function collectCityAnchors(grid: Tile[][], size: number, parking?: ParkingLayerResult | null): {
-  homes: Array<{ x: number; y: number; pop: number; zone: ZoneType; parkAndRide: boolean }>;
+  homes: Array<{ x: number; y: number; pop: number; zone: ZoneType; parkAndRide: boolean; carShare: number }>;
   dests: DestinationLists;
+  /** 货运出发点（仓库/物流中心）与收货点（工业） */
+  freightOrigins: Anchor[];
+  freightDests: Anchor[];
   totalPop: number;
   /** 每条已开通公交环线的站点序列（含车场），用于「同一线路」乘车判定 */
   busRoutes: Array<Array<{ x: number; y: number }>>;
   /** 综合换乘枢纽（总站 + 轨道站同台） */
   hubs: HubOption[];
 } {
-  const homes: Array<{ x: number; y: number; pop: number; zone: ZoneType; parkAndRide: boolean }> = [];
+  const homes: Array<{ x: number; y: number; pop: number; zone: ZoneType; parkAndRide: boolean; carShare: number }> = [];
   const jobs: Anchor[] = [];
   const shops: Anchor[] = [];
   const schools: Anchor[] = [];
   const parks: Anchor[] = [];
   const transitStops: Anchor[] = [];
+  const freightOrigins: Anchor[] = [];
+  const freightDests: Anchor[] = [];
   let totalPop = 0;
 
   // 公交服务：按真实线路判定——只有能由接路总站串联 2 个以上接路站牌成线的
@@ -236,6 +294,7 @@ function collectCityAnchors(grid: Tile[][], size: number, parking?: ParkingLayer
         homes.push({
           x, y, pop: b.population, zone: tile.zone,
           parkAndRide: parking ? parking.parkAndRideByFlat[flat] === 1 : false,
+          carShare: parking ? parking.homeCarShareByFlat[flat] : 0.55, // 停车层关闭时的默认拥车率
         });
         totalPop += b.population;
       }
@@ -243,6 +302,12 @@ function collectCityAnchors(grid: Tile[][], size: number, parking?: ParkingLayer
         jobs.push({ x, y, capacity: b.jobs, searchMinutes, bikeParking });
         if (COMMERCIAL_SET.has(type)) {
           shops.push({ x, y, capacity: b.jobs, searchMinutes, bikeParking });
+        }
+        if (INDUSTRIAL_SET.has(type)) {
+          freightDests.push({ x, y, capacity: b.jobs, searchMinutes, bikeParking });
+        }
+        if (FREIGHT_ORIGIN_TYPES.has(type)) {
+          freightOrigins.push({ x, y, capacity: b.jobs, searchMinutes, bikeParking });
         }
       }
       if (type === 'school') {
@@ -268,7 +333,7 @@ function collectCityAnchors(grid: Tile[][], size: number, parking?: ParkingLayer
     }
   }
 
-  return { homes, dests: { jobs, shops, schools, parks, transitStops }, totalPop, busRoutes, hubs };
+  return { homes, dests: { jobs, shops, schools, parks, transitStops }, freightOrigins, freightDests, totalPop, busRoutes, hubs };
 }
 
 function nearTransit(stops: ReadonlyArray<{ x: number; y: number }>, x: number, y: number, radius: number): boolean {
@@ -294,6 +359,10 @@ interface ModeChoiceContext {
   parkAndRide: boolean;
   /** 目的地有自行车停放点覆盖 */
   bikeParking: boolean;
+  /** 出行家庭是否有车（无车家庭只能步行/骑行/公共交通） */
+  carAvailable: boolean;
+  /** 当前天气：恶劣天气下方式分担向公共交通转移（骑行/步行成本上升） */
+  weather?: Weather;
   /** 已开通公交环线的站点序列（同一线路起终点都有站才可乘公交） */
   busRoutes: Array<Array<{ x: number; y: number }>>;
   /** 综合换乘枢纽（公交 ↔ 轨道联程） */
@@ -311,6 +380,7 @@ function chooseMode(
     searchMinutes: config.modeChoice.carParkingMinutes,
     parkAndRide: false,
     bikeParking: false,
+    carAvailable: true,
     busRoutes: [],
     hubs: [],
   }
@@ -319,13 +389,21 @@ function chooseMode(
   const dist = Math.abs(destX - originX) + Math.abs(destY - originY);
   const options: ModeCost[] = [];
 
+  // 恶劣天气下的方式转移：骑行/步行成本上升（淋雨/路滑），公交相对更有吸引力，
+  // 自驾也略慢（雨雪路滑）。真实城市雨天骑行者大量转向地铁。
+  const weather = ctx.weather ?? 'clear';
+  const bikeWeatherFactor = weather === 'storm' ? 2.2 : weather === 'snow' ? 1.8 : weather === 'rain' ? 1.5 : weather === 'heatwave' ? 1.25 : 1;
+  const walkWeatherFactor = weather === 'storm' ? 1.6 : weather === 'snow' ? 1.4 : weather === 'rain' ? 1.3 : weather === 'heatwave' ? 1.2 : 1;
+  const carWeatherFactor = weather === 'storm' ? 1.2 : weather === 'snow' ? 1.25 : weather === 'rain' ? 1.1 : 1;
+  const transitWeatherBonus = (weather === 'storm' || weather === 'rain' || weather === 'snow') ? 0.25 : 0;
+
   if (dist <= mc.maxWalkTiles) {
-    const cost = dist * mc.speed.walk;
+    const cost = dist * mc.speed.walk * walkWeatherFactor;
     options.push({ mode: 'walk', cost, utility: -mc.beta.walk * cost + mc.alpha.walk });
   }
   if (dist <= mc.maxBikeTiles) {
     // 目的地有自行车停放点：省去寻找/停放自行车的麻烦
-    const cost = Math.max(0.2, dist * mc.speed.bike - (ctx.bikeParking ? config.parking.bikeTimeSavingMinutes : 0));
+    const cost = Math.max(0.2, dist * mc.speed.bike * bikeWeatherFactor - (ctx.bikeParking ? config.parking.bikeTimeSavingMinutes : 0));
     options.push({ mode: 'bike', cost, utility: -mc.beta.bike * cost + mc.alpha.bike });
   }
   // ---------- 公共交通：按制式分层计算广义成本 ----------
@@ -386,7 +464,8 @@ function chooseMode(
         }
       }
     }
-    if (!Number.isFinite(bestTransitCost) && ctx.parkAndRide) {
+    // P+R 需要先开车到换乘停车场：无车家庭不可用
+    if (!Number.isFinite(bestTransitCost) && ctx.parkAndRide && ctx.carAvailable) {
       // 换乘停车（P+R）：先开车到轨道站旁的换乘停车场，再乘轨道/高铁进城
       for (const kind of ['high_speed', 'rail', 'metro'] as TransitKind[]) {
         const params = transitModes[kind];
@@ -406,14 +485,24 @@ function chooseMode(
     options.push({
       mode: 'transit',
       cost: bestTransitCost,
-      utility: -mc.beta.transit * bestTransitCost + mc.alpha.transit,
+      // 雨雪天公交相对更有吸引力（不用淋雨等车？——候车亭+直达，效用加成）
+      utility: -mc.beta.transit * bestTransitCost + mc.alpha.transit + transitWeatherBonus,
       transitKind: bestTransitKind,
     });
   }
   {
-    // 自驾广义成本：行驶时间 + 目的地停车寻位时间（车位越紧张，寻位越久）
-    const cost = dist * mc.speed.car + ctx.searchMinutes;
-    options.push({ mode: 'car', cost, utility: -mc.beta.car * cost + mc.alpha.car });
+    // 自驾广义成本：行驶时间（雨雪更慢） + 目的地停车寻位时间。
+    // 仅「有车家庭」可选——家里没车位（高层公寓）的居民只能公共交通/骑行/步行。
+    if (ctx.carAvailable) {
+      const cost = dist * mc.speed.car * carWeatherFactor + ctx.searchMinutes;
+      options.push({ mode: 'car', cost, utility: -mc.beta.car * cost + mc.alpha.car });
+    }
+  }
+
+  // 兜底：无车且无公交且超出骑行范围的远距离出行仍按步行处理（现实中极其罕见）
+  if (options.length === 0) {
+    const cost = dist * mc.speed.walk;
+    options.push({ mode: 'walk', cost, utility: -mc.beta.walk * cost + mc.alpha.walk });
   }
 
   let best = options[0];
@@ -484,65 +573,95 @@ export function runTrafficLayer(
 
   // ---------- 1) 推进现有 trip ----------
   const existing = state.trips ?? [];
+  const weekend = isWeekendOrHoliday(clock);
+  let seq = 0;
+
+  const neighbors = new Int32Array(4);
+
+  // 各类自驾和货运均在发车当步只计起点流量，从下一步才开始移动。
+  function departByRoad(origin: TileCoord, dest: TileCoord, weight: number, freight = false) {
+    const path = drivePath(prevGraph, origin, dest);
+    if (!path || (freight && path.length < 2)) return undefined;
+    flow[path[0].y * size + path[0].x] += weight / config.carOccupancy;
+    return path;
+  }
+
+  function scheduleReturnTrip(t: Trip): void {
+    if (t.destType === 'home') return;
+    const dwell = t.freight ? 2 : pickDwellTicks(t.destType, clock.hour, weekend, rng);
+    const departTick = clock.tick + dwell;
+    // 只预约起终点。车辆发车时按当时的道路与拥堵重新选路，非自驾沿用去程时长。
+    nextTrips.push({
+      id: clock.tick * 1000 + seq++,
+      originX: t.destX,
+      originY: t.destY,
+      destX: t.originX,
+      destY: t.originY,
+      destType: 'home',
+      mode: t.mode,
+      departTick,
+      weight: t.weight ?? 1,
+      arriveTick: t.mode === 'car' ? undefined : departTick + Math.max(1, clock.tick - t.departTick),
+      transitKind: t.transitKind,
+      freight: t.freight === true,
+    });
+  }
+
   for (let i = 0; i < existing.length; i++) {
     const t = existing[i];
     const age = clock.tick - t.departTick;
     if (age > 96 * 2) continue; // 超过 2 天未到达视为失效，避免泄漏
 
-    if (t.mode === 'car' && t.path && t.path.length > 0) {
-      const pathLen = t.path.length;
-      if (pathLen <= 1) {
-        const shortCommute = Math.min(240, Math.max(0, age * 15 + (t.parkingSearchMinutes ?? 0)));
-        arrivedCommuteWeighted += shortCommute * (t.weight ?? 1);
-        arrivedWeight += t.weight ?? 1;
+    // 尚未出发的行程（预约返程等）：等待到出发时刻再推进
+    if (clock.tick < t.departTick) {
+      nextTrips.push(t);
+      continue;
+    }
+
+    const weight = t.weight ?? 1;
+    if (t.mode === 'car') {
+      let path = t.path;
+      let idx = t.pathIndex ?? 0;
+      if (age === 0 || !path?.length) {
+        // 旧存档中的预约返程可能已保存反向路径，出发时仍须重新寻路。
+        path = departByRoad({ x: t.originX, y: t.originY }, { x: t.destX, y: t.destY }, weight, t.freight);
+        if (!path) continue;
+        nextTrips.push({ ...t, path, pathIndex: 0 });
         continue;
       }
-      let idx = t.pathIndex ?? 0;
-      const curTile = t.path[Math.min(pathLen - 1, Math.max(0, Math.floor(idx)))];
-      const speed = speedAtTile(grid, state.roadStates, curTile.x, curTile.y, weatherFactor);
-      const vehicles = (t.weight ?? 1) / config.carOccupancy;
-      let remain = speed;
-      let tileIdx = Math.floor(idx);
-      const frac = idx - tileIdx;
-      let guard = 0;
 
-      // 先结算当前所在路段
-      flow[curTile.y * size + curTile.x] += vehicles;
-      while (remain > 0 && tileIdx < pathLen - 1 && guard++ < 256) {
-        const segRemain = 1 - (tileIdx === Math.floor(idx) ? frac : 0);
-        const step = Math.min(remain, segRemain);
-        idx += step;
-        remain -= step;
-        if (idx >= tileIdx + 1 - 1e-6) {
-          idx = tileIdx + 1;
-          tileIdx++;
-          if (tileIdx >= pathLen - 1) break;
-          const nt = t.path[tileIdx];
-          flow[nt.y * size + nt.x] += vehicles;
-        }
+      if (!(idx >= 0 && idx < path.length)) continue;
+      const current = path[Math.floor(idx)];
+      const node = nearestRoadNode(prevGraph, current.x, current.y, 0);
+      if (node < 0) continue; // 所在路段已被拆除，不把车辆传送到其他道路
+      if (!routeStillOpen(prevGraph, path, Math.floor(idx), neighbors)) {
+        path = drivePath(prevGraph, current, { x: t.destX, y: t.destY });
+        if (!path) continue; // 无法改道则取消，不记为到达
+        idx = 0;
       }
 
-      if (idx >= pathLen - 1 - 1e-6) {
-        const commute = Math.min(240, Math.max(0, age * 15 + (t.parkingSearchMinutes ?? 0)));
-        arrivedCommuteWeighted += commute * (t.weight ?? 1);
-        arrivedWeight += t.weight ?? 1;
-      } else {
-        nextTrips.push({ ...t, pathIndex: idx });
+      const end = path.length - 1;
+      const advanceTo = Math.min(end, idx + prevGraph.speed[node]);
+      for (let j = Math.floor(idx); j < end && j <= advanceTo; j++) {
+        flow[path[j].y * size + path[j].x] += weight / config.carOccupancy;
       }
-    } else {
-      const arriveAt = t.arriveTick ?? t.departTick + 1;
-      if (clock.tick >= arriveAt) {
-        const commute = Math.min(240, Math.max(0, age * 15));
-        arrivedCommuteWeighted += commute * (t.weight ?? 1);
-        arrivedWeight += t.weight ?? 1;
-        // 公共交通到达客流：按实际乘坐制式累计（旧存档 trip 无 transitKind 时按地铁计）
-        if (t.mode === 'transit') {
-          arrivedByKind[t.transitKind ?? 'metro'] += t.weight ?? 1;
-        }
-      } else {
-        nextTrips.push(t);
+      if (advanceTo < end - 1e-6) {
+        nextTrips.push({ ...t, path, pathIndex: advanceTo });
+        continue;
       }
+    } else if (clock.tick < (t.arriveTick ?? t.departTick + 1)) {
+      nextTrips.push(t);
+      continue;
     }
+
+    if (!t.freight) {
+      const parkingMinutes = t.mode === 'car' ? t.parkingSearchMinutes ?? 0 : 0;
+      const commute = Math.min(240, Math.max(0, age * TICK_MINUTES + parkingMinutes));
+      arrivedCommuteWeighted += commute * weight;
+      arrivedWeight += weight;
+      if (t.mode === 'transit') arrivedByKind[t.transitKind ?? 'metro'] += weight;
+    }
+    scheduleReturnTrip(t);
   }
 
   // ---------- 2) 生成新 trip ----------
@@ -550,15 +669,14 @@ export function runTrafficLayer(
   const { homes, dests, totalPop, busRoutes, hubs } = city;
   let generatedGroups = 0;
 
+  const aggWeight = Math.max(1, Math.min(60, Math.ceil(totalPop / Math.max(1, config.tripAggregationDivisor))));
+  const maxNew = Math.min(config.maxNewTripsPerTick, Math.max(0, config.maxActiveTrips - nextTrips.length));
+
   if (homes.length > 0 && totalPop > 0) {
-    const weekend = isWeekendOrHoliday(clock);
     const pDepart = departureProbability(clock.hour, weekend ? 'weekend' : 'weekday');
     const weatherTrip = config.features.weather ? config.weatherTripFactor[clock.weather] : 1;
     const pTrip = pDepart * weatherTrip;
-    const aggWeight = Math.max(1, Math.min(60, Math.ceil(totalPop / Math.max(1, config.tripAggregationDivisor))));
-    const maxNew = Math.min(config.maxNewTripsPerTick, Math.max(0, config.maxActiveTrips - nextTrips.length));
 
-    let seq = 0;
     for (let i = 0; i < homes.length && generatedGroups < maxNew; i++) {
       const home = homes[i];
       const expected = (home.pop * pTrip) / aggWeight;
@@ -583,11 +701,17 @@ export function runTrafficLayer(
         const dest = pickGravityDestination(list, home.x, home.y, config, rng);
         if (!dest) continue;
 
+        // 家庭拥车判定：按自有车位率（小住宅 0.85 / 中密度 0.42 / 高层 0.24），
+        // 同一天内同一户恒定（有车/无车），跨天重掷
+        const dayIndex = Math.floor(clock.tick / TICKS_PER_DAY);
+        const carOwned = stableUnit(home.x * 131 + home.y * 197, dayIndex) < home.carShare;
         const searchMinutes = dest.searchMinutes ?? config.modeChoice.carParkingMinutes;
         const modeCost = chooseMode(home.x, home.y, dest.x, dest.y, dests.transitStops, config, {
           searchMinutes,
           parkAndRide: home.parkAndRide,
           bikeParking: dest.bikeParking === true,
+          carAvailable: carOwned,
+          weather: config.features.weather ? clock.weather : 'clear',
           busRoutes,
           hubs,
         });
@@ -598,29 +722,11 @@ export function runTrafficLayer(
         let durationTicks = Math.max(1, Math.ceil(modeCost.cost / 15));
 
         if (mode === 'car') {
-          const originNode = nearestRoadNode(prevGraph, home.x, home.y, 8);
-          const destNode = nearestRoadNode(prevGraph, dest.x, dest.y, 8);
-          const route = originNode >= 0 && destNode >= 0
-            ? findRoadPath(prevGraph, originNode, destNode)
-            : null;
-          if (route) {
-            pathCoords = pathNodesToCoords(prevGraph, route.path);
-            // 新生成的自驾出行本 tick 从起点路段进入路网
-            if (pathCoords.length > 0) {
-              const startTile = pathCoords[0];
-              flow[startTile.y * size + startTile.x] += aggWeight / config.carOccupancy;
-            }
-          } else {
-            // 无路可达：回退到自行车/步行（视距离）
-            if (dist <= config.modeChoice.maxBikeTiles) {
-              mode = 'bike';
-              durationTicks = Math.max(1, Math.ceil((dist * config.modeChoice.speed.bike) / 15));
-            } else if (dist <= config.modeChoice.maxBikeTiles * 1.6) {
-              mode = 'bike';
-              durationTicks = Math.max(1, Math.ceil((dist * config.modeChoice.speed.bike) / 15));
-            } else {
-              continue;
-            }
+          pathCoords = departByRoad(home, dest, aggWeight);
+          if (!pathCoords) {
+            if (dist > config.modeChoice.maxBikeTiles * 1.6) continue;
+            mode = 'bike';
+            durationTicks = Math.max(1, Math.ceil(dist * config.modeChoice.speed.bike / TICK_MINUTES));
           }
         }
         if (mode !== 'car') {
@@ -647,6 +753,122 @@ export function runTrafficLayer(
         seq++;
         generatedGroups++;
       }
+    }
+  }
+
+  // ---------- 2b) 工作日午间链式出行：在职者从单位外出就餐（单位→餐馆→单位） ----------
+  if (!weekend && clock.hour >= 11 && clock.hour <= 13
+      && dests.jobs.length > 0 && dests.shops.length > 0
+      && generatedGroups < maxNew) {
+    // 城市越大午餐客流越多，但每 tick 最多 3 组，避免喧宾夺主
+    const lunchGroups = Math.min(3, Math.max(1, Math.round(dests.jobs.length / 30)));
+    for (let g = 0; g < lunchGroups && generatedGroups < maxNew; g++) {
+      if (rng() > 0.55) continue;
+      // 从就业锚点中按岗位容量挑一个作为出发地
+      let totalJobs = 0;
+      for (const j of dests.jobs) totalJobs += Math.max(1, j.capacity);
+      let r = rng() * totalJobs;
+      let origin = dests.jobs[dests.jobs.length - 1];
+      for (const j of dests.jobs) {
+        r -= Math.max(1, j.capacity);
+        if (r <= 0) { origin = j; break; }
+      }
+      const dest = pickGravityDestination(dests.shops, origin.x, origin.y, config, rng);
+      if (!dest) continue;
+      const dist = Math.abs(dest.x - origin.x) + Math.abs(dest.y - origin.y);
+      if (dist > config.modeChoice.maxBikeTiles * 2) continue; // 午餐就近解决
+
+      const modeCost = chooseMode(origin.x, origin.y, dest.x, dest.y, dests.transitStops, config, {
+        searchMinutes: dest.searchMinutes ?? config.modeChoice.carParkingMinutes,
+        parkAndRide: false,
+        bikeParking: dest.bikeParking === true,
+        carAvailable: true,
+        weather: config.features.weather ? clock.weather : 'clear',
+        busRoutes,
+        hubs,
+      });
+      const lunchWeight = Math.max(1, Math.round(aggWeight / 4));
+      let mode: TripMode = modeCost.mode;
+      let pathCoords: Array<{ x: number; y: number }> | undefined;
+      let arriveTick: number | undefined;
+      let durationTicks = Math.max(1, Math.ceil(modeCost.cost / 15));
+
+      if (mode === 'car') {
+        pathCoords = departByRoad(origin, dest, lunchWeight);
+        if (!pathCoords) {
+          mode = 'walk';
+          durationTicks = Math.max(1, Math.ceil((dist * config.modeChoice.speed.walk) / 15));
+        }
+      }
+      if (mode !== 'car') {
+        arriveTick = clock.tick + durationTicks;
+      }
+
+      // destType='shop'：到达后由 scheduleReturnTrip 自动安排「回单位」的返程
+      nextTrips.push({
+        id: clock.tick * 1000 + seq++,
+        originX: origin.x,
+        originY: origin.y,
+        destX: dest.x,
+        destY: dest.y,
+        destType: 'shop',
+        mode,
+        departTick: clock.tick,
+        path: pathCoords,
+        pathIndex: 0,
+        weight: lunchWeight,
+        arriveTick,
+        parkingSearchMinutes: mode === 'car' ? (dest.searchMinutes ?? config.modeChoice.carParkingMinutes) : undefined,
+        transitKind: mode === 'transit' ? modeCost.transitKind : undefined,
+      });
+      generatedGroups++;
+    }
+  }
+
+  // ---------- 2c) 货运配送：仓库/物流中心 → 商业补货 & 工业原料 ----------
+  // 配送时段：清晨补货 5-11 点、午后补货 13-17 点；每 tick 最多 3 车，
+  // weight = carOccupancy 使 1 辆货车折算为 1 台车计入 BPR 路网流量。
+  if (city.freightOrigins.length > 0
+      && (dests.shops.length > 0 || city.freightDests.length > 0)
+      && ((clock.hour >= 5 && clock.hour < 11) || (clock.hour >= 13 && clock.hour < 17))) {
+    const maxFreight = Math.min(3, Math.max(0, config.maxActiveTrips - nextTrips.length));
+    for (let g = 0; g < maxFreight; g++) {
+      if (rng() > 0.45) continue;
+      // 出发地：按岗位容量加权挑仓库/物流中心
+      let totalCap = 0;
+      for (const o of city.freightOrigins) totalCap += Math.max(1, o.capacity);
+      let r = rng() * totalCap;
+      let origin = city.freightOrigins[0];
+      for (const o of city.freightOrigins) {
+        r -= Math.max(1, o.capacity);
+        if (r <= 0) { origin = o; break; }
+      }
+      // 目的地：60% 商业补货，40% 工业原料；缺失时回退
+      const destPool = rng() < 0.6 ? dests.shops : city.freightDests;
+      const list = destPool.length > 0 ? destPool
+        : dests.shops.length > 0 ? dests.shops
+        : city.freightDests;
+      if (list.length === 0) break;
+      const dest = pickGravityDestination(list, origin.x, origin.y, config, rng);
+      if (!dest) continue;
+
+      const pathCoords = departByRoad(origin, dest, config.carOccupancy, true);
+      if (!pathCoords) continue;
+
+      nextTrips.push({
+        id: clock.tick * 1000 + seq++,
+        originX: origin.x,
+        originY: origin.y,
+        destX: dest.x,
+        destY: dest.y,
+        destType: 'freight',
+        mode: 'car',
+        departTick: clock.tick,
+        path: pathCoords,
+        pathIndex: 0,
+        weight: config.carOccupancy,
+        freight: true,
+      });
     }
   }
 
@@ -677,7 +899,9 @@ export function runTrafficLayer(
       capacity: cap,
       speed: Math.round(speed * 1000) / 1000,
       freeSpeed: free,
-      noise: Math.min(100, Math.round(5 + ratio * 60)),
+      // 噪音：夜间同等车流主观上更吵（背景安静，+8）；深夜车流本身低，双重作用后
+      // 夜间街道确实安静，但任何一辆车经过都更扰民
+      noise: Math.min(100, Math.round(5 + ratio * 60 + ((clock.hour >= 22 || clock.hour < 6) ? 8 : 0))),
     };
   }
 

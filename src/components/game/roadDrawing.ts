@@ -3,8 +3,9 @@
  * Extracted from CanvasIsometricGrid for better maintainability
  *
  * 所有道路类型（普通路、单行道、林荫大道、高速公路、匝道、鹅卵石路、泥土路、
- * 自行车道、步行街）都在这里统一绘制：共享同一套等距道路几何，按类型叠加
- * 各自的路面颜色、车道线、绿化带、车辙、石板缝等装饰。
+ * 自行车道、步行街，以及小区车行道 / 宅间步道 / 消防通道 / 地库坡道）都在这里
+ * 统一绘制：共享同一套等距道路几何，按类型叠加各自的路面颜色、车道线、绿化带、
+ * 车辙、石板缝、减速带、禁停网格、坡道防滑槽等装饰。
  */
 
 import { TILE_WIDTH, TILE_HEIGHT } from './types';
@@ -1120,6 +1121,173 @@ function drawRoadTypeDecorations(opts: RoadDecorationOptions): void {
       ctx.stroke();
     }
     ctx.lineCap = 'butt';
+  } else if (buildingType === 'community_road') {
+    // 小区宅间车行道：浅色边线 + 中央细虚线 + 黄黑减速带（限速缓行）
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.lineWidth = 0.7;
+    along(aStart, aEnd, -(half - 0.75));
+    along(aStart, aEnd, half - 0.75);
+
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.48)';
+    ctx.lineWidth = 0.5;
+    ctx.setLineDash([2, 3.2]);
+    along(aStart, aEnd, 0);
+    ctx.setLineDash([]);
+
+    if (aEnd - aStart > roadW * 1.4) {
+      const bandHalf = half - 0.9;
+      const bumpA = (aStart + aEnd) / 2;
+      const bumpW = 1.8;
+      const stripes = 6;
+      for (let i = 0; i < stripes; i++) {
+        const c0 = -bandHalf + (2 * bandHalf * i) / stripes;
+        const c1 = -bandHalf + (2 * bandHalf * (i + 1)) / stripes;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(250, 204, 21, 0.9)' : 'rgba(32, 35, 40, 0.9)';
+        quad(bumpA - bumpW / 2, bumpA + bumpW / 2, c0, c1);
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 0.45;
+      across(bumpA - bumpW / 2, -bandHalf, bandHalf);
+    }
+  } else if (buildingType === 'community_path') {
+    // 宅间步道：砖红色透水砖错缝铺装 + 浅石镶边，两侧由 drawRoadGreenery 补绿化
+    const curbW = 0.85;
+    const innerHalf = Math.max(0.5, half - curbW);
+    ctx.fillStyle = 'rgba(232, 217, 194, 0.72)';
+    quad(aStart, aEnd, -half, -innerHalf);
+    ctx.fill();
+    quad(aStart, aEnd, innerHalf, half);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(118, 94, 72, 0.45)';
+    ctx.lineWidth = 0.55;
+    along(aStart, aEnd, -half);
+    along(aStart, aEnd, half);
+    along(aStart, aEnd, -innerHalf);
+    along(aStart, aEnd, innerHalf);
+
+    const rows = Math.max(2, Math.round((aEnd - aStart) / 3.1));
+    const rowH = (aEnd - aStart) / rows;
+    ctx.strokeStyle = 'rgba(116, 84, 62, 0.38)';
+    ctx.lineWidth = 0.5;
+    for (let i = 0; i <= rows; i++) {
+      across(aStart + i * rowH, -innerHalf, innerHalf);
+    }
+    for (let i = 0; i < rows; i++) {
+      const a0 = aStart + i * rowH;
+      along(a0, a0 + rowH, i % 2 === 0 ? -innerHalf * 0.34 : innerHalf * 0.34);
+    }
+  } else if (buildingType === 'fire_lane') {
+    // 消防通道：两侧黄色实线 + 中央黄色禁停网格 + 警示菱形标识
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+    ctx.lineWidth = 0.85;
+    along(aStart, aEnd, -(half - 0.65));
+    along(aStart, aEnd, half - 0.65);
+
+    const inner = Math.max(0.8, half - 1.05);
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.46)';
+    ctx.lineWidth = 0.5;
+    const diagSpan = inner * 2;
+    for (let a0 = aStart - diagSpan; a0 <= aEnd; a0 += 3.6) {
+      const a1 = a0 + diagSpan;
+      const s1 = Math.max(aStart, a0);
+      const e1 = Math.min(aEnd, a1);
+      if (e1 > s1) {
+        const p1 = pt(s1, -inner + (s1 - a0));
+        const p2 = pt(e1, -inner + (e1 - a0));
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+      const s2 = Math.max(aStart, a0);
+      const e2 = Math.min(aEnd, a1);
+      if (e2 > s2) {
+        const p1 = pt(s2, inner - (s2 - a0));
+        const p2 = pt(e2, inner - (e2 - a0));
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+    }
+
+    if (zoom >= DIRECTION_ARROWS_MIN_ZOOM && aEnd - aStart > roadW * 1.2) {
+      const cxMark = (aStart + aEnd) / 2;
+      const r = Math.min(2.1, half * 0.55);
+      const diamond = (a: number, c: number, rad: number) => {
+        const p1 = pt(a - rad, c);
+        const p2 = pt(a, c + rad * 0.72);
+        const p3 = pt(a + rad, c);
+        const p4 = pt(a, c - rad * 0.72);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(p3.x, p3.y);
+        ctx.lineTo(p4.x, p4.y);
+        ctx.closePath();
+      };
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.92)';
+      diamond(cxMark, 0, r);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40, 32, 12, 0.75)';
+      ctx.lineWidth = 0.5;
+      diamond(cxMark, 0, r);
+      ctx.stroke();
+      const barTop = pt(cxMark - r * 0.35, 0);
+      const barBottom = pt(cxMark + r * 0.28, 0);
+      ctx.strokeStyle = '#26241e';
+      ctx.lineWidth = 0.9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(barTop.x, barTop.y);
+      ctx.lineTo(barBottom.x, barBottom.y);
+      ctx.stroke();
+      const dot = pt(cxMark + r * 0.55, 0);
+      ctx.fillStyle = '#26241e';
+      ctx.beginPath();
+      ctx.arc(dot.x, dot.y, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineCap = 'butt';
+    }
+  } else if (buildingType === 'garage_ramp') {
+    // 地库坡道：两侧黄黑警示边带 + 横向防滑槽 + 白色单向导向箭头
+    const warnW = Math.min(1.55, half * 0.42);
+    const segments = Math.max(3, Math.round((aEnd - aStart) / 2.4));
+    const segLen = (aEnd - aStart) / segments;
+    for (let i = 0; i < segments; i++) {
+      const a0 = aStart + i * segLen;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(250, 204, 21, 0.92)' : 'rgba(30, 33, 38, 0.92)';
+      quad(a0, a0 + segLen, -half, -half + warnW);
+      ctx.fill();
+      quad(a0, a0 + segLen, half - warnW, half);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(16, 18, 22, 0.48)';
+    ctx.lineWidth = 0.7;
+    for (let a = aStart + 1.6; a < aEnd - 0.6; a += 2.8) {
+      across(a, -half + warnW, half - warnW);
+    }
+    if (zoom >= DIRECTION_ARROWS_MIN_ZOOM) {
+      const tip = pt(2.8, 0);
+      const base = pt(-2.2, 0);
+      const wing = half * 0.52;
+      const w1 = pt(-0.6, wing);
+      const w2 = pt(-0.6, -wing);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(base.x, base.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.moveTo(w1.x, w1.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.lineTo(w2.x, w2.y);
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+    }
   }
 
   ctx.restore();
@@ -1759,6 +1927,14 @@ export function drawRoad(
     surfaceColor = '#918779';
   } else if (buildingType === 'dirt_road') {
     surfaceColor = '#a0865f';
+  } else if (buildingType === 'community_road') {
+    surfaceColor = '#555b5e';
+  } else if (buildingType === 'community_path') {
+    surfaceColor = '#c9a383';
+  } else if (buildingType === 'fire_lane') {
+    surfaceColor = '#484c50';
+  } else if (buildingType === 'garage_ramp') {
+    surfaceColor = '#3f4348';
   } else {
     surfaceColor = getRoadColors().ASPHALT;
   }

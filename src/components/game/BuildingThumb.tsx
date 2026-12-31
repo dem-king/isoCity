@@ -20,6 +20,10 @@ const ROAD_GLYPH_PALETTE: Record<RoadBuildingType, { base: string; band: string 
   dirt_road: { base: '#56764d', band: '#a0865f' },
   bike_lane: { base: '#56764d', band: '#3f8a63' },
   pedestrian_path: { base: '#56764d', band: '#d2c5a9' },
+  community_road: { base: '#56764d', band: '#555b5e' },
+  community_path: { base: '#56764d', band: '#c9a383' },
+  fire_lane: { base: '#4a4d50', band: '#484c50' },
+  garage_ramp: { base: '#43474c', band: '#3f4348' },
 };
 
 function RoadToolGlyph({ tool, size }: { tool: RoadBuildingType; size: number }) {
@@ -86,6 +90,38 @@ function RoadToolGlyph({ tool, size }: { tool: RoadBuildingType; size: number })
           <circle cx="21" cy="16" r="0.8" fill="rgba(120,102,78,0.6)" />
         </>
       )}
+      {tool === 'community_road' && (
+        <>
+          <line x1="8" y1="13.6" x2="28" y2="13.6" stroke="rgba(255,255,255,0.65)" strokeWidth="0.6" />
+          <line x1="8" y1="18.4" x2="28" y2="18.4" stroke="rgba(255,255,255,0.65)" strokeWidth="0.6" />
+          <line x1="10" y1="16" x2="26" y2="16" stroke="rgba(255,255,255,0.55)" strokeWidth="0.6" strokeDasharray="1.6 2.2" />
+          <path d="M16 13.8 H20 V18.2 H16 Z" fill="#facc15" />
+          <path d="M17 13.8 L18.6 18.2 M18.6 13.8 L20 18.2" stroke="#23262a" strokeWidth="0.8" />
+        </>
+      )}
+      {tool === 'community_path' && (
+        <>
+          <path d="M11 13.4 V18.6 M15 13.4 V18.6 M19 13.4 V18.6 M23 13.4 V18.6" stroke="rgba(116,84,62,0.45)" strokeWidth="0.6" />
+          <line x1="8" y1="16" x2="28" y2="16" stroke="rgba(116,84,62,0.35)" strokeWidth="0.6" />
+          <circle cx="10.5" cy="11.5" r="1" fill="#f48fb1" />
+          <circle cx="26" cy="20.5" r="1" fill="#ffe082" />
+        </>
+      )}
+      {tool === 'fire_lane' && (
+        <>
+          <line x1="8" y1="13.8" x2="28" y2="13.8" stroke="#facc15" strokeWidth="0.9" />
+          <line x1="8" y1="18.2" x2="28" y2="18.2" stroke="#facc15" strokeWidth="0.9" />
+          <path d="M10 18.2 L14.4 13.8 M16 18.2 L20.4 13.8 M22 18.2 L26.4 13.8 M13.6 13.8 L18 18.2 M19.6 13.8 L24 18.2" stroke="rgba(250,204,21,0.55)" strokeWidth="0.55" />
+          <polygon points="18,14 20,16 18,18 16,16" fill="#facc15" stroke="#26241e" strokeWidth="0.5" />
+        </>
+      )}
+      {tool === 'garage_ramp' && (
+        <>
+          <path d="M9 13.4 H27 V14.6 H9 Z M9 17.4 H27 V18.6 H9 Z" fill="#facc15" />
+          <path d="M11 13.4 L13 14.6 M15 13.4 L17 14.6 M19 13.4 L21 14.6 M23 13.4 L25 14.6 M11 17.4 L13 18.6 M15 17.4 L17 18.6 M19 17.4 L21 18.6 M23 17.4 L25 18.6" stroke="#1e2126" strokeWidth="0.8" />
+          <path d="M14 16 H23 M20.5 14.6 L23 16 L20.5 17.4" fill="none" stroke="#fff" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      )}
     </svg>
   );
 }
@@ -138,6 +174,17 @@ function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
     };
   }
 
+  const stationCell = pack.stationsVariants?.[type]?.[0];
+  if (stationCell && pack.stationsSrc) {
+    return {
+      src: pack.stationsSrc,
+      cols: pack.stationsCols ?? 5,
+      rows: pack.stationsRows ?? 6,
+      col: stationCell.col,
+      row: stationCell.row,
+    };
+  }
+
   // 附加精灵表（装饰元素）
   if (pack.extraSheets) {
     for (const sheet of pack.extraSheets) {
@@ -167,13 +214,14 @@ function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
   const index = pack.spriteOrder.indexOf(spriteKey);
   if (index < 0) return null;
 
+  const isHouse = type === 'house_small' || type === 'house_medium' || type === 'mansion';
   return {
     src: pack.src,
     cols: pack.cols,
     rows: pack.rows,
     col: index % pack.cols,
     row: Math.floor(index / pack.cols),
-    main: style.mainRowBounds ? { pack, type } : undefined,
+    main: style.mainRowBounds || isHouse ? { pack: style, type } : undefined,
   };
 }
 
@@ -234,6 +282,23 @@ const SpriteBuildingThumb = React.memo(function SpriteBuildingThumb({
   );
 });
 
+function getMainThumbRect(sheet: SpriteSheet, main: NonNullable<ThumbSource['main']>) {
+  const { pack, type } = main;
+  const rect = getSpriteCoords(type, sheet.width, sheet.height, pack);
+  if (!rect || pack.mainRowBounds) return rect;
+
+  // 旧图集住宅上方有邻格碎片，工业时代的底座还会下探近一成格高。
+  const sample = { ...rect, sh: Math.min(rect.sh * 1.1, sheet.height - rect.sy) };
+  const box = getBuildingCalibration(pack.src, sample, false);
+  if (!box) return rect;
+
+  // 校准使用降采样图，给轮廓留出抗锯齿边缘。
+  const padding = Math.ceil(rect.sh * 0.02);
+  const top = Math.max(0, Math.floor(box.minY) - padding);
+  const bottom = Math.min(sample.sh, Math.ceil(box.maxY + 1) + padding);
+  return { ...rect, sy: rect.sy + top, sh: bottom - top };
+}
+
 /** 按地图实际取图框绘制，避免露出邻格或截断跨行素材。 */
 function drawThumb(
   ctx: CanvasRenderingContext2D,
@@ -243,8 +308,7 @@ function drawThumb(
 ) {
   const { src, cols, rows, col, row, extra } = source;
   if (source.main) {
-    // 按画布的逐行边界取图，不把相邻楼顶和底座带进缩略图。
-    const rect = getSpriteCoords(source.main.type, sheet.width, sheet.height, source.main.pack);
+    const rect = getMainThumbRect(sheet, source.main);
     if (!rect) return;
     const { sx, sy, sw, sh } = rect;
     const scale = size / Math.max(sw, sh);

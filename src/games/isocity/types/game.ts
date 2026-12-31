@@ -25,7 +25,7 @@ import type {
 } from './realism';
 
 export type Tool =
-  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'rail' | 'hsr' | 'subway'
+  | 'select' | 'bulldoze' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'community_road' | 'community_path' | 'fire_lane' | 'garage_ramp' | 'rail' | 'hsr' | 'subway'
   | 'expand_city' | 'shrink_city' | 'tree'
   | 'zone_residential' | 'zone_commercial' | 'zone_industrial' | 'zone_dezone'
   | 'zone_water' | 'zone_land'
@@ -98,6 +98,10 @@ export const TOOL_INFO: Record<Tool, ToolInfo> = {
   cobblestone_road: { name: msg('鹅卵石路'), cost: 50, description: msg('复古石板慢行街，仅供行人和自行车、电动车通行，适合老城区') },
   dirt_road: { name: msg('泥土路'), cost: 10, description: msg('低成本土路，带车辙印记，可通行') },
   road_ramp: { name: msg('匝道'), cost: 40, description: msg('高速与普通道路之间的合流过渡路段') },
+  community_road: { name: msg('小区车行道'), cost: 15, description: msg('小区内部宅间窄路，带减速带与窄人行道，限速缓行不设红绿灯，可与小区大门道闸连接') },
+  community_path: { name: msg('宅间步道'), cost: 10, description: msg('楼栋之间的花园砖石小径，供行人与自行车慢行，禁止机动车与电动车，两侧带绿化') },
+  fire_lane: { name: msg('消防通道'), cost: 20, description: msg('黄色禁停网格的应急通道，供消防车、救护车与私家车低速通行，不设红绿灯') },
+  garage_ramp: { name: msg('地库坡道'), cost: 25, description: msg('连接地下车库入口与小区车行道的短坡道，带黄黑警示与防滑槽，仅机动车通行') },
   rail: { name: msg('Rail'), cost: 40, description: msg('Build railway tracks') },
   hsr: { name: msg('高铁轨道'), cost: 120, description: msg('无砟轨道与接触网，仅通行高铁动车组；不可与道路平交，请连接中央火车总站；跨水拖拽自动架设带桥墩的高铁高架桥') },
   subway: { name: msg('Subway'), cost: 50, description: msg('Underground transit') },

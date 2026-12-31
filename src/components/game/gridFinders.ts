@@ -252,12 +252,12 @@ export function isRecreationArea(buildingType: BuildingType): boolean {
 }
 
 /**
- * Find all stations of a specific type (fire or police)
+ * Find all stations of a specific type (fire, police or hospital)
  */
 export function findStations(
   grid: Tile[][],
   gridSize: number,
-  type: 'fire_station' | 'police_station'
+  type: 'fire_station' | 'police_station' | 'hospital'
 ): { x: number; y: number }[] {
   if (!grid || gridSize <= 0) return [];
 

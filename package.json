@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "npm run compress-images && next build",
-    "start": "next start",
+    "start": "node scripts/start-prod.mjs",
     "lint": "eslint .",
     "test:performance": "esbuild scripts/test-performance.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=.tmp_performance.cjs && node .tmp_performance.cjs",
     "test:city-view": "esbuild scripts/test-city-view.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=.tmp_city-view.cjs && node .tmp_city-view.cjs",
@@ -14,7 +14,9 @@
     "crop-screenshots": "bash scripts/crop-screenshots.sh",
     "compress-images": "node scripts/compress-images.mjs",
     "test:realism": "esbuild scripts/test-realism.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-realism-test.cjs && node scripts/.tmp-realism-test.cjs",
-    "test:transit": "esbuild scripts/test-transit.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-transit-test.cjs && node scripts/.tmp-transit-test.cjs"
+    "test:transit": "esbuild scripts/test-transit.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-transit-test.cjs && node scripts/.tmp-transit-test.cjs",
+    "test:account-saves": "esbuild scripts/test-account-saves.ts --bundle --platform=node --format=cjs --alias:@/lib/cloud=./scripts/account-saves-cloud-mock.ts --outfile=scripts/.tmp-account-saves-test.cjs && node scripts/.tmp-account-saves-test.cjs",
+    "test:city-life": "esbuild scripts/test-city-life.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-city-life-test.cjs && node scripts/.tmp-city-life-test.cjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.2",
@@ -29,6 +31,7 @@
     "@radix-ui/react-tabs": "^1.1.1",
     "@radix-ui/react-tooltip": "^1.1.3",
     "@supabase/supabase-js": "^2.89.0",
+    "@tencent-ai/workbuddy-cloud-sdk": "^0.1.4-dev.7a7e653.202612091055",
     "@vercel/analytics": "^1.6.1",
     "babel-plugin-react-compiler": "^1.0.0",
     "class-variance-authority": "^0.7.0",

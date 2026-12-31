@@ -1,3 +1,4 @@
+import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { Firework, FactorySmog, Cloud, CloudPuff, CloudType, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { BuildingType } from '@/types/game';
@@ -186,7 +187,7 @@ export function useEffectsSystems(
     }
 
     // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 1.5 : 2;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // Spawn timer
     fireworkSpawnTimerRef.current -= delta;
@@ -225,9 +226,7 @@ export function useEffectsSystems(
     }
 
     // Update existing fireworks
-    const updatedFireworks: Firework[] = [];
-    
-    for (const firework of fireworksRef.current) {
+    fireworksRef.current = fireworksRef.current.filter((firework) => {
       firework.age += delta;
       
       switch (firework.state) {
@@ -306,16 +305,14 @@ export function useEffectsSystems(
         case 'fading': {
           // Remove firework after fading
           if (firework.age > 0.5) {
-            continue; // Don't add to updated list
+            return false; // Don't add to updated list
           }
           break;
         }
       }
       
-      updatedFireworks.push(firework);
-    }
-    
-    fireworksRef.current = updatedFireworks;
+      return true;
+    });
   }, [worldStateRef, fireworksRef, fireworkIdRef, fireworkSpawnTimerRef, fireworkShowActiveRef, fireworkShowStartTimeRef, fireworkLastHourRef, findFireworkBuildingsCallback, isMobile]);
 
   // Draw fireworks
@@ -442,7 +439,7 @@ export function useEffectsSystems(
       return;
     }
     
-    const speedMultiplier = [0, 1, 2, 4][currentSpeed] || 1;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     const adjustedDelta = delta * speedMultiplier;
     
     // Mobile performance optimizations
@@ -493,7 +490,7 @@ export function useEffectsSystems(
     }
     
     // Update each factory's smog
-    for (const smog of factorySmogRef.current) {
+    factorySmogRef.current.forEach((smog) => {
       // Update spawn timer with mobile multiplier
       const baseSpawnInterval = smog.buildingType === 'factory_large' 
         ? SMOG_SPAWN_INTERVAL_LARGE 
@@ -558,7 +555,7 @@ export function useEffectsSystems(
         
         return true;
       });
-    }
+    });
   }, [worldStateRef, gridVersionRef, factorySmogRef, smogLastGridVersionRef, findSmogFactoriesCallback, isMobile]);
 
   // Draw smog particles
@@ -908,16 +905,16 @@ export function useEffectsSystems(
     return { r: 255, g: 206, b: 190 };
   };
 
-  const tintRgba = (tint: { r: number; g: number; b: number }, k: number, alpha: number): string => {
+  const tintRgba = useCallback((tint: { r: number; g: number; b: number }, k: number, alpha: number): string => {
     const r = Math.round(tint.r * k);
     const g = Math.round(tint.g * k);
     const b = Math.round(tint.b * k);
     const a = Math.max(0, Math.min(1, alpha));
     return `rgba(${r}, ${g}, ${b}, ${a})`;
-  };
+  }, []);
 
   // Get gradient color stops for a cloud type and portion (for cumulonimbus base/top)
-  const getCloudGradientStops = (
+  const getCloudGradientStops = useCallback((
     cloudType: CloudType,
     portion: 'base' | 'top' | undefined,
     puffOpacity: number,
@@ -975,7 +972,7 @@ export function useEffectsSystems(
       default:
         return [[0, tintRgba(tint, 1, puffOpacity)], [1, tintRgba(tint, 0.94, 0)]];
     }
-  };
+  }, [tintRgba]);
 
   // Draw a single puff (circle or ellipse based on stretch)
   const drawPuff = (ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, stretchX: number, stretchY: number, gradient: CanvasGradient) => {
@@ -1084,7 +1081,7 @@ export function useEffectsSystems(
     }
     
     ctx.restore();
-  }, [worldStateRef, cloudsRef]);
+  }, [worldStateRef, cloudsRef, getCloudGradientStops]);
 
   return {
     updateFireworks,

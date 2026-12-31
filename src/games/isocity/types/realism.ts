@@ -13,7 +13,7 @@ export type Weather = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'heatwave
 export type TripMode = 'walk' | 'bike' | 'transit' | 'car';
 /** 公共交通制式：公交 / 地铁 / 普速铁路 / 高铁 */
 export type TransitKind = 'bus' | 'metro' | 'rail' | 'high_speed';
-export type DestType = 'job' | 'shop' | 'school' | 'park' | 'home';
+export type DestType = 'job' | 'shop' | 'school' | 'park' | 'home' | 'freight';
 export type ServiceNodeType = 'police' | 'fire' | 'health' | 'education' | 'power' | 'water';
 export type RealismIntensity = 'casual' | 'realistic' | 'hardcore';
 
@@ -90,6 +90,8 @@ export interface Trip {
   parkingSearchMinutes?: number;
   /** 公共交通出行实际选用的制式（仅 mode='transit'；用于分制式客流统计） */
   transitKind?: TransitKind;
+  /** 货运配送行程（weight = 车次；不计入通勤统计，返程同样携带此标记） */
+  freight?: boolean;
 }
 
 export interface TileSim {
@@ -146,6 +148,11 @@ export interface YearbookEntry {
   /** 当月治安案件总数与破获数（旧存档年鉴无此字段） */
   crimes?: number;
   crimesResolved?: number;
+  /** 当月事故（按严重度加权）与已送医处置数（旧存档年鉴无此字段） */
+  accidents?: number;
+  accidentsHandled?: number;
+  /** 救护车从出车到现场处置完毕的平均游戏秒数，无样本或旧存档时缺省 */
+  avgAmbulanceSeconds?: number;
 }
 
 export interface RealismFeatureSwitches {
@@ -191,6 +198,14 @@ export interface RealismMetrics {
   monthCrimeResponseSec: number;
   /** 治安压力 0~100：未破案件推高，破案与每日自然回落 */
   crimePressure: number;
+  /** 当月事故（按严重度加权）与已送医处置数 */
+  monthAccidents: number;
+  monthAccidentsHandled: number;
+  /** 救护车处置总耗时与实际计时次数，不按伤情加权 */
+  monthAmbulanceSeconds: number;
+  monthAmbulanceCount: number;
+  /** 事故压力 0~100：无人送医的事故推高，每日自然回落 */
+  accidentPressure: number;
   lastMonthPopulation: number;
   monthInMigration: number;
   monthOutMigration: number;

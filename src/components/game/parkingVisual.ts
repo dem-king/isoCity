@@ -6,8 +6,9 @@
  *   1. 占用率上升 → 在附近路网生成一辆驶向停车场的车，沿 BFS 路径开到入口，
  *      再驶入具体车位并"停好"；
  *   2. 占用率下降 → 已停车辆从车位驶出、回到路面并重新汇入车流；
- *   3. 停好的车辆由建筑画布在停车场精灵之上绘制（与建筑同一深度层，会被前方建筑正确遮挡）；
- *      驶入/驶出过程中的过渡动画由车辆画布绘制。
+ *   3. 已停车辆与驶入/驶出车位的过渡车统一画在建筑层之上的 air 画布（由 drawParkingVehicles 绘制）：
+ *      同用水位/车位姿态与精灵种子，交接时无空帧、无换形；停车场自身不遮挡自己的车，
+ *      位于停车场前方的其它建筑通过遮挡表正常遮挡。
  *
  * 该模块是单例运行时存储：vehicleSystems 负责同步与推进，CanvasIsometricGrid
  * 负责在绘制停车场建筑时调用 drawParkedCarsOnLot()。
@@ -21,20 +22,30 @@ import {
   findPathOnRoads,
   getDirectionOptions,
   getDirectionToTile,
+  gridToScreen,
   isRoadTile,
 } from './utils';
 import {
   getViewRotation,
   rotateDirection,
   worldToView,
+  worldToViewOrigin,
   type ViewRotation,
 } from './viewRotation';
-import { CAR_COLORS } from './constants';
+import { CAR_COLORS, DIRECTION_META } from './constants';
 import { LANDMARK_BY_TYPE } from '@/games/isocity/types/landmarks';
 import { drawCarSprite } from './sprites/vehicleSprites';
+import { eraseForegroundOccluders, type BuildingOccluder } from './buildingOcclusion';
 
 /** 车辆从入口驶入车位（或从车位驶出到路面）的动画时长（秒，速度 1 档） */
 const PARK_ANIM_SECONDS = 0.9;
+/** 驶出动画终点接续普通车辆时的格内进度（与 advanceParkingCar 交接值一致） */
+const EXIT_JOIN_PROGRESS = 0.15;
+
+/** 路面行驶时的车道偏移量（与车辆系统保持同一约定） */
+function exitLaneOffset(direction: CarDirection): number {
+  return (direction === 'north' || direction === 'east' ? 1 : -1) * (4 + Math.random() * 2);
+}
 
 const BASE_ANGLES: Record<CarDirection, number> = {
   north: Math.atan2(-TILE_HEIGHT / 2, -TILE_WIDTH / 2),
@@ -57,6 +68,8 @@ function directionAngle(dir: 'n' | 's' | 'e' | 'w', rotation: ViewRotation): num
 interface SlotRuntime {
   state: 'empty' | 'reserved' | 'occupied';
   color?: string;
+  /** 停放车辆的精灵样式种子（与驶入动画最后一帧一致，杜绝交接闪变） */
+  seed?: number;
 }
 
 interface LotVisual {
@@ -86,23 +99,8 @@ export function resetParkingVisuals(): void {
   syncedParkingRef = undefined;
 }
 
-// ---------------------------------------------------------------------------
-// 车位状态变化通知：停好 / 驶离车辆时通知渲染层重绘建筑画布（停好的车画在建筑层上）
-// ---------------------------------------------------------------------------
-
-type ParkingChangeListener = () => void;
-const parkingListeners = new Set<ParkingChangeListener>();
-
-export function subscribeParkingChanges(listener: ParkingChangeListener): () => void {
-  parkingListeners.add(listener);
-  return () => {
-    parkingListeners.delete(listener);
-  };
-}
-
-function notifyParkingChanged(): void {
-  parkingListeners.forEach((listener) => listener());
-}
+// 停放车辆直接由渲染层每帧从运行时车位状态读取（不再通知建筑画布重绘），
+// 因此车位占用变化的当帧就能无缝接上过渡动画的最后一帧。
 
 /**
  * 同步停车场列表与模拟占用率。
@@ -207,6 +205,7 @@ function countReserved(lot: LotVisual): number {
 }
 
 /** 在停车场周边挑一个合适的路网起点并规划到停车场的路径 */
+/** 车辆到达/驶入时从哪个「有来源的地方」出发：地图边缘（外来车）或附近建筑门口路缘（居民/访客车） */
 function planArrivalPath(
   grid: Tile[][],
   gridSize: number,
@@ -215,18 +214,74 @@ function planArrivalPath(
   if (!grid || gridSize <= 0) return null;
   const cx = lot.x;
   const cy = lot.y;
+
+  const tryStart = (sx: number, sy: number) => {
+    if (sx < 0 || sy < 0 || sx >= gridSize || sy >= gridSize) return null;
+    if (!isRoadTile(grid, gridSize, sx, sy)) return null;
+    // 至少隔一格开进来，避免车辆出现在停车场入口原地
+    if (Math.abs(sx - cx) + Math.abs(sy - cy) < 2) return null;
+    const path = findPathOnRoads(grid, gridSize, sx, sy, cx, cy);
+    if (!path || path.length < 2) return null;
+    const access = path[path.length - 1];
+    return { path, accessX: access.x, accessY: access.y };
+  };
+
+  // 1) 一半概率是外来车：从地图边缘道路一路开进停车场（不凭空出现在城中）
+  if (Math.random() < 0.5) {
+    const boundary: { x: number; y: number }[] = [];
+    const seen = new Set<number>();
+    const push = (x: number, y: number) => {
+      const key = y * gridSize + x;
+      if (seen.has(key) || !isRoadTile(grid, gridSize, x, y)) return;
+      seen.add(key);
+      boundary.push({ x, y });
+    };
+    for (let i = 0; i < gridSize; i++) {
+      push(i, 0);
+      push(i, gridSize - 1);
+      push(0, i);
+      push(gridSize - 1, i);
+    }
+    for (let attempt = 0; attempt < 6 && boundary.length > 0; attempt++) {
+      const start = boundary[Math.floor(Math.random() * boundary.length)];
+      const planned = tryStart(start.x, start.y);
+      if (planned && planned.path.length <= 75) return planned;
+    }
+  }
+
+  // 2) 附近建筑门口路缘：居民/访客从楼下或单位门口开车过来（起点紧邻建筑，不是空地）
+  for (let attempt = 0; attempt < 14; attempt++) {
+    const radius = 3 + Math.floor(Math.random() * 9);
+    const sx = Math.round(cx + (Math.random() * 2 - 1) * radius);
+    const sy = Math.round(cy + (Math.random() * 2 - 1) * radius);
+    if (sx < 0 || sy < 0 || sx >= gridSize || sy >= gridSize) continue;
+    if (sx === cx && sy === cy) continue;
+    let nearBuilding = false;
+    for (let dy = -1; dy <= 1 && !nearBuilding; dy++) {
+      for (let dx = -1; dx <= 1 && !nearBuilding; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = sx + dx;
+        const ny = sy + dy;
+        if (nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize) continue;
+        const type = grid[ny][nx]?.building?.type;
+        if (!type) continue;
+        if (type === 'grass' || type === 'empty' || type === 'water' || type === 'tree') continue;
+        if (isRoadTile(grid, gridSize, nx, ny, true)) continue;
+        nearBuilding = true;
+      }
+    }
+    if (!nearBuilding) continue;
+    const planned = tryStart(sx, sy);
+    if (planned) return planned;
+  }
+
+  // 3) 兜底（小城镇只有停车场和一条路）：从附近道路驶入，车辆会短暂淡入
   for (let attempt = 0; attempt < 10; attempt++) {
     const radius = 3 + Math.floor(Math.random() * 8);
     const sx = Math.round(cx + (Math.random() * 2 - 1) * radius);
     const sy = Math.round(cy + (Math.random() * 2 - 1) * radius);
-    if (sx < 0 || sy < 0 || sx >= gridSize || sy >= gridSize) continue;
-    if (!isRoadTile(grid, gridSize, sx, sy)) continue;
-    const path = findPathOnRoads(grid, gridSize, sx, sy, cx, cy);
-    if (!path || path.length === 0) continue;
-    // 至少要从一格之外开进来，避免车辆凭空出现在入口
-    if (path.length < 2 && attempt < 8) continue;
-    const access = path[path.length - 1];
-    return { path, accessX: access.x, accessY: access.y };
+    const planned = tryStart(sx, sy);
+    if (planned) return planned;
   }
   return null;
 }
@@ -266,11 +321,11 @@ export function updateParkingDynamics(
           const color = slot.color ?? CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
           // 找一个相邻可通行的车位入口格（优先车位所在格周边道路，退而求其次用停车场附近道路）
           const access = findAccessTileForExit(grid, gridSize, lot);
-          slot.state = 'empty';
-          slot.color = undefined;
-          notifyParkingChanged();
-          if (access) {
-            const dir = getDirectionToTile(access.x, access.y, lot.x, lot.y) ?? 'south';
+          const exitOptions = access ? getDirectionOptions(grid, gridSize, access.x, access.y) : [];
+          if (access && exitOptions.length > 0) {
+            // 驶出去向与车道偏移在出发时定好：驶出动画终点直接接上路面行驶姿态，交接不跳变
+            const dir = exitOptions[Math.floor(Math.random() * exitOptions.length)];
+            const seed = slot.seed ?? slotIdx * 7 + lot.x + lot.y;
             carsRef.current.push({
               id: nextCarId(),
               tileX: access.x,
@@ -281,7 +336,7 @@ export function updateParkingDynamics(
               age: 0,
               maxAge: 30,
               color,
-              laneOffset: 0,
+              laneOffset: exitLaneOffset(dir),
               parking: {
                 lotKey: lot.key,
                 slot: slotIdx,
@@ -289,9 +344,14 @@ export function updateParkingDynamics(
                 progress: 0,
                 accessX: access.x,
                 accessY: access.y,
+                seed,
               },
             });
+            slot.state = 'empty';
+            slot.color = undefined;
+            slot.seed = undefined;
           }
+          // 没有可汇入的道路就不发车，车位保持占用，稍后再试
         }
         lot.leaveTimer = 0.8 + Math.random() * 0.6;
       }
@@ -312,6 +372,10 @@ export function updateParkingDynamics(
           if (planned) {
             const { path, accessX, accessY } = planned;
             const start = path[0];
+            // 从地图边缘驶入的车一路开进来不需要淡入；从建筑门口路缘/兜底道路出现的车短暂淡入
+            const startsAtBoundary =
+              start.x === 0 || start.y === 0 || start.x === gridSize - 1 || start.y === gridSize - 1;
+            const fadeInArrival = !startsAtBoundary;
             let direction: CarDirection = 'south';
             if (path.length > 1) {
               const d = getDirectionToTile(start.x, start.y, path[1].x, path[1].y);
@@ -343,6 +407,8 @@ export function updateParkingDynamics(
                 accessX,
                 accessY,
               },
+              // 从建筑门口路缘/边缘驶入的车短暂淡入；已在路上的车辆不受影响
+              fadeIn: fadeInArrival ? 0 : undefined,
             });
             lot.slots[slotIdx].state = 'reserved';
             spawned = true;
@@ -397,6 +463,10 @@ export function advanceParkingCar(car: Car, dt: number, grid: Tile[][], gridSize
   }
 
   if (p.phase === 'toLot') {
+    // 从建筑门口淡入的车辆：0.4 秒内变为不透明，避免凭空出现
+    if (car.fadeIn !== undefined && car.fadeIn < 1) {
+      car.fadeIn = Math.min(1, car.fadeIn + dt * 2.5);
+    }
     const path = p.path;
     if (!path || path.length === 0) {
       p.phase = 'parking';
@@ -449,29 +519,26 @@ export function advanceParkingCar(car: Car, dt: number, grid: Tile[][], gridSize
       if (slot && slot.state === 'reserved') {
         slot.state = 'occupied';
         slot.color = car.color;
-        notifyParkingChanged();
+        // 记住这辆车的精灵种子：下一帧停放车辆沿用同一姿态与外观，交接不闪动
+        slot.seed = p.seed ?? car.id;
       }
       return false;
     }
     return true;
   }
 
-  // exiting：到达路面后恢复为普通车辆
+  // exiting：到达路面后恢复为普通车辆。方向与车道偏移在出发时已定好（见 updateParkingDynamics），
+  // 驶出动画终点就是按它算的行驶姿态，这里原样交接，避免终点瞬间换向/移位。
   if (p.progress >= 1) {
     const ax = p.accessX ?? car.tileX;
     const ay = p.accessY ?? car.tileY;
-    const options = getDirectionOptions(grid, gridSize, ax, ay);
-    if (options.length === 0) return false;
-    const dir = options[Math.floor(Math.random() * options.length)];
     car.parking = undefined;
     car.tileX = ax;
     car.tileY = ay;
-    car.direction = dir;
-    car.progress = 0.15;
+    car.progress = EXIT_JOIN_PROGRESS;
     car.speed = 0.35 + Math.random() * 0.25;
     car.age = 0;
     car.maxAge = 22 + Math.random() * 16;
-    car.laneOffset = (dir === 'north' || dir === 'east' ? 1 : -1) * (4 + Math.random() * 2);
     return true;
   }
   return true;
@@ -499,75 +566,174 @@ export function parkingSlotAbsScreen(
   return { x: scr.x + TILE_WIDTH / 2, y: scr.y + TILE_HEIGHT / 2 - (slot.z ?? 0) };
 }
 
-/**
- * 在建筑画布上绘制某停车场的已停车辆（由 CanvasIsometricGrid.drawBuilding 调用）。
- * 传入视图原点格的屏幕坐标（zoom=1 世界像素），内部按当前视角旋转换算各车位偏移。
- */
-export function drawParkedCarsOnLot(
-  ctx: CanvasRenderingContext2D,
-  worldX: number,
-  worldY: number,
-  baseX: number,
-  baseY: number,
-  viewTileX: number,
-  viewTileY: number,
-  gridSize: number,
-  rotation: ViewRotation,
-  zoom: number
-): void {
-  if (zoom < 0.32) return;
-  const lot = lots.get(`${worldX},${worldY}`);
-  if (!lot) return;
-  // 视图原点格左上角的绝对屏幕坐标（baseX/baseY 为视图原点格在 zoom=1 下的屏幕坐标）
-  const origin = viewPointToScreen(viewTileX, viewTileY);
-  for (let i = 0; i < lot.slots.length; i++) {
-    const runtime = lot.slots[i];
-    if (runtime.state !== 'occupied' || !runtime.color) continue;
-    const slot = lot.spec.slots[i];
-    if (!slot || slot.hidden) continue;
-    const abs = parkingSlotAbsScreen(lot.x, lot.y, slot, gridSize, rotation);
-    const px = baseX + (abs.x - origin.x);
-    const py = baseY + (abs.y - origin.y);
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(directionAngle(slot.dir, rotation));
-    drawCarSprite(ctx, runtime.color, i * 7 + lot.x + lot.y);
-    ctx.restore();
-  }
+export interface ParkingPose {
+  x: number;
+  y: number;
+  angle: number;
+}
+
+/** 车在路面上行驶时的姿态（与 drawCars 里普通车辆的画法完全一致） */
+function drivePose(car: Car, progress: number): ParkingPose {
+  const { screenX, screenY } = gridToScreen(car.tileX, car.tileY, 0, 0);
+  const centerX = screenX + TILE_WIDTH / 2;
+  const centerY = screenY + TILE_HEIGHT / 2;
+  const meta = DIRECTION_META[car.direction];
+  return {
+    x: centerX + meta.vec.dx * progress + meta.normal.nx * car.laneOffset,
+    y: centerY + meta.vec.dy * progress + meta.normal.ny * car.laneOffset,
+    angle: meta.angle,
+  };
+}
+
+/** 角度插值走最短弧，避免转向时绕远路 */
+function lerpAngle(from: number, to: number, t: number): number {
+  let delta = (to - from) % (Math.PI * 2);
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  return from + delta * t;
 }
 
 /**
- * 绘制"正在驶入车位 / 正在驶出车位"的过渡车辆（由 drawCars 调用）。
- * ctx 已应用与普通车辆相同的平移与缩放，因此这里返回的是绝对屏幕坐标（zoom=1）。
+ * 计算驶入/驶出车位的过渡车当前姿态（绝对视口坐标）；非过渡阶段返回 null。
+ *  - 驶入：从「抵达入口格时的行驶姿态（含车道偏移与车头朝向）」平滑过渡到车位姿态；
+ *  - 驶离：从车位姿态平滑过渡到「驶出后普通车辆的行驶姿态」。
+ * 两端与路面车辆/停放车辆完全对齐，交接帧不跳位、不转头。
  */
-export function drawParkingTransitionCar(
-  ctx: CanvasRenderingContext2D,
+export function resolveParkingTransitionPose(
   car: Car,
   gridSize: number
-): void {
+): { lot: LotVisual; pose: ParkingPose; seed: number } | null {
   const p = car.parking;
-  if (!p || (p.phase !== 'parking' && p.phase !== 'exiting')) return;
+  if (!p || (p.phase !== 'parking' && p.phase !== 'exiting')) return null;
   const lot = lots.get(p.lotKey);
-  if (!lot) return;
+  if (!lot) return null;
   const slot = lot.spec.slots[p.slot];
-  if (!slot) return;
+  if (!slot) return null;
   const rotation = getViewRotation();
   const slotPos = parkingSlotAbsScreen(lot.x, lot.y, slot, gridSize, rotation);
-  const ax = (p.accessX ?? car.tileX) + 0.5;
-  const ay = (p.accessY ?? car.tileY) + 0.5;
-  const accessView = worldToView(ax - 0.5, ay - 0.5, gridSize, rotation);
-  const accessScr = viewPointToScreen(accessView.x, accessView.y);
-  const accessPos = { x: accessScr.x + TILE_WIDTH / 2, y: accessScr.y + TILE_HEIGHT / 2 };
-
+  const slotPose: ParkingPose = { x: slotPos.x, y: slotPos.y, angle: directionAngle(slot.dir, rotation) };
   const raw = Math.max(0, Math.min(1, p.progress ?? 0));
   const t = raw * raw * (3 - 2 * raw); // smoothstep
-  const lerp = p.phase === 'parking' ? t : 1 - t;
-  const x = accessPos.x + (slotPos.x - accessPos.x) * lerp;
-  const y = accessPos.y + (slotPos.y - accessPos.y) * lerp;
-  const angle = directionAngle(slot.dir, rotation);
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  drawCarSprite(ctx, car.color, car.id);
-  ctx.restore();
+  const seed = p.seed ?? car.id;
+
+  if (p.phase === 'parking') {
+    const from = drivePose(car, 0);
+    return {
+      lot,
+      seed,
+      pose: {
+        x: from.x + (slotPose.x - from.x) * t,
+        y: from.y + (slotPose.y - from.y) * t,
+        angle: lerpAngle(from.angle, slotPose.angle, t),
+      },
+    };
+  }
+
+  const to = drivePose(car, EXIT_JOIN_PROGRESS);
+  return {
+    lot,
+    seed,
+    pose: {
+      x: slotPose.x + (to.x - slotPose.x) * t,
+      y: slotPose.y + (to.y - slotPose.y) * t,
+      angle: lerpAngle(slotPose.angle, to.angle, t),
+    },
+  };
+}
+
+export interface ParkingDrawOptions {
+  /** 建筑遮挡表：位于停车场前方的其它建筑会把车辆擦掉，还原正常遮挡 */
+  occluders?: BuildingOccluder[];
+  /** 建筑画布是否开启图像平滑（擦除时保持一致，避免边缘残影） */
+  occlusionSmoothing?: boolean;
+  /** 视口裁剪范围（视口像素，与 drawPedestrians 的 viewBounds 同坐标系） */
+  viewBounds?: { viewLeft: number; viewTop: number; viewRight: number; viewBottom: number };
+}
+
+interface ParkingVehicleItem {
+  pose: ParkingPose;
+  color: string;
+  seed: number;
+  /** 淡入透明度（门口驶入的车辆 < 1） */
+  alpha: number;
+  /** 车辆所在停车场的视口原点格：遮挡擦除时跳过它自己（停车场是车所在的地面） */
+  hostTile: { x: number; y: number };
+}
+
+/**
+ * 在建筑层之上的画布（air canvas）绘制停车场的全部车辆：已停车辆 + 驶入/驶出车位的过渡车。
+ *
+ * 统一在同一处、同一帧数据源里绘制，是为了让「过渡动画 → 已停放」的交接零空帧：
+ * 过渡车最后一帧与已停车辆使用同一车位姿态、同一精灵种子；车位占用状态当帧生效，
+ * 下一帧立即由已停车辆接管，不需要等建筑画布重绘。
+ */
+export function drawParkingVehicles(
+  ctx: CanvasRenderingContext2D,
+  cars: Car[],
+  gridSize: number,
+  options?: ParkingDrawOptions
+): void {
+  const occluders = options?.occluders;
+  const smoothing = options?.occlusionSmoothing ?? false;
+  const bounds = options?.viewBounds;
+  const rotation = getViewRotation();
+  const items: ParkingVehicleItem[] = [];
+
+  const push = (pose: ParkingPose, color: string, seed: number, lot: LotVisual, alpha = 1) => {
+    if (
+      bounds &&
+      (pose.x < bounds.viewLeft - 30 || pose.x > bounds.viewRight + 30 ||
+        pose.y < bounds.viewTop - 40 || pose.y > bounds.viewBottom + 40)
+    ) {
+      return;
+    }
+    items.push({
+      pose,
+      color,
+      seed,
+      alpha,
+      hostTile: worldToViewOrigin(lot.x, lot.y, lot.size, lot.size, gridSize, rotation),
+    });
+  };
+
+  // 已停车辆：姿态与种子和驶入动画最后一帧完全一致
+  for (const lot of lots.values()) {
+    for (let i = 0; i < lot.slots.length; i++) {
+      const runtime = lot.slots[i];
+      if (runtime.state !== 'occupied' || !runtime.color) continue;
+      const slot = lot.spec.slots[i];
+      if (!slot || slot.hidden) continue;
+      const abs = parkingSlotAbsScreen(lot.x, lot.y, slot, gridSize, rotation);
+      push(
+        { x: abs.x, y: abs.y, angle: directionAngle(slot.dir, rotation) },
+        runtime.color,
+        runtime.seed ?? (i * 7 + lot.x + lot.y),
+        lot
+      );
+    }
+  }
+
+  // 正在驶入 / 驶出车位的过渡车
+  for (let i = 0; i < cars.length; i++) {
+    const car = cars[i];
+    const resolved = resolveParkingTransitionPose(car, gridSize);
+    if (!resolved) continue;
+    push(resolved.pose, car.color, resolved.seed, resolved.lot, car.fadeIn ?? 1);
+  }
+
+  // 越靠近镜头（屏幕纵坐标越大）越后画，近车的遮挡擦除不会误伤远处的车
+  items.sort((a, b) => a.pose.y - b.pose.y);
+
+  for (let i = 0; i < items.length; i++) {
+    const { pose, color, seed, alpha, hostTile } = items[i];
+    ctx.save();
+    ctx.translate(pose.x, pose.y);
+    ctx.rotate(pose.angle);
+    if (alpha < 1) ctx.globalAlpha = alpha;
+    drawCarSprite(ctx, color, seed);
+    ctx.restore();
+    if (occluders && occluders.length > 0) {
+      eraseForegroundOccluders(ctx, pose.x, pose.y, occluders, smoothing, hostTile);
+    }
+  }
 }

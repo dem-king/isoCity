@@ -186,7 +186,11 @@ export function computeServiceNodes(
       const tx = parseInt(key.slice(0, comma), 10);
       const ty = parseInt(key.slice(comma + 1), 10);
       const pop = grid[ty]?.[tx]?.building.population ?? 0;
-      if (pop > 0) nodes[rec.idx].load += pop;
+      if (pop > 0) {
+        // 热浪健康压力：中暑就诊激增，医院有效负载 ×1.15（η 下降→覆盖满意度下滑）
+        const surge = config.features.weather && clock.weather === 'heatwave' && nodes[rec.idx].type === 'health' ? 1.15 : 1;
+        nodes[rec.idx].load += pop * surge;
+      }
     }
   }
   for (let i = 0; i < nodes.length; i++) {
@@ -299,6 +303,11 @@ export function computeFireExtinguishChance(
 const WIND_ANGLE = -Math.PI / 4;
 const WIND_DX = Math.cos(WIND_ANGLE);
 const WIND_DY = Math.sin(WIND_ANGLE);
+
+/** 当前风向单位向量（供火灾蔓延等环境模拟使用；与云层飘移方向一致） */
+export function windVector(): { x: number; y: number } {
+  return { x: WIND_DX, y: WIND_DY };
+}
 
 let noiseRaw = new Float32Array(0);
 let noisePrev = new Float32Array(0);

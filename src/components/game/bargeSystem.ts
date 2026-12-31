@@ -1,3 +1,4 @@
+import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { Barge, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
@@ -80,11 +81,11 @@ export function useBargeSystem(
     }
 
     // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 1.5 : 2;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // Spawn timer - use lower limit on mobile
     const maxBarges = isMobile ? MAX_BARGES_MOBILE : MAX_BARGES;
-    bargeSpawnTimerRef.current -= delta;
+    bargeSpawnTimerRef.current -= delta * speedMultiplier;
     if (bargesRef.current.length < maxBarges && bargeSpawnTimerRef.current <= 0) {
       // Pick a random spawn point on ocean edge
       const spawnPoint = spawnPoints[Math.floor(Math.random() * spawnPoints.length)];
@@ -138,9 +139,7 @@ export function useBargeSystem(
     }
 
     // Update existing barges
-    const updatedBarges: Barge[] = [];
-    
-    for (const barge of bargesRef.current) {
+    bargesRef.current = bargesRef.current.filter((barge) => {
       barge.age += delta;
       
       // Update wake particles
@@ -179,7 +178,7 @@ export function useBargeSystem(
           
           // Safety: remove barges that have been approaching too long
           if (barge.age > 120) {
-            continue;
+            return false;
           }
           break;
         }
@@ -270,12 +269,12 @@ export function useBargeSystem(
           // Remove when reaching edge (or close to it)
           const distToSpawn = Math.hypot(barge.x - barge.spawnScreenX, barge.y - barge.spawnScreenY);
           if (distToSpawn < 50) {
-            continue; // Remove this barge
+            return false; // Remove this barge
           }
           
           // Safety: remove barges that have been leaving too long
           if (barge.age > 60) {
-            continue;
+            return false;
           }
           break;
         }
@@ -285,7 +284,7 @@ export function useBargeSystem(
       if (barge.state !== 'docked') {
         if (!isOverWaterCallback(nextX, nextY)) {
           // Next position would be on land - remove the barge
-          continue;
+          return false;
         }
         
         // Update position
@@ -316,10 +315,8 @@ export function useBargeSystem(
         }
       }
       
-      updatedBarges.push(barge);
-    }
-    
-    bargesRef.current = updatedBarges;
+      return true;
+    });
   }, [worldStateRef, bargesRef, bargeIdRef, bargeSpawnTimerRef, findAdjacentWaterTileForMarinaCallback, isOverWaterCallback, isMobile, onBargeDelivery]);
 
   // Draw barges with wakes

@@ -1,5 +1,6 @@
 'use client';
 
+import { speedMultiplierFor } from './speedMultiplier';
 import React, { useEffect, useState } from 'react';
 import { FireIcon, SafetyIcon } from '@/components/ui/Icons';
 import type { Tile } from '@/types/game';
@@ -44,10 +45,6 @@ const SEVERITY_BADGE: Record<string, string> = {
   critical: 'bg-red-500/25 text-red-300',
 };
 
-function speedMultiplierOf(speed: number): number {
-  return speed === 1 ? 1 : speed === 2 ? 2.5 : speed === 3 ? 4 : 1;
-}
-
 /** 警车距离到场还剩多少真实秒 */
 function policeEtaSeconds(vehicle: EmergencyVehicle, speedMultiplier: number): number {
   const remainingTiles = Math.max(0, vehicle.path.length - 1 - vehicle.pathIndex - vehicle.progress);
@@ -63,17 +60,17 @@ interface CrimeStatus {
   barClass: string;
 }
 
-function resolveCrimeStatus(
+export function resolveCrimeStatus(
   incident: CrimeIncident,
   vehicle: EmergencyVehicle | null,
   stationAvailable: boolean,
   speedMultiplier: number
 ): CrimeStatus {
   if (vehicle?.state === 'dispatching') {
-    const eta = Math.max(1, Math.ceil(policeEtaSeconds(vehicle, speedMultiplier)));
+    const eta = speedMultiplier > 0 ? Math.max(1, Math.ceil(policeEtaSeconds(vehicle, speedMultiplier))) : null;
     const totalTiles = Math.max(1, vehicle.path.length - 1);
     return {
-      text: `警车已出动 · 约 ${eta} 秒后到场`,
+      text: eta === null ? '警车已出动 · 游戏已暂停' : `警车已出动 · 约 ${eta} 秒后到场`,
       className: 'text-sky-300',
       bar: Math.min(1, Math.max(0, (vehicle.pathIndex + vehicle.progress) / totalTiles)),
       barClass: 'bg-sky-400',
@@ -175,7 +172,7 @@ export function IncidentTooltip({
 
   const status =
     live && snapshot
-      ? resolveCrimeStatus(live, snapshot.vehicle, snapshot.stationAvailable, speedMultiplierOf(gameSpeed))
+      ? resolveCrimeStatus(live, snapshot.vehicle, snapshot.stationAvailable, speedMultiplierFor(gameSpeed))
       : null;
 
   const title = isCrime

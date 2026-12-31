@@ -7,6 +7,8 @@
  */
 
 import type { Pedestrian } from '../types';
+import type { Weather } from '@/games/isocity/types/realism';
+import { weatherGearFor, type PedestrianWeatherGear } from '../pedestrianWeather';
 import { getSprite, drawSprite, shadeColor, type CachedSprite } from './spriteCache';
 
 export type PedestrianPose = 'stand' | 'walkA' | 'walkB' | 'runA' | 'runB' | 'cheer';
@@ -18,8 +20,21 @@ const HAIR_PALETTE = ['#241812', '#3b2a1e', '#5a3a22', '#7a4a2a', '#c9a15f', '#8
 const BAG_COLORS = ['#c94f45', '#3f6fa8', '#c9a25c'];
 const DOG_PALETTE = ['#b8763e', '#7c5233', '#d9b382', '#6f747c', '#c9a35e'];
 
+// ---- 天气装备配色（按行人 id 稳定分配）----
+const UMBRELLA_COLORS = ['#c0392b', '#2c5f9e', '#e0a526', '#2f7d5b', '#6b4fa0', '#2b3440', '#dfe4ea'];
+const PARASOL_COLORS = ['#f6e7c1', '#f2b6c6', '#bfe3f2', '#e6efd5', '#fdf6ec'];
+const RAINCOAT_COLORS = ['#e0a526', '#2c7fb8', '#d94f3d', '#3f9d6b', '#7a5ab5', '#e8e3d8'];
+const WINTER_HAT_COLORS = ['#b3382c', '#2f5c9e', '#2f7d5b', '#d4783a', '#7a6bb5', '#e8e6e1', '#3b4252'];
+const SCARF_COLORS = ['#c94f45', '#d9b44a', '#4a7fb5', '#5a9c6b', '#e8e6e1', '#c26a8e', '#7a6bb5'];
+const FAN_COLORS = ['#f3e3c3', '#e9c46a', '#f4a261', '#e76f51'];
+
 const PERSON_SPRITE_WIDTH = 16;
 const PERSON_SPRITE_HEIGHT = 18;
+/** 打伞/遮阳伞时需要更高的画布，给头顶的伞面留出空间 */
+const BROLLY_SPRITE_WIDTH = 18;
+const BROLLY_SPRITE_HEIGHT = 24;
+/** 毛线帽 + 绒球比普通头顶略高 */
+const WINTER_HAT_SPRITE_HEIGHT = 22;
 const DOG_SPRITE_WIDTH = 12;
 const DOG_SPRITE_HEIGHT = 8;
 
@@ -34,14 +49,37 @@ export interface PedestrianLook {
   hatColor: string;
   bag: 'none' | 'backpack' | 'shopper';
   bagColor: string;
+  /** 当前天气下的随身装备（雨伞 / 雨衣 / 冬帽 / 遮阳伞 / 扇子） */
+  gear: PedestrianWeatherGear;
+  gearColor: string;
+  /** 第二配色（围巾） */
+  gearColor2: string;
+}
+
+function pickGearColor(gear: PedestrianWeatherGear, seed: number): string {
+  switch (gear) {
+    case 'umbrella':
+      return UMBRELLA_COLORS[seed % UMBRELLA_COLORS.length];
+    case 'parasol':
+      return PARASOL_COLORS[seed % PARASOL_COLORS.length];
+    case 'raincoat':
+      return RAINCOAT_COLORS[seed % RAINCOAT_COLORS.length];
+    case 'winter_hat':
+      return WINTER_HAT_COLORS[seed % WINTER_HAT_COLORS.length];
+    case 'fan':
+      return FAN_COLORS[seed % FAN_COLORS.length];
+    default:
+      return '#000000';
+  }
 }
 
 /** 从 Pedestrian 数据推导出稳定的外观配置（id 相同则发型/配饰颜色一致，不会闪烁） */
-export function pedestrianLookFor(ped: Pedestrian): PedestrianLook {
+export function pedestrianLookFor(ped: Pedestrian, weather: Weather = 'clear'): PedestrianLook {
   const seed = Math.abs(Math.round(ped.id));
   let bag: PedestrianLook['bag'] = 'none';
   if (ped.destType === 'school') bag = 'backpack';
   else if (ped.hasBag) bag = 'shopper';
+  const gear = weatherGearFor(seed, weather);
   return {
     skin: ped.skinColor,
     shirt: ped.shirtColor,
@@ -52,6 +90,9 @@ export function pedestrianLookFor(ped: Pedestrian): PedestrianLook {
     hatColor: ped.hatColor,
     bag,
     bagColor: BAG_COLORS[seed % BAG_COLORS.length],
+    gear,
+    gearColor: pickGearColor(gear, seed),
+    gearColor2: SCARF_COLORS[(seed + 2) % SCARF_COLORS.length],
   };
 }
 
@@ -135,7 +176,8 @@ function drawLeg(
   footX: number,
   footY: number,
   pantsColor: string,
-  side: number
+  side: number,
+  toeLength = 0
 ): void {
   const topHalf = 0.52;
   const bottomHalf = 0.44;
@@ -161,7 +203,7 @@ function drawLeg(
   // 鞋
   ctx.fillStyle = '#1b222c';
   ctx.beginPath();
-  ctx.roundRect(footX - 0.6, footY - 0.26, 1.2, 0.62, 0.28);
+  ctx.roundRect(footX - 0.6, footY - 0.26, 1.2 + toeLength, 0.62, 0.28);
   ctx.fill();
   ctx.strokeStyle = OUTLINE_SOFT;
   ctx.lineWidth = 0.28;
@@ -209,7 +251,8 @@ function drawArm(
   shoulderY: number,
   arm: ArmPose,
   side: number,
-  dy: number
+  dy: number,
+  longSleeves = false
 ): void {
   const elbowY = arm.elbowY + dy;
   const handY = arm.handY + dy;
@@ -227,9 +270,11 @@ function drawArm(
   );
   ctx.stroke();
 
-  // 前臂（肤色）
-  ctx.strokeStyle = shadeColor(look.skin, side > 0 ? -0.1 : 0.04);
-  ctx.lineWidth = 0.72;
+  // 前臂：雨衣是长袖（同衣色），其余为肤色
+  ctx.strokeStyle = longSleeves
+    ? shadeColor(look.shirt, side > 0 ? -0.26 : 0.02)
+    : shadeColor(look.skin, side > 0 ? -0.1 : 0.04);
+  ctx.lineWidth = longSleeves ? 0.82 : 0.72;
   ctx.beginPath();
   ctx.moveTo(arm.elbowX, elbowY);
   ctx.lineTo(arm.handX, handY);
@@ -342,12 +387,13 @@ function drawHat(
   ctx: CanvasRenderingContext2D,
   look: PedestrianLook,
   cy: number,
-  r: number
+  r: number,
+  facingAway?: boolean
 ): void {
   // 帽檐
   ctx.fillStyle = shadeColor(look.hatColor, -0.26);
   ctx.beginPath();
-  ctx.ellipse(0, cy - 0.34, r + 0.5, 0.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(facingAway === undefined ? 0 : 0.55, cy - (facingAway ? 0.65 : 0.34), r + 0.5, 0.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = OUTLINE_SOFT;
   ctx.lineWidth = 0.28;
@@ -374,15 +420,245 @@ function drawHat(
   ctx.fill();
 }
 
-function drawHead(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: number): void {
+// ============================================================================
+// 天气装备（雨伞 / 雨衣 / 冬帽围巾 / 遮阳伞 / 扇子）
+// ============================================================================
+
+/** 雨衣兜帽前层：帽口弧线 + 前伸帽舌，只露脸、盖住头发 */
+function drawRainHoodFront(ctx: CanvasRenderingContext2D, look: PedestrianLook, cy: number, r: number): void {
+  const color = look.gearColor;
+  const grad = ctx.createLinearGradient(-r, cy - r - 0.5, r, cy);
+  grad.addColorStop(0, shadeColor(color, 0.3));
+  grad.addColorStop(0.6, color);
+  grad.addColorStop(1, shadeColor(color, -0.18));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, cy, r + 0.58, Math.PI, Math.PI * 2);
+  ctx.lineTo(r + 0.1, cy - 0.12);
+  ctx.quadraticCurveTo(0, cy - 0.98, -r - 0.1, cy - 0.12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.34;
+  ctx.stroke();
+  // 前伸帽舌
+  ctx.fillStyle = shadeColor(color, -0.3);
+  ctx.beginPath();
+  ctx.ellipse(r + 0.18, cy - 0.55, 0.95, 0.32, -0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_SOFT;
+  ctx.lineWidth = 0.26;
+  ctx.stroke();
+  // 受光高光
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+  ctx.lineWidth = 0.28;
+  ctx.beginPath();
+  ctx.arc(-0.2, cy, r + 0.28, Math.PI * 1.12, Math.PI * 1.5);
+  ctx.stroke();
+}
+
+/** 毛线帽 + 绒球（雪天）：罩住头顶、压在眉线以上，两侧带护耳 */
+function drawWinterHat(ctx: CanvasRenderingContext2D, look: PedestrianLook, cy: number, r: number): void {
+  const color = look.gearColor;
+  const grad = ctx.createLinearGradient(-r, cy - r - 0.6, r, cy);
+  grad.addColorStop(0, shadeColor(color, 0.28));
+  grad.addColorStop(1, shadeColor(color, -0.2));
+  // 帽身
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, cy - 0.55, r + 0.14, Math.PI, Math.PI * 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.34;
+  ctx.stroke();
+  // 折边
+  ctx.fillStyle = shadeColor(color, -0.22);
+  ctx.beginPath();
+  ctx.roundRect(-r - 0.24, cy - 0.82, (r + 0.24) * 2, 0.68, 0.34);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.32;
+  ctx.stroke();
+  // 针织纹
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.lineWidth = 0.22;
+  for (let i = -1; i <= 1; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * 0.72, cy - 0.7);
+    ctx.lineTo(i * 0.72, cy - 0.28);
+    ctx.stroke();
+  }
+  // 护耳（贴在两侧，不遮住后脑的头发）
+  ctx.fillStyle = shadeColor(color, -0.14);
+  ctx.beginPath();
+  ctx.roundRect(-r - 0.26, cy - 0.55, 0.5, 0.95, 0.26);
+  ctx.roundRect(r - 0.24, cy - 0.55, 0.5, 0.95, 0.26);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_SOFT;
+  ctx.lineWidth = 0.26;
+  ctx.stroke();
+  // 绒球
+  ctx.fillStyle = shadeColor(color, 0.55);
+  ctx.beginPath();
+  ctx.arc(0, cy - r - 0.94, 0.56, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE_SOFT;
+  ctx.lineWidth = 0.26;
+  ctx.stroke();
+}
+
+/** 围巾：绕颈一圈 + 垂在胸前的一端（雪天） */
+function drawScarf(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: number): void {
+  const color = look.gearColor2;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(-1.12, -4.5 + dy, 2.24, 0.9, 0.42);
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.32;
+  ctx.stroke();
+  // 垂在胸前的一端
+  ctx.beginPath();
+  ctx.roundRect(0.42, -4.05 + dy, 0.72, 1.85, 0.3);
+  ctx.fill();
+  ctx.stroke();
+  // 条纹
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 0.24;
+  ctx.beginPath();
+  ctx.moveTo(0.5, -3.55 + dy);
+  ctx.lineTo(1.08, -3.55 + dy);
+  ctx.moveTo(0.5, -3.05 + dy);
+  ctx.lineTo(1.08, -3.05 + dy);
+  ctx.stroke();
+}
+
+/** 雨衣下摆：盖住腰胯，衣身更长更挺括 */
+function drawRainCoatHem(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: number): void {
+  const grad = ctx.createLinearGradient(-1.4, 0, 1.4, 0);
+  grad.addColorStop(0, shadeColor(look.shirt, 0.24));
+  grad.addColorStop(0.55, look.shirt);
+  grad.addColorStop(1, shadeColor(look.shirt, -0.26));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(-1.08, -1.2 + dy);
+  ctx.lineTo(1.08, -1.2 + dy);
+  ctx.quadraticCurveTo(1.46, -0.72 + dy, 1.3, -0.18 + dy);
+  ctx.quadraticCurveTo(0, 0.12 + dy, -1.3, -0.18 + dy);
+  ctx.quadraticCurveTo(-1.46, -0.72 + dy, -1.08, -1.2 + dy);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.36;
+  ctx.stroke();
+  // 前襟纽扣线
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+  ctx.lineWidth = 0.26;
+  ctx.beginPath();
+  ctx.moveTo(0.32, -1.0 + dy);
+  ctx.lineTo(0.32, -0.1 + dy);
+  ctx.stroke();
+}
+
+/** 雨伞 / 遮阳伞：左手举伞，伞面撑在头顶上方，带波浪伞沿与伞骨高光 */
+function drawBrolly(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: number): void {
+  const isParasol = look.gear === 'parasol';
+  const color = look.gearColor;
+  const cx = 0.3;
+  const cy = (isParasol ? -7.3 : -7.45) + dy;
+  const r = isParasol ? 3.1 : 3.3;
+  const handX = -1.5;
+  const handY = -1.15 + dy;
+
+  // 中棒（从左手斜向上到伞顶）
+  ctx.strokeStyle = '#3d4654';
+  ctx.lineWidth = 0.34;
+  ctx.beginPath();
+  ctx.moveTo(handX, handY);
+  ctx.lineTo(cx, cy - r * 0.86);
+  ctx.stroke();
+  // 弯钩手柄
+  ctx.strokeStyle = '#2b323c';
+  ctx.lineWidth = 0.42;
+  ctx.beginPath();
+  ctx.arc(handX + 0.14, handY + 0.34, 0.34, Math.PI * 0.1, Math.PI * 1.05);
+  ctx.stroke();
+  // 伞尖
+  ctx.strokeStyle = '#3d4654';
+  ctx.lineWidth = 0.34;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r * 0.96);
+  ctx.lineTo(cx, cy - r * 1.12);
+  ctx.stroke();
+
+  // 伞面（半穹顶 + 四段波浪伞沿）
+  const grad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy);
+  grad.addColorStop(0, shadeColor(color, 0.34));
+  grad.addColorStop(0.55, color);
+  grad.addColorStop(1, shadeColor(color, -0.26));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy + 0.12);
+  ctx.quadraticCurveTo(cx - r * 0.92, cy - r * 0.92, cx, cy - r);
+  ctx.quadraticCurveTo(cx + r * 0.92, cy - r * 0.92, cx + r, cy + 0.12);
+  const panels = 4;
+  const w = (2 * r) / panels;
+  for (let i = 0; i < panels; i++) {
+    const x0 = cx + r - i * w;
+    ctx.quadraticCurveTo(x0 - w * 0.5, cy + 0.72, x0 - w, cy + 0.12);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.32;
+  ctx.stroke();
+
+  // 伞骨分缝
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.2)';
+  ctx.lineWidth = 0.24;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r * 0.98);
+  ctx.lineTo(cx, cy + 0.12);
+  ctx.moveTo(cx, cy - r * 0.98);
+  ctx.quadraticCurveTo(cx - r * 0.34, cy - r * 0.5, cx - r * 0.5, cy + 0.1);
+  ctx.moveTo(cx, cy - r * 0.98);
+  ctx.quadraticCurveTo(cx + r * 0.34, cy - r * 0.5, cx + r * 0.5, cy + 0.1);
+  ctx.stroke();
+  // 受光高光
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+  ctx.lineWidth = 0.3;
+  ctx.beginPath();
+  ctx.arc(cx - 0.2, cy + 0.1, r * 0.72, Math.PI * 1.12, Math.PI * 1.42);
+  ctx.stroke();
+}
+
+function drawHead(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: number, facingAway?: boolean): void {
   const cy = -5.95 + dy;
   const r = 1.55;
+  const hooded = look.gear === 'raincoat';
 
-  // 长发后层（衬在脸后面，垂到肩部）
-  if (!look.hasHat && look.hairVariant === 2) {
+  // 兜帽后层 / 长发后层（衬在脸后面，垂到肩部）
+  if (hooded) {
+    const hoodGradient = ctx.createLinearGradient(-r - 0.6, cy - r, r + 0.6, cy + r);
+    hoodGradient.addColorStop(0, shadeColor(look.gearColor, 0.12));
+    hoodGradient.addColorStop(1, shadeColor(look.gearColor, -0.24));
+    ctx.fillStyle = hoodGradient;
+    ctx.beginPath();
+    ctx.ellipse(0, cy + 0.12, r + 0.62, r + 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 0.36;
+    ctx.stroke();
+  } else if (!look.hasHat && look.hairVariant === 2) {
     ctx.fillStyle = shadeColor(look.hair, -0.12);
     ctx.beginPath();
-    ctx.roundRect(-r - 0.22, cy - 0.55, (r + 0.22) * 2, r + 3.35, 0.9);
+    if (facingAway === false) {
+      // 朝向镜头时长发落在后肩，露出正面的衣服和背带。
+      ctx.roundRect(-r - 0.4, cy - 0.55, 1.15, 3.65, 0.55);
+    } else {
+      ctx.roundRect(-r - 0.22, cy - 0.55, (r + 0.22) * 2, r + 3.35, 0.9);
+    }
     ctx.fill();
     ctx.strokeStyle = OUTLINE_SOFT;
     ctx.lineWidth = 0.32;
@@ -407,7 +683,19 @@ function drawHead(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: numbe
   ctx.lineWidth = 0.36;
   ctx.stroke();
 
-  if (look.hasHat) drawHat(ctx, look, cy, r);
+  // 街道精灵以向右为基准。正面露出右脸，背面只在右侧留出一小段耳际。
+  if (facingAway !== undefined && !hooded) {
+    ctx.fillStyle = look.hair;
+    ctx.beginPath();
+    ctx.arc(0, cy, r, facingAway ? 0.38 : 2.1, Math.PI * 1.1);
+    ctx.lineTo(facingAway ? 1.35 : -0.6, cy - 0.55);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  if (hooded) drawRainHoodFront(ctx, look, cy, r);
+  else if (look.gear === 'winter_hat') drawWinterHat(ctx, look, cy, r);
+  else if (look.hasHat) drawHat(ctx, look, cy, r, facingAway);
   else drawHair(ctx, look, cy, r);
 }
 
@@ -418,18 +706,30 @@ function drawHead(ctx: CanvasRenderingContext2D, look: PedestrianLook, dy: numbe
 function paintPerson(
   ctx: CanvasRenderingContext2D,
   look: PedestrianLook,
-  pose: PedestrianPose
+  pose: PedestrianPose,
+  facingAway: boolean
 ): void {
   const rig = POSE_RIGS[pose];
   const dy = rig.bodyDy;
+  // 雨衣：躯干与袖子整体换成雨衣颜色，兜帽盖住原来的帽子/发型
+  const coatLook: PedestrianLook = look.gear === 'raincoat'
+    ? { ...look, shirt: look.gearColor, hasHat: false }
+    : look;
+  const brolly = look.gear === 'umbrella' || look.gear === 'parasol';
 
-  // 1) 地面投影
+  // 地面投影
   ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
   ctx.beginPath();
   ctx.ellipse(0, 1.72, 2.55, 1.05, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 2) 背在身后的书包（衬在躯干后面，两侧露出）
+  // 鞋尖朝前，随整个人物一起水平翻转。
+  drawLeg(ctx, 0.62, rig.rightLeg.footX, 1.55 - rig.rightLeg.lift, look.pants, 1, 0.38);
+  drawLeg(ctx, -0.62, rig.leftLeg.footX, 1.55 - rig.leftLeg.lift, look.pants, -1, 0.38);
+
+  // 背向镜头时书包在躯干上层，面向镜头时只露出边缘和肩带。
+  if (facingAway) drawTorso(ctx, coatLook, dy);
+  if (facingAway && coatLook.gear === 'raincoat') drawRainCoatHem(ctx, coatLook, dy);
   if (look.bag === 'backpack') {
     const packGradient = ctx.createLinearGradient(0, -4.5 + dy, 0, -1.1 + dy);
     packGradient.addColorStop(0, shadeColor(look.bagColor, 0.16));
@@ -443,15 +743,9 @@ function paintPerson(
     ctx.stroke();
   }
 
-  // 3) 双腿（先画后抬腿一侧，再画支撑腿）
-  drawLeg(ctx, 0.62, rig.rightLeg.footX, 1.55 - rig.rightLeg.lift, look.pants, 1);
-  drawLeg(ctx, -0.62, rig.leftLeg.footX, 1.55 - rig.leftLeg.lift, look.pants, -1);
-
-  // 4) 躯干
-  drawTorso(ctx, look, dy);
-
-  // 书包肩带（压在躯干上）
-  if (look.bag === 'backpack') {
+  if (!facingAway) drawTorso(ctx, coatLook, dy);
+  if (!facingAway && coatLook.gear === 'raincoat') drawRainCoatHem(ctx, coatLook, dy);
+  if (look.bag === 'backpack' && !facingAway) {
     ctx.strokeStyle = shadeColor(look.bagColor, -0.32);
     ctx.lineWidth = 0.4;
     ctx.beginPath();
@@ -462,9 +756,10 @@ function paintPerson(
     ctx.stroke();
   }
 
-  // 5) 手臂
-  drawArm(ctx, look, -1.2, -3.78 + dy, rig.leftArm, -1, dy);
-  drawArm(ctx, look, 1.2, -3.78 + dy, rig.rightArm, 1, dy);
+  // 手臂（雨衣为长袖）
+  const longSleeves = coatLook.gear === 'raincoat';
+  drawArm(ctx, coatLook, -1.2, -3.78 + dy, rig.leftArm, -1, dy, longSleeves);
+  drawArm(ctx, coatLook, 1.2, -3.78 + dy, rig.rightArm, 1, dy, longSleeves);
 
   // 手提购物袋
   if (look.bag === 'shopper' && pose !== 'cheer') {
@@ -472,18 +767,34 @@ function paintPerson(
     drawShoppingBag(ctx, look.bagColor, hand.handX + 0.1, hand.handY + dy + 0.22);
   }
 
-  // 6) 头、头发、帽子
-  drawHead(ctx, look, dy);
+  // 围巾（雪天，压在衣领上、头部之前）
+  if (look.gear === 'winter_hat') drawScarf(ctx, look, dy);
+
+  // 头部略向前探，水平翻转时发型、帽子和身体一起转向。
+  ctx.translate(0.24, 0);
+  drawHead(ctx, coatLook, dy, facingAway);
+  ctx.translate(-0.24, 0);
+
+  // 雨伞 / 遮阳伞：举在头顶，伞柄落在左手位置
+  if (brolly) drawBrolly(ctx, look, dy);
 }
 
 export function drawPedestrianSprite(
   ctx: CanvasRenderingContext2D,
   look: PedestrianLook,
-  pose: PedestrianPose
+  pose: PedestrianPose,
+  facingAway = false
 ): void {
-  const key = `ped|${pose}|${look.skin}|${look.shirt}|${look.pants}|${look.hair}|${look.hairVariant}|${look.hasHat ? look.hatColor : '-'}|${look.bag}|${look.bag === 'none' ? '-' : look.bagColor}`;
-  const sprite: CachedSprite = getSprite(key, PERSON_SPRITE_WIDTH, PERSON_SPRITE_HEIGHT, (c) =>
-    paintPerson(c, look, pose)
+  const brolly = look.gear === 'umbrella' || look.gear === 'parasol';
+  const gearKey = look.gear === 'none' ? '-' : `${look.gear}:${look.gearColor}:${look.gearColor2}`;
+  const key = `ped|${facingAway ? 'back' : 'front'}|${pose}|${look.skin}|${look.shirt}|${look.pants}|${look.hair}|${look.hairVariant}|${look.hasHat ? look.hatColor : '-'}|${look.bag}|${look.bag === 'none' ? '-' : look.bagColor}|${gearKey}`;
+  // 打伞需要更高的画布给伞面留空间；毛线帽的绒球也要高一点
+  const spriteWidth = brolly ? BROLLY_SPRITE_WIDTH : PERSON_SPRITE_WIDTH;
+  const spriteHeight = brolly
+    ? BROLLY_SPRITE_HEIGHT
+    : look.gear === 'winter_hat' ? WINTER_HAT_SPRITE_HEIGHT : PERSON_SPRITE_HEIGHT;
+  const sprite: CachedSprite = getSprite(key, spriteWidth, spriteHeight, (c) =>
+    paintPerson(c, look, pose, facingAway)
   );
   drawSprite(ctx, sprite);
 }

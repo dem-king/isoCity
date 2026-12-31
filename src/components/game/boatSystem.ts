@@ -1,3 +1,4 @@
+import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { Boat, TourWaypoint, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
@@ -87,10 +88,10 @@ export function useBoatSystem(
     const maxBoats = Math.min(maxBoatsLimit, Math.floor(docks.length * boatsPerDock));
     
     // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 1.5 : 2;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // Spawn timer
-    boatSpawnTimerRef.current -= delta;
+    boatSpawnTimerRef.current -= delta * speedMultiplier;
     if (boatsRef.current.length < maxBoats && boatSpawnTimerRef.current <= 0) {
       // Pick a random dock as home base
       const homeDock = docks[Math.floor(Math.random() * docks.length)];
@@ -147,9 +148,7 @@ export function useBoatSystem(
     }
 
     // Update existing boats
-    const updatedBoats: Boat[] = [];
-    
-    for (const boat of boatsRef.current) {
+    boatsRef.current = boatsRef.current.filter((boat) => {
       boat.age += delta;
       
       // Update wake particles (similar to contrails) - shorter on mobile
@@ -225,7 +224,7 @@ export function useBoatSystem(
           
           // Safety: remove boats that have been touring too long (stuck)
           if (boat.age > 120) {
-            continue;
+            return false;
           }
           break;
         }
@@ -252,7 +251,7 @@ export function useBoatSystem(
           
           // Safety: remove boats that have been sailing too long (stuck)
           if (boat.age > 60) {
-            continue;
+            return false;
           }
           break;
         }
@@ -319,7 +318,7 @@ export function useBoatSystem(
       if (boat.state !== 'docked') {
         if (!isOverWaterCallback(nextX, nextY)) {
           // Next position would be on land - remove the boat
-          continue;
+          return false;
         }
         
         // Update position
@@ -343,10 +342,8 @@ export function useBoatSystem(
         }
       }
       
-      updatedBoats.push(boat);
-    }
-    
-    boatsRef.current = updatedBoats;
+      return true;
+    });
   }, [worldStateRef, boatsRef, boatIdRef, boatSpawnTimerRef, findMarinasAndPiersCallback, findAdjacentWaterTileCallback, isOverWaterCallback, generateTourWaypointsCallback, isMobile]);
 
   // Draw boats with wakes
@@ -515,7 +512,7 @@ export function useBoatSystem(
     }
     
     ctx.restore();
-  }, [worldStateRef, boatsRef, visualHour]);
+  }, [worldStateRef, boatsRef, visualHour, isMobile]);
 
   return {
     updateBoats,

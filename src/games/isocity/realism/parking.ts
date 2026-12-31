@@ -289,6 +289,8 @@ export interface ParkingLayerResult {
   parkAndRideByFlat: Uint8Array;
   /** 目的地附近是否有自行车停放点 */
   bikeParkingByFlat: Uint8Array;
+  /** 住宅自有车位率（≈拥车率）：小住宅 0.85 / 中密度 0.42 / 高层 0.24；非住宅格为 0 */
+  homeCarShareByFlat: Float32Array;
 }
 
 interface LotRuntime {
@@ -329,6 +331,7 @@ export function runParkingLayer(
   const searchMinutesByFlat = new Float32Array(total);
   const parkAndRideByFlat = new Uint8Array(total);
   const bikeParkingByFlat = new Uint8Array(total);
+  const homeCarShareByFlat = new Float32Array(total);
   const baseSearch = config.modeChoice.carParkingMinutes;
   for (let i = 0; i < total; i++) {
     stress[i] = -1;
@@ -384,6 +387,10 @@ export function runParkingLayer(
       const pop = b.population || 0;
       const jobs = b.jobs || 0;
       if (pop <= 0 && jobs <= 0) continue;
+      // 住宅自有车位率（≈拥车率）：供交通层做「有没有车」约束
+      if (pop > 0) {
+        homeCarShareByFlat[y * size + x] = residentialSelfShare(pop);
+      }
       const demand = buildingParkingDemand(type, pop, jobs, clock.hour, weekend, config);
       if (demand.publicDemand > 0.01) {
         const flat = y * size + x;
@@ -564,6 +571,7 @@ export function runParkingLayer(
     searchMinutesByFlat,
     parkAndRideByFlat,
     bikeParkingByFlat,
+    homeCarShareByFlat,
   };
 }
 

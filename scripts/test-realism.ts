@@ -1,5 +1,8 @@
 // 写实化改造自测脚本（esbuild 打包后在 Node 中运行）：
 // node_modules/.bin/esbuild scripts/test-realism.ts --bundle --platform=node --format=cjs --alias:@=./src --outfile=scripts/.tmp-realism-test.cjs && node scripts/.tmp-realism-test.cjs
+import './test-traffic-regressions';
+import './test-vehicle-regressions';
+import type { Trip } from '@/games/isocity/types/realism';
 import { createInitialGameState, simulateTick, START_YEAR } from '@/lib/simulation';
 import { INFINITE_MONEY } from '@/lib/money';
 import { resolveRealismConfig, departureProbability, TICKS_PER_DAY, TICK_MINUTES } from '@/games/isocity/config/realism';
@@ -25,12 +28,30 @@ import { LANDMARK_DEFINITIONS } from '@/games/isocity/types/landmarks';
 import {
   applyCrimeOutcomes,
   clearCrimeOutcomes,
+  crimeActivityBias,
   crimeTimeOfDayFactor,
   drainCrimeOutcomes,
   isPoliceStationOperational,
   policeSceneSeconds,
   reportCrimeOutcome,
 } from '@/games/isocity/realism/crimeWatch';
+import {
+  ambientPedestrianFactor,
+  ambientVehicleFactor,
+  segmentSpeedRatio,
+} from '@/games/isocity/realism/ambient';
+import {
+  accidentSceneSeconds,
+  accidentSpawnChance,
+  applyAccidentOutcomes,
+  drainAccidentOutcomes,
+  reportAccidentOutcome,
+  clearAccidentOutcomes,
+} from '@/games/isocity/realism/accidents';
+import { randomFireIgniteChance } from '@/games/isocity/realism/fireCombat';
+import { windVector } from '@/games/isocity/realism/services';
+import { speedMultiplierFor } from '@/components/game/speedMultiplier';
+import { approachCount } from '@/lib/simulation';
 
 let pass = 0;
 let fail = 0;
@@ -328,7 +349,247 @@ console.log('8) 真实 tick：交通层生成 trip 并反馈拥堵');
   // 封主干道：把 y=4 中间某段变 water? 改为断头路 (移走部分 road) → 新 trip 应绕行或改方式
   for (let x = 6; x <= 9; x++) grid[4][x] = makeTile('grass');
   const rBlocked = runTrafficLayer(cur, grid, computeClock(2026, 1, 7, 40), cfg);
-  check('封路后交通层仍可运行（自动改道/改方式）', rBlocked.trips.length >= 0 && Object.keys(rBlocked.roadStates).length > 0);
+  check('封路后在途车辆不穿越拆除的路段', Object.keys(rBlocked.roadStates).length > 0 &&
+    rBlocked.trips.every(t => t.mode !== 'car' || t.departTick > 40 ||
+      t.path?.slice(Math.floor(t.pathIndex ?? 0)).every(p => grid[p.y][p.x].building.type === 'road')));
+}
+
+console.log('8b) 出行链闭环：返程行程与夜间目的地分布');
+{
+  const size = 16;
+  const grid = makeGrid(size);
+  for (let x = 0; x < size; x++) grid[4][x] = makeTile('road');
+  for (let x = 0; x < size; x++) grid[8][x] = makeTile('road');
+  for (let y = 0; y < size; y++) { grid[y][0] = makeTile('road'); grid[y][15] = makeTile('road'); }
+  for (let i = 0; i < 8; i++) {
+    grid[3][2 + i] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 60 } });
+    grid[9][2 + i] = makeTile('office_high', { building: { ...makeTile('office_high').building, jobs: 80 } });
+  }
+  const cfg = resolveRealismConfig();
+  const mkBase = (tick: number): any => {
+    const s: any = createInitialGameState(50, 'Loop');
+    s.gridSize = size; s.grid = grid;
+    s.clock = computeClock(2026, 1, 7, tick); s.tick = tick;
+    s.stats.population = 480; s.stats.jobs = 640;
+    return s;
+  };
+
+  // 早高峰出发 → 到达后调度「回家」返程 → 返程最终到达（从行程表消失）
+  let cur: any = { ...mkBase(33), trips: [], roadStates: {} };
+  let returnId: number | null = null;
+  let maxTrips = 0;
+  for (let tick = 33; tick < 33 + 140; tick++) {
+    const c2 = computeClock(2026, 1, 7, tick);
+    const r = runTrafficLayer(cur, grid, c2, cfg);
+    cur = { ...cur, trips: r.trips, roadStates: r.roadStates };
+    maxTrips = Math.max(maxTrips, r.trips.length);
+    if (returnId === null) {
+      const home = r.trips.find((t) => t.destType === 'home');
+      if (home) returnId = home.id;
+    }
+  }
+  check('出现 destType=home 的返程行程', returnId !== null, { maxTrips });
+  check('返程行程最终到达（行程表中消失；本规模无截断）', returnId !== null && !(cur.trips as Trip[]).some((t) => t.id === returnId), { tripsLeft: cur.trips.length });
+  check('140 tick 内行程规模有界（闭环不无限增殖）', maxTrips <= cfg.maxActiveTrips, { maxTrips, cap: cfg.maxActiveTrips });
+
+  // 深夜（凌晨 2-5 点，周四）绝无上学出行
+  let nightSchool = 0;
+  let nightCur: any = { ...mkBase(10), trips: [], roadStates: {} };
+  for (let tick = 10; tick < 24; tick++) {
+    const c2 = computeClock(2026, 1, 8, tick); // 周四凌晨
+    const r = runTrafficLayer(nightCur, grid, c2, cfg);
+    nightCur = { ...nightCur, trips: r.trips, roadStates: r.roadStates };
+    nightSchool += r.trips.filter((t) => t.destType === 'school').length;
+  }
+  check('深夜生成的出行中没有上学目的地', nightSchool === 0, { nightSchool });
+}
+
+console.log('8c) 事故模型 / 治安活动度 / 环境活跃度');
+{
+  check('事故概率：暴雨 > 晴天', accidentSpawnChance(8, 'storm', 1) > accidentSpawnChance(8, 'clear', 1));
+  check('事故概率：早高峰 > 深夜', accidentSpawnChance(8, 'clear', 1) > accidentSpawnChance(3, 'clear', 0.2));
+  check('事故概率：拥堵放大事故率', accidentSpawnChance(8, 'clear', 2) > accidentSpawnChance(8, 'clear', 0.2));
+  check('事故处置时长：严重 > 轻微', accidentSceneSeconds('serious') > accidentSceneSeconds('minor'));
+  check('治安活动度：商业白天高危、深夜低危', crimeActivityBias(0, 100, true, 12) > crimeActivityBias(0, 100, true, 2) * 3, { day: crimeActivityBias(0, 100, true, 12), night: crimeActivityBias(0, 100, true, 2) });
+  check('治安活动度：住宅深夜高危', crimeActivityBias(80, 0, false, 23) >= 1.4);
+  check('治安活动度：办公深夜几乎不发案', crimeActivityBias(0, 100, false, 2) <= 0.3);
+  check('环境活跃度：凌晨远低于早高峰', ambientVehicleFactor(3, false, 'clear') < ambientVehicleFactor(8, false, 'clear') * 0.25);
+  check('环境活跃度：暴雨行人骤减', ambientPedestrianFactor(12, false, 'storm') < ambientPedestrianFactor(12, false, 'clear') * 0.2);
+  check('拥堵系数：无数据为 1、深度拥堵下限 0.3', segmentSpeedRatio(null, 1, 1) === 1 && segmentSpeedRatio({ '1,1': { speed: 0.1, freeSpeed: 1 } } as any, 1, 1) === 0.3);
+}
+
+console.log('8d) 速度倍率统一 / 渐进迁入 / 事故结算');
+{
+  check('速度倍率表：0/1/2/3 → 0/1/2/4（与模拟层 speedIntervalMs 对齐）',
+    speedMultiplierFor(0) === 0 && speedMultiplierFor(1) === 1 && speedMultiplierFor(2) === 2 && speedMultiplierFor(3) === 4);
+  check('渐进迁入：逐步逼近且最终贴合（不卡在取整边界）', (() => {
+    // 200 步后必须精确贴合 100（不卡死）
+    let pop = 0;
+    for (let i = 0; i < 200; i++) pop = approachCount(pop, 100, 0.035);
+    // 前 30 步应处于渐进过程（>0 且未满员）
+    let p2 = 0;
+    for (let i = 0; i < 30; i++) p2 = approachCount(p2, 100, 0.035);
+    return pop === 100 && p2 > 0 && p2 < 100;
+  })());
+  check('渐进迁入：目标下降（断电）时逐步流失', (() => {
+    let pop = 100;
+    for (let i = 0; i < 60; i++) pop = approachCount(pop, 20, 0.035);
+    return pop === 20;
+  })());
+  // 事故结算登记表
+  clearAccidentOutcomes();
+  reportAccidentOutcome({ kind: 'handled', severity: 'serious', x: 1, y: 2, responseSeconds: 12 });
+  reportAccidentOutcome({ kind: 'self_cleared', severity: 'minor', x: 3, y: 4 });
+  const drained = drainAccidentOutcomes();
+  check('事故结算：上报 → drain 取出全部', drained.length === 2 && drainAccidentOutcomes().length === 0);
+  const applied = applyAccidentOutcomes(drained, 0);
+  const appliedAgain = applyAccidentOutcomes([{ kind: 'self_cleared', severity: 'serious', x: 0, y: 0 }], 0);
+  check('事故压力：处置 < 未送医（同等严重度）',
+    applied.pressure < appliedAgain.pressure && applied.handled > 0 && applied.total === 3,
+    { handled: applied.pressure, self: appliedAgain.pressure });
+  check('事故压力有上限', applyAccidentOutcomes([{ kind: 'self_cleared', severity: 'serious', x: 0, y: 0 }], 99.9).pressure <= 100);
+}
+
+console.log('8e) 货运 / 分类起火率 / 风向 / 热浪医疗 / 拥车率');
+{
+  check('分类起火率：化工厂 > 住宅', randomFireIgniteChance('chemical_plant', 10, 'summer') > randomFireIgniteChance('house_small', 10, 'summer') * 4);
+  check('分类起火率：冬季住宅 > 夏季住宅', randomFireIgniteChance('house_small', 10, 'winter') > randomFireIgniteChance('house_small', 10, 'summer'));
+  check('分类起火率：老楼 > 新楼（线路老化）', randomFireIgniteChance('house_small', 300, 'summer') > randomFireIgniteChance('house_small', 5, 'summer'));
+  const wv = windVector();
+  check('风向向量：单位长度（火灾蔓延加权基准）', Math.abs(Math.hypot(wv.x, wv.y) - 1) < 1e-6, { x: wv.x, y: wv.y });
+  // 热浪医疗负载（道路网连接医院与住宅，等时圈沿路计算）
+  {
+    const size = 10;
+    const grid = makeGrid(size);
+    grid[4][4] = makeTile('hospital');
+    grid[2][2] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 500 } });
+    for (let x = 0; x < size; x++) if (x !== 4) grid[4][x] = makeTile('road');
+    for (let y = 0; y < size; y++) if (y !== 2) grid[y][2] = makeTile('road');
+    const cfg = resolveRealismConfig();
+    const heatClock = { ...computeClock(2026, 7, 15, 48), weather: 'heatwave' as const };
+    const heat = computeServiceNodes(grid, size, {}, heatClock, cfg); // 热浪
+    const health = heat.find((n) => n.type === 'health');
+    check('热浪医疗负载：医院 η 下降（负载×1.15）', !!health && Math.abs((health.load ?? 0) - 500 * 1.15) < 1, { load: health?.load });
+    const normal = computeServiceNodes(grid, size, {}, { ...computeClock(2026, 7, 15, 48), weather: 'clear' as const }, cfg);
+    const health2 = normal.find((n) => n.type === 'health');
+    check('非热浪时医疗负载正常', !!health2 && Math.abs((health2.load ?? 0) - 500) < 1, { load: health2?.load });
+  }
+}
+
+console.log('8f) 货运 OD：仓库 → 商业/工业配送行程');
+{
+  const size = 16;
+  const grid = makeGrid(size);
+  for (let x = 0; x < size; x++) grid[4][x] = makeTile('road');
+  for (let x = 0; x < size; x++) grid[8][x] = makeTile('road');
+  for (let y = 0; y < size; y++) { grid[y][0] = makeTile('road'); grid[y][15] = makeTile('road'); }
+  // 住宅 + 仓库 + 商业 + 工业
+  for (let i = 0; i < 6; i++) {
+    grid[3][2 + i] = makeTile('house_small', { building: { ...makeTile('house_small').building, population: 60 } });
+    grid[9][2 + i] = makeTile('shop_small', { building: { ...makeTile('shop_small').building, jobs: 40 } });
+    grid[11][6] = makeTile('warehouse', { building: { ...makeTile('warehouse').building, jobs: 60 } });
+    grid[12][9] = makeTile('factory_medium', { building: { ...makeTile('factory_medium').building, jobs: 80 } });
+  }
+  const cfg = resolveRealismConfig();
+  // 上午 9 点（配送时段）：多 tick 生成应出现 freight 行程
+  let cur: any = null;
+  let freightTrips = 0;
+  for (let tick = 36; tick < 44; tick++) {
+    const base: any = createInitialGameState(50, 'Freight');
+    base.gridSize = size; base.grid = grid;
+    base.clock = computeClock(2026, 1, 7, tick); base.tick = tick;
+    base.stats.population = 360; base.stats.jobs = 500;
+    const carry = cur ? { trips: cur.trips, roadStates: cur.roadStates } : { trips: [], roadStates: {} };
+    const r = runTrafficLayer({ ...base, ...carry } as any, grid, computeClock(2026, 1, 7, tick), cfg);
+    cur = r;
+    freightTrips += (r.trips as Trip[]).filter((t) => t.destType === 'freight' && t.freight === true).length;
+  }
+  check('配送时段出现 freight 行程（weight = carOccupancy，1 车 = 1 台车）',
+    freightTrips > 0 && (cur.trips as Trip[]).filter((t) => t.freight).every((t) => Math.abs((t.weight ?? 0) - cfg.carOccupancy) < 1e-9),
+    { freightTrips });
+  // 深夜 2 点：不应生成货运
+  let nightFreight = 0;
+  for (let tick = 8; tick < 16; tick++) {
+    const base: any = createInitialGameState(50, 'Freight');
+    base.gridSize = size; base.grid = grid;
+    base.clock = computeClock(2026, 1, 7, tick); base.tick = tick;
+    base.stats.population = 360; base.stats.jobs = 500;
+    const r = runTrafficLayer({ ...base, trips: [], roadStates: {} } as any, grid, computeClock(2026, 1, 7, tick), cfg);
+    nightFreight += r.trips.filter((t) => t.destType === 'freight').length;
+  }
+  check('深夜不生成货运行程', nightFreight === 0, { nightFreight });
+}
+
+console.log('8f) 断供、火势、事故结算与天气开关');
+{
+  function makeCity(tick: number) {
+    const city = createInitialGameState(50, '回归验证');
+    city.gridSize = 12;
+    city.grid = makeGrid(city.gridSize);
+    city.tick = tick;
+    city.year = 2026;
+    city.month = 1;
+    city.day = 30;
+    city.clock = computeClock(city.year, city.month, city.day, tick);
+    city.disastersEnabled = false;
+    city.grid[5][5].zone = 'residential';
+    Object.assign(city.grid[5][5].building, { type: 'house_medium', population: 12 });
+    city.grid[4][5].building.type = 'road';
+    return city;
+  }
+  let city = makeCity(48);
+  Object.assign(city.grid[7][7].building, { type: 'hospital', jobs: 25 });
+  for (let i = 0; i < 200; i++) city = simulateTick(city);
+  check('医院断水断电后岗位归零，不停在 10', city.grid[7][7].building.jobs === 0, city.stats.jobs);
+
+  const windCity = makeCity(95);
+  windCity.disastersEnabled = true;
+  for (const x of [4, 5, 6]) {
+    windCity.grid[5][x].zone = 'residential';
+    Object.assign(windCity.grid[5][x].building, { type: 'house_small', population: 3, onFire: x === 5 });
+  }
+  const originalRandom = Math.random;
+  try {
+    Math.random = () => 0.005; // 介于逆风和顺风两种蔓延概率之间
+    const result = simulateTick(windCity);
+    check('风向 x 分量为正时火势只向右侧住宅蔓延',
+      result.grid[5][6].building.onFire && !result.grid[5][4].building.onFire);
+  } finally {
+    Math.random = originalRandom;
+  }
+  const end = makeCity(95);
+  const normal = simulateTick(structuredClone(end));
+  end.realismMetrics.accidentPressure = 100;
+  const stressed = simulateTick(end);
+  check('日结后的空间满意度保留事故压力扣分，月度年鉴与最终幸福度一致',
+    stressed.stats.happiness < normal.stats.happiness - 7 &&
+    stressed.yearbook[0].satisfaction === Math.round(stressed.stats.happiness));
+
+  const weatherCity = makeCity(54);
+  weatherCity.realism.features.weather = false;
+  weatherCity.clock.weather = 'heatwave';
+  const disabled = simulateTick(structuredClone(weatherCity));
+  weatherCity.clock.weather = 'clear';
+  const clear = simulateTick(structuredClone(weatherCity));
+  check('天气关闭后前一帧的热浪不影响幸福度', approx(disabled.stats.happiness, clear.stats.happiness));
+  weatherCity.realism.features.weather = true;
+  weatherCity.clock.weather = 'heatwave';
+  const updated = simulateTick(weatherCity);
+  check('天气开启后使用当步多云，旧热浪不扣分', updated.clock.weather === 'cloudy' &&
+    approx(updated.stats.happiness, clear.stats.happiness));
+
+  clearAccidentOutcomes();
+  reportAccidentOutcome({ kind: 'handled', severity: 'serious', x: 5, y: 4, responseSeconds: 18 });
+  const saved = simulateTick(makeCity(94));
+  reportAccidentOutcome({ kind: 'handled', severity: 'minor', x: 5, y: 4, responseSeconds: 10 });
+  reportAccidentOutcome({ kind: 'self_cleared', severity: 'minor', x: 5, y: 4 });
+  const monthly = simulateTick(migrateGameState(JSON.parse(JSON.stringify(saved))));
+  const entry = monthly.yearbook[0];
+  check('跨存档交通事故按严重度加权，救护耗时按实际处置次数平均，独立于火灾',
+    entry.accidents === 4 && entry.accidentsHandled === 3 && entry.avgAmbulanceSeconds === 14 &&
+    entry.incidents === 0 && entry.avgResponseMin === 0, entry);
+  check('月初重置交通事故与救护耗时', monthly.realismMetrics.monthAccidents === 0 &&
+    monthly.realismMetrics.monthAmbulanceSeconds === 0 && monthly.realismMetrics.monthAmbulanceCount === 0);
 }
 
 console.log('9) 城市级烟测：random city 240 tick 性能与不变量');

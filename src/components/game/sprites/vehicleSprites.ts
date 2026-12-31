@@ -452,6 +452,14 @@ const EMERGENCY_SPECS: Record<EmergencyVehicleType, EmergencySpec> = {
       { x: 5.82, y: 1.12, color: '#ff6a3b' },
     ],
   },
+  ambulance: {
+    width: 24,
+    height: 14,
+    lamps: [
+      { x: 3.6, y: -1.05, color: '#ff3b3b' },
+      { x: 3.6, y: 1.05, color: '#ff9f3b' },
+    ],
+  },
 };
 
 function paintPoliceCar(ctx: CanvasRenderingContext2D): void {
@@ -540,6 +548,148 @@ function paintPoliceCar(ctx: CanvasRenderingContext2D): void {
   ctx.fillStyle = '#212a35';
   ctx.beginPath();
   ctx.roundRect(BL / 2 - 0.06, -1.95, 0.52, 3.9, 0.22);
+  ctx.fill();
+
+  drawVehicleLights(ctx, BL / 2, half, 1.05);
+}
+
+/**
+ * 厢式配送货车精灵（货运演出：仓库 → 商业/工业）。
+ * 调用方已完成 translate + rotate（车头朝 +x）。
+ */
+export function drawTruckSprite(ctx: CanvasRenderingContext2D, color: string): void {
+  const BL = 12.4;
+  const half = 3.0;
+
+  drawGroundShadow(ctx, 0.5, 1.15, BL * 0.55, half + 1.3);
+  drawWheels(ctx, [BL * 0.32, -BL * 0.3], half, 2.5, 1.4, 0.8);
+
+  // 货箱（后 2/3）
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(-BL / 2, -half + 0.15, BL * 0.62, (half - 0.15) * 2, 0.7);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.5;
+  ctx.stroke();
+  // 货箱门缝
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.lineWidth = 0.3;
+  ctx.beginPath();
+  ctx.moveTo(-BL / 2 + BL * 0.2, -half + 0.5);
+  ctx.lineTo(-BL / 2 + BL * 0.2, half - 0.5);
+  ctx.stroke();
+
+  // 驾驶室（前 1/3）
+  ctx.fillStyle = '#e8ecf1';
+  ctx.beginPath();
+  ctx.roundRect(-BL / 2 + BL * 0.64, -half + 0.3, BL * 0.33, (half - 0.3) * 2, 0.85);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.5;
+  ctx.stroke();
+
+  // 挡风玻璃
+  const glassX = -BL / 2 + BL * 0.78;
+  ctx.fillStyle = createGlassGradient(ctx, glassX, -half + 0.55, glassX + 1.1, half - 0.55);
+  ctx.beginPath();
+  ctx.roundRect(glassX, -half + 0.55, 1.15, (half - 0.55) * 2, 0.45);
+  ctx.fill();
+
+  // 车灯
+  drawVehicleLights(ctx, BL / 2, half, 0.9);
+}
+
+function paintAmbulance(ctx: CanvasRenderingContext2D): void {
+  const BL = 15.6;
+  const half = 3.1;
+  const bodyColor = '#f4f6f8';
+
+  drawGroundShadow(ctx, 0.5, 1.25, BL * 0.56, half + 1.7);
+  drawWheels(ctx, [BL * 0.28, -BL * 0.22], half, 2.8, 1.55, 0.9);
+
+  // 白色厢式车身
+  ctx.fillStyle = createBodyGradient(ctx, bodyColor, half);
+  ctx.beginPath();
+  ctx.roundRect(-BL / 2, -half, BL, half * 2, 1.05);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.55;
+  ctx.stroke();
+
+  // 红色腰线（急救涂装）
+  ctx.fillStyle = '#d63a2e';
+  ctx.beginPath();
+  ctx.roundRect(-BL / 2 + 0.6, half - 1.0, BL - 3.0, 0.62, 0.26);
+  ctx.roundRect(-BL / 2 + 0.6, -half + 0.4, BL - 3.0, 0.62, 0.26);
+  ctx.fill();
+
+  // 后部医疗舱顶盖 + 红十字
+  const boxRear = -BL / 2 + 0.65;
+  const boxFront = 2.5;
+  ctx.fillStyle = createBodyGradient(ctx, shadeColor(bodyColor, 0.14), half - 0.68);
+  ctx.beginPath();
+  ctx.roundRect(boxRear, -(half - 0.68), boxFront - boxRear, (half - 0.68) * 2, 0.85);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.4;
+  ctx.stroke();
+  ctx.fillStyle = '#d63a2e';
+  ctx.beginPath();
+  ctx.roundRect(-1.05, -1.1, 2.1, 2.2, 0.32);
+  ctx.roundRect(-1.6, -0.55, 3.2, 1.1, 0.32);
+  ctx.fill();
+
+  // 车顶警灯条（红 + 橙）
+  ctx.fillStyle = '#1b2430';
+  ctx.beginPath();
+  ctx.roundRect(3.15, -2.2, 0.9, 4.4, 0.5);
+  ctx.fill();
+  ctx.fillStyle = '#b22c2c';
+  ctx.beginPath();
+  ctx.roundRect(3.3, -1.95, 0.62, 1.75, 0.3);
+  ctx.fill();
+  ctx.fillStyle = '#c96a1e';
+  ctx.beginPath();
+  ctx.roundRect(3.3, 0.2, 0.62, 1.75, 0.3);
+  ctx.fill();
+
+  // 驾驶室顶盖
+  ctx.fillStyle = createBodyGradient(ctx, shadeColor(bodyColor, 0.18), 2.5);
+  ctx.beginPath();
+  ctx.roundRect(4.35, -2.5, 2.6, 5.0, 0.7);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.4;
+  ctx.stroke();
+
+  // 前挡风玻璃
+  ctx.fillStyle = createGlassGradient(ctx, 6.35, -2.75, 7.6, 2.75);
+  ctx.beginPath();
+  ctx.roundRect(6.35, -2.75, 1.25, 5.5, 0.6);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.4;
+  ctx.stroke();
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(6.35, -2.75, 1.25, 5.5, 0.6);
+  ctx.clip();
+  drawGlassStreak(ctx, 6.75, -2.75, 2.75);
+  ctx.restore();
+
+  // 后视镜
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = '#2f3844';
+    ctx.beginPath();
+    ctx.roundRect(6.6, side > 0 ? half + 0.02 : -half - 0.7, 0.9, 0.65, 0.26);
+    ctx.fill();
+  }
+
+  // 前保险杠
+  ctx.fillStyle = '#2f3a46';
+  ctx.beginPath();
+  ctx.roundRect(BL / 2 - 0.5, -2.75, 0.58, 5.5, 0.28);
   ctx.fill();
 
   drawVehicleLights(ctx, BL / 2, half, 1.05);
@@ -698,6 +848,7 @@ export function drawEmergencyVehicleSprite(
   const spec = EMERGENCY_SPECS[type];
   const sprite: CachedSprite = getSprite(`emergency|${type}`, spec.width, spec.height, (c) => {
     if (type === 'fire_truck') paintFireTruck(c);
+    else if (type === 'ambulance') paintAmbulance(c);
     else paintPoliceCar(c);
   });
   drawSprite(ctx, sprite);
@@ -751,289 +902,397 @@ const EBIKE_LOOKS: EBikeLook[] = [
   { body: '#94a3b8', shirt: '#33383f', pants: '#5b6470', helmet: '#111827', skin: '#c68642', hasBox: false, box: '#f2b63c' },
 ];
 
-/** 绘制车轮：深色轮胎 + 浅色轮圈 + 花鼓 */
-function drawBikeWheel(
+/**
+ * 俯视车轮：轮胎是竖直立着的圆盘，从正上方只能看到贴地的一段窄胎面。
+ * 因此不再画成完整的圆（那是侧视图的轮子，俯视下会像整辆车横躺在地上），
+ * 只画前/后各一段窄条，并在胎顶加受光高光表现轮胎的圆弧截面。
+ */
+function drawTireStrip(
   ctx: CanvasRenderingContext2D,
   x: number,
-  radius: number,
-  tireWidth: number
+  length: number,
+  width: number
 ): void {
-  ctx.strokeStyle = '#1c2430';
-  ctx.lineWidth = tireWidth;
+  const r = width / 2;
+  ctx.fillStyle = '#1c2430';
   ctx.beginPath();
-  ctx.arc(x, 0, radius, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#9aa6b5';
-  ctx.lineWidth = tireWidth * 0.38;
+  ctx.roundRect(x, -r, length, width, r);
+  ctx.fill();
+  // 胎顶受光面（上侧亮、下侧暗，与车身明暗方向一致）
+  ctx.fillStyle = '#3a4757';
   ctx.beginPath();
-  ctx.arc(x, 0, radius * 0.66, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.fillStyle = '#3b4756';
+  ctx.roundRect(x + r * 0.55, -r + width * 0.2, length - r * 1.1, width * 0.3, width * 0.15);
+  ctx.fill();
+  // 贴地背光边
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
   ctx.beginPath();
-  ctx.arc(x, 0, radius * 0.24, 0, Math.PI * 2);
+  ctx.roundRect(x + r * 0.55, r - width * 0.3, length - r * 1.1, width * 0.24, width * 0.12);
   ctx.fill();
 }
 
-function paintBike(ctx: CanvasRenderingContext2D, look: BikeLook): void {
-  // 投影
-  drawGroundShadow(ctx, 0.3, 1.0, 5.9, 2.7);
-
-  // 车轮
-  drawBikeWheel(ctx, -3.6, 1.78, 0.9);
-  drawBikeWheel(ctx, 3.6, 1.78, 0.9);
-
-  // 车架（彩色主梁 + 座管）
-  ctx.strokeStyle = look.frame;
-  ctx.lineWidth = 1.05;
-  ctx.beginPath();
-  ctx.moveTo(-3.6, 0);
-  ctx.lineTo(2.5, 0);
-  ctx.moveTo(-2.1, 0);
-  ctx.lineTo(-0.2, 0);
-  ctx.stroke();
-  // 前叉与把立
-  ctx.strokeStyle = '#2f3947';
-  ctx.lineWidth = 0.78;
-  ctx.beginPath();
-  ctx.moveTo(2.5, 0);
-  ctx.lineTo(3.6, 0);
-  ctx.stroke();
-
-  // 车把
+/** 俯视车把：横跨车身的深色横把 + 两端把套高光 + 中央立管卡箍 */
+function drawHandlebar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  halfWidth: number,
+  thickness: number
+): void {
   ctx.fillStyle = '#1f2733';
   ctx.beginPath();
-  ctx.roundRect(2.15, -2.25, 0.8, 4.5, 0.38);
+  ctx.roundRect(x, -halfWidth, thickness, halfWidth * 2, thickness / 2);
   ctx.fill();
-  // 车座
-  ctx.fillStyle = '#232a35';
+  // 把套高光（两端）
+  ctx.fillStyle = '#3d4a5c';
   ctx.beginPath();
-  ctx.roundRect(-2.95, -1.05, 1.85, 2.1, 0.75);
+  ctx.roundRect(x + thickness * 0.22, -halfWidth + 0.14, thickness * 0.34, 0.8, 0.16);
+  ctx.roundRect(x + thickness * 0.22, halfWidth - 0.94, thickness * 0.34, 0.8, 0.16);
   ctx.fill();
+  // 中央立管卡箍
+  ctx.fillStyle = '#2b3644';
+  ctx.beginPath();
+  ctx.roundRect(x - 0.14, -0.6, thickness + 0.28, 1.2, 0.34);
+  ctx.fill();
+}
 
-  // 骑手双腿（蹬车姿态）
-  ctx.strokeStyle = shadeColor(look.pants, -0.08);
-  ctx.lineWidth = 0.92;
+/** 俯视骑手头部：只露出盔顶 / 发顶，带通风槽与受光高光 */
+function drawRiderHead(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  look: { helmet: string | null; hair: string; skin: string }
+): void {
+  const r = 1.16;
+  ctx.fillStyle = look.helmet
+    ? createBodyGradient(ctx, look.helmet, r)
+    : createBodyGradient(ctx, look.hair, r);
   ctx.beginPath();
-  ctx.moveTo(-1.1, -0.55);
-  ctx.lineTo(-0.15, -1.05);
-  ctx.lineTo(0.35, -0.72);
-  ctx.moveTo(-1.1, 0.55);
-  ctx.lineTo(-0.15, 1.0);
-  ctx.lineTo(0.15, 1.35);
+  ctx.arc(x, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
+  ctx.lineWidth = 0.36;
   ctx.stroke();
-
-  // 骑手躯干
-  const torsoGradient = ctx.createLinearGradient(-2.2, -1.5, 1.0, 1.5);
-  torsoGradient.addColorStop(0, shadeColor(look.shirt, 0.24));
-  torsoGradient.addColorStop(1, shadeColor(look.shirt, -0.22));
-  ctx.fillStyle = torsoGradient;
+  if (look.helmet) {
+    // 头盔通风槽
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+    ctx.lineWidth = 0.26;
+    ctx.beginPath();
+    ctx.moveTo(x - 0.38, -0.5);
+    ctx.lineTo(x + 0.36, -0.4);
+    ctx.moveTo(x - 0.38, 0.5);
+    ctx.lineTo(x + 0.36, 0.4);
+    ctx.stroke();
+  } else {
+    // 没戴头盔：前额露出一小截皮肤
+    ctx.fillStyle = look.skin;
+    ctx.beginPath();
+    ctx.ellipse(x + r * 0.68, 0, r * 0.27, r * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // 顶部高光
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
   ctx.beginPath();
-  ctx.ellipse(-0.45, 0, 1.85, 1.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(x - 0.14, -0.44, 0.48, 0.24, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** 俯视骑手躯干：肩背的椭圆轮廓（上亮下暗 + 肩部受光） */
+function drawRiderTorso(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  shirt: string,
+  rx = 1.95,
+  ry = 1.74
+): void {
+  ctx.fillStyle = createBodyGradient(ctx, shirt, ry);
+  ctx.beginPath();
+  ctx.ellipse(x, 0, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
   ctx.lineWidth = 0.38;
   ctx.stroke();
-
-  // 骑手手臂（伸向车把）
-  ctx.strokeStyle = shadeColor(look.shirt, -0.12);
-  ctx.lineWidth = 0.82;
+  // 肩背受光面
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
   ctx.beginPath();
-  ctx.moveTo(0.55, -1.05);
-  ctx.lineTo(2.25, -1.65);
-  ctx.moveTo(0.55, 1.05);
-  ctx.lineTo(2.25, 1.65);
-  ctx.stroke();
-
-  // 头部
-  ctx.fillStyle = shadeColor(look.skin, -0.06);
-  ctx.beginPath();
-  ctx.arc(0.42, 0, 1.28, 0, Math.PI * 2);
+  ctx.ellipse(x + 0.1, -0.5, rx * 0.6, ry * 0.4, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.6)';
-  ctx.lineWidth = 0.36;
-  ctx.stroke();
+}
 
-  if (look.helmet) {
-    ctx.fillStyle = shadeColor(look.helmet, 0.05);
+/** 俯视骑手手臂：肩 → 肘（衣袖）→ 手（小臂肤色），双手握住车把两端 */
+function drawRiderArms(
+  ctx: CanvasRenderingContext2D,
+  shoulderX: number,
+  elbowX: number,
+  handX: number,
+  look: { shirt: string; skin: string }
+): void {
+  // 上臂（衣袖）
+  ctx.strokeStyle = shadeColor(look.shirt, -0.14);
+  ctx.lineWidth = 0.86;
+  ctx.beginPath();
+  ctx.moveTo(shoulderX, -1.18);
+  ctx.lineTo(elbowX, -1.72);
+  ctx.moveTo(shoulderX, 1.18);
+  ctx.lineTo(elbowX, 1.72);
+  ctx.stroke();
+  // 小臂（皮肤）
+  ctx.strokeStyle = shadeColor(look.skin, -0.04);
+  ctx.lineWidth = 0.72;
+  ctx.beginPath();
+  ctx.moveTo(elbowX, -1.72);
+  ctx.lineTo(handX, -1.98);
+  ctx.moveTo(elbowX, 1.72);
+  ctx.lineTo(handX, 1.98);
+  ctx.stroke();
+  // 握把的手
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = shadeColor(look.skin, 0.02);
     ctx.beginPath();
-    ctx.arc(0.34, 0, 1.34, 0, Math.PI * 2);
+    ctx.arc(handX + 0.08, side * 1.98, 0.44, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
-    ctx.lineWidth = 0.34;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
+    ctx.lineWidth = 0.24;
     ctx.stroke();
-    // 头盔高光
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.beginPath();
-    ctx.ellipse(0.05, -0.55, 0.55, 0.3, -0.5, 0, Math.PI * 2);
-    ctx.fill();
-  } else {
-    ctx.fillStyle = look.hair;
-    ctx.beginPath();
-    ctx.arc(0.3, 0, 1.32, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.beginPath();
-    ctx.ellipse(0.0, -0.55, 0.6, 0.32, -0.5, 0, Math.PI * 2);
-    ctx.fill();
   }
 }
 
-function paintEBike(ctx: CanvasRenderingContext2D, look: EBikeLook): void {
-  // 投影
-  drawGroundShadow(ctx, 0.4, 1.15, 7.2, 3.0);
-
-  // 后座外卖 / 储物箱（放在车尾，避开后轮，保证车轮可见）
-  if (look.hasBox) {
-    const boxGradient = ctx.createLinearGradient(0, -1.85, 0, 1.85);
-    boxGradient.addColorStop(0, shadeColor(look.box, 0.26));
-    boxGradient.addColorStop(1, shadeColor(look.box, -0.24));
-    ctx.fillStyle = boxGradient;
+/** 骑行雨披：俯视下罩住骑手肩背、双臂，下摆被风向后吹起盖过车尾（雨天/暴雨） */
+function drawRiderPoncho(
+  ctx: CanvasRenderingContext2D,
+  color: string,
+  headX: number,
+  tailX: number
+): void {
+  const frontX = headX + 2.35;
+  const tracePath = () => {
     ctx.beginPath();
-    ctx.roundRect(-7.9, -1.85, 2.3, 3.7, 0.6);
+    ctx.moveTo(frontX, -1.05);
+    ctx.quadraticCurveTo(frontX + 0.5, 0, frontX, 1.05);
+    ctx.quadraticCurveTo(frontX - 0.05, 2.4, headX + 0.55, 2.6);
+    ctx.quadraticCurveTo(headX - 1.75, 2.6, headX - 3.05, 1.68);
+    ctx.quadraticCurveTo(tailX + 0.55, 1.12, tailX, 0);
+    ctx.quadraticCurveTo(tailX + 0.55, -1.12, headX - 3.05, -1.68);
+    ctx.quadraticCurveTo(headX - 1.75, -2.6, headX + 0.55, -2.6);
+    ctx.quadraticCurveTo(frontX - 0.05, -2.4, frontX, -1.05);
+    ctx.closePath();
+  };
+
+  tracePath();
+  ctx.fillStyle = createBodyGradient(ctx, color, 2.6);
+  ctx.fill();
+
+  // 雨披褶皱与反光条（裁剪在雨披轮廓内）
+  ctx.save();
+  tracePath();
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+  ctx.lineWidth = 0.32;
+  ctx.beginPath();
+  ctx.moveTo(headX - 1.0, 0);
+  ctx.quadraticCurveTo(headX - 2.3, 0.16, tailX + 0.6, 0);
+  ctx.moveTo(headX - 1.15, -1.2);
+  ctx.quadraticCurveTo(headX - 2.15, -1.05, tailX + 0.95, -0.5);
+  ctx.moveTo(headX - 1.15, 1.2);
+  ctx.quadraticCurveTo(headX - 2.15, 1.05, tailX + 0.95, 0.5);
+  ctx.stroke();
+  // 背部反光条（V 形）
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+  ctx.lineWidth = 0.42;
+  ctx.beginPath();
+  ctx.moveTo(headX - 2.6, -1.45);
+  ctx.lineTo(headX - 1.9, 0);
+  ctx.lineTo(headX - 2.6, 1.45);
+  ctx.stroke();
+  ctx.restore();
+
+  tracePath();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
+  ctx.lineWidth = 0.4;
+  ctx.stroke();
+
+  // 兜帽（罩住头部，俯视只看到帽顶）
+  ctx.fillStyle = createBodyGradient(ctx, color, 1.62);
+  ctx.beginPath();
+  ctx.arc(headX, 0, 1.62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // 帽顶高光
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+  ctx.beginPath();
+  ctx.ellipse(headX - 0.18, -0.55, 0.66, 0.34, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function paintBike(ctx: CanvasRenderingContext2D, look: BikeLook, poncho: string | null = null): void {
+  // 1) 地面投影
+  drawGroundShadow(ctx, 0.35, 0.95, 5.5, 2.35);
+
+  // 2) 前后车轮：俯视只露出车把前方 / 车座后方贴地的一小段胎面
+  drawTireStrip(ctx, 3.55, 1.8, 1.15);
+  drawTireStrip(ctx, -5.4, 1.85, 1.15);
+
+  // 3) 车架（彩色主梁）：后上叉 + 下管，露在骑手身体前后两端
+  ctx.strokeStyle = look.frame;
+  ctx.lineWidth = 0.95;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-4.35, 0);
+  ctx.lineTo(-2.55, 0);
+  ctx.moveTo(0.35, 0);
+  ctx.lineTo(3.95, 0);
+  ctx.stroke();
+  // 前叉立管（连接车把）
+  ctx.strokeStyle = '#2f3947';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  ctx.moveTo(2.55, 0);
+  ctx.lineTo(3.3, 0);
+  ctx.stroke();
+
+  // 4) 车座（臀部后方露出一截）
+  ctx.fillStyle = '#232a35';
+  ctx.beginPath();
+  ctx.roundRect(-3.55, -0.7, 1.85, 1.4, 0.6);
+  ctx.fill();
+
+  // 5) 车把横杠（位于骑手前方）
+  drawHandlebar(ctx, 2.1, 2.25, 0.9);
+
+  // 6) 骑手双腿（一前一后的踩踏姿态，膝盖从躯干两侧探出）
+  ctx.strokeStyle = shadeColor(look.pants, -0.06);
+  ctx.lineWidth = 0.94;
+  ctx.beginPath();
+  ctx.moveTo(-1.25, -0.85);
+  ctx.quadraticCurveTo(-0.1, -1.58, 0.72, -1.44);
+  ctx.moveTo(-1.25, 0.85);
+  ctx.quadraticCurveTo(-0.35, 1.5, 0.32, 1.46);
+  ctx.stroke();
+
+  // 7) 骑手躯干（俯视肩背轮廓）
+  drawRiderTorso(ctx, -0.8, look.shirt);
+
+  // 8) 手臂伸向车把
+  drawRiderArms(ctx, 0.15, 1.55, 2.55, look);
+
+  // 9) 头部 / 头盔
+  drawRiderHead(ctx, 0.5, look);
+
+  // 10) 雨天雨披
+  if (poncho) drawRiderPoncho(ctx, poncho, 0.5, -5.0);
+}
+
+function paintEBike(ctx: CanvasRenderingContext2D, look: EBikeLook, poncho: string | null = null): void {
+  // 1) 地面投影
+  drawGroundShadow(ctx, 0.3, 1.0, 6.3, 2.45);
+
+  // 2) 后轮（带货箱时被箱子挡住）/ 前轮（探出前挡板）
+  if (!look.hasBox) drawTireStrip(ctx, -5.75, 1.85, 1.2);
+  drawTireStrip(ctx, 3.45, 1.95, 1.2);
+
+  // 3) 后座外卖 / 储物箱（俯视只看到箱盖）
+  if (look.hasBox) {
+    ctx.fillStyle = createBodyGradient(ctx, look.box, 1.82);
+    ctx.beginPath();
+    ctx.roundRect(-6.85, -1.82, 2.5, 3.64, 0.55);
     ctx.fill();
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
     ctx.lineWidth = 0.4;
     ctx.stroke();
-    // 箱盖缝与标签
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.32)';
-    ctx.lineWidth = 0.34;
+    // 箱盖内沿
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
     ctx.beginPath();
-    ctx.moveTo(-7.45, -1.85);
-    ctx.lineTo(-7.45, 1.85);
+    ctx.roundRect(-6.6, -1.58, 2.0, 3.16, 0.36);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+    ctx.lineWidth = 0.3;
     ctx.stroke();
+    // 箱盖标签
     ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
     ctx.beginPath();
-    ctx.roundRect(-7.25, -0.95, 0.7, 1.9, 0.2);
+    ctx.roundRect(-5.88, -0.95, 0.62, 1.9, 0.18);
     ctx.fill();
   }
 
-  // 车轮（前轮探出车头、后轮露在车尾，保证踏板车轮廓辨识度）
-  drawBikeWheel(ctx, -4.45, 1.75, 1.1);
-  drawBikeWheel(ctx, 3.65, 1.75, 1.1);
-
-  // 踏板车车身（小巧圆润外壳，不遮盖车轮）
-  const bodyGradient = ctx.createLinearGradient(0, -1.9, 0, 1.9);
-  bodyGradient.addColorStop(0, shadeColor(look.body, 0.22));
-  bodyGradient.addColorStop(0.5, look.body);
-  bodyGradient.addColorStop(1, shadeColor(look.body, -0.28));
-  ctx.fillStyle = bodyGradient;
+  // 4) 踏板车车身（俯视外壳，尾部在车座后方、车头在前挡板下）
+  ctx.fillStyle = createBodyGradient(ctx, look.body, 1.62);
   ctx.beginPath();
-  ctx.roundRect(-3.45, -1.9, 5.6, 3.8, 1.6);
+  ctx.roundRect(-4.35, -1.62, 7.55, 3.24, 1.35);
   ctx.fill();
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.68)';
   ctx.lineWidth = 0.42;
   ctx.stroke();
 
-  // 前护板（踏板区前罩）
-  ctx.fillStyle = shadeColor(look.body, -0.06);
+  // 踏板饰板（骑手脚踏区）
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
   ctx.beginPath();
-  ctx.roundRect(1.65, -1.55, 1.75, 3.1, 0.85);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
-  ctx.lineWidth = 0.34;
-  ctx.stroke();
-
-  // 踏板浅色饰板
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.beginPath();
-  ctx.roundRect(-1.55, -1.1, 2.7, 2.2, 0.5);
+  ctx.roundRect(-1.5, -1.12, 2.85, 2.24, 0.52);
   ctx.fill();
 
-  // 坐垫
-  ctx.fillStyle = '#232a35';
+  // 5) 前挡板（车头罩）
+  ctx.fillStyle = shadeColor(look.body, -0.08);
   ctx.beginPath();
-  ctx.roundRect(-3.1, -1.25, 2.0, 2.5, 0.85);
-  ctx.fill();
-
-  // 车把立柱与横把
-  ctx.fillStyle = '#1f2733';
-  ctx.beginPath();
-  ctx.roundRect(3.05, -1.7, 0.8, 3.4, 0.34);
-  ctx.fill();
-  ctx.fillStyle = '#36414e';
-  ctx.beginPath();
-  ctx.roundRect(3.55, -2.3, 0.65, 4.6, 0.3);
-  ctx.fill();
-
-  // 车头灯
-  ctx.fillStyle = '#fff6cf';
-  ctx.beginPath();
-  ctx.arc(4.55, 0, 0.45, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
-  ctx.lineWidth = 0.26;
-  ctx.stroke();
-
-  // 骑手双腿
-  ctx.strokeStyle = shadeColor(look.pants, -0.08);
-  ctx.lineWidth = 0.92;
-  ctx.beginPath();
-  ctx.moveTo(-1.05, -0.55);
-  ctx.lineTo(-0.15, -1.0);
-  ctx.lineTo(0.35, -0.7);
-  ctx.moveTo(-1.05, 0.55);
-  ctx.lineTo(-0.15, 0.95);
-  ctx.lineTo(0.14, 1.3);
-  ctx.stroke();
-
-  // 骑手躯干
-  const torsoGradient = ctx.createLinearGradient(-2.2, -1.5, 0.9, 1.5);
-  torsoGradient.addColorStop(0, shadeColor(look.shirt, 0.24));
-  torsoGradient.addColorStop(1, shadeColor(look.shirt, -0.22));
-  ctx.fillStyle = torsoGradient;
-  ctx.beginPath();
-  ctx.ellipse(-0.45, 0, 1.85, 1.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.62)';
-  ctx.lineWidth = 0.38;
-  ctx.stroke();
-
-  // 骑手手臂（伸向车把）
-  ctx.strokeStyle = shadeColor(look.shirt, -0.12);
-  ctx.lineWidth = 0.82;
-  ctx.beginPath();
-  ctx.moveTo(0.55, -1.02);
-  ctx.lineTo(2.75, -1.72);
-  ctx.moveTo(0.55, 1.02);
-  ctx.lineTo(2.75, 1.72);
-  ctx.stroke();
-
-  // 头部与头盔
-  ctx.fillStyle = shadeColor(look.skin, -0.06);
-  ctx.beginPath();
-  ctx.arc(0.42, 0, 1.28, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = shadeColor(look.helmet, 0.05);
-  ctx.beginPath();
-  ctx.arc(0.34, 0, 1.34, 0, Math.PI * 2);
+  ctx.roundRect(1.8, -1.78, 1.65, 3.56, 0.8);
   ctx.fill();
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
   ctx.lineWidth = 0.34;
   ctx.stroke();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+
+  // 6) 车把立管与横把
+  drawHandlebar(ctx, 2.5, 2.3, 0.9);
+
+  // 前大灯（车头最前端露出一点暖白灯罩）
+  ctx.fillStyle = '#fff6cf';
   ctx.beginPath();
-  ctx.ellipse(0.04, -0.55, 0.56, 0.3, -0.5, 0, Math.PI * 2);
+  ctx.ellipse(3.44, 0, 0.3, 0.46, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.5)';
+  ctx.lineWidth = 0.24;
+  ctx.stroke();
+
+  // 7) 骑手双腿：膝盖在踏板两侧，双脚踩在踏板上
+  ctx.strokeStyle = shadeColor(look.pants, -0.06);
+  ctx.lineWidth = 0.94;
+  ctx.beginPath();
+  ctx.moveTo(-1.35, -0.82);
+  ctx.quadraticCurveTo(-0.45, -1.42, 0.22, -1.3);
+  ctx.moveTo(-1.35, 0.82);
+  ctx.quadraticCurveTo(-0.55, 1.42, 0.1, 1.32);
+  ctx.stroke();
+  // 鞋（踩在踏板上）
+  ctx.fillStyle = '#1f2733';
+  ctx.beginPath();
+  ctx.ellipse(1.12, -0.78, 0.56, 0.4, 0, 0, Math.PI * 2);
+  ctx.ellipse(1.12, 0.78, 0.56, 0.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 8) 骑手躯干（俯视肩背轮廓）
+  drawRiderTorso(ctx, -1.1, look.shirt);
+
+  // 9) 手臂伸向车把
+  drawRiderArms(ctx, -0.05, 1.3, 2.95, look);
+
+  // 10) 头部与头盔
+  drawRiderHead(ctx, 0.15, { helmet: look.helmet, hair: '#241812', skin: look.skin });
+
+  // 11) 雨天雨披
+  if (poncho) drawRiderPoncho(ctx, poncho, 0.15, -5.3);
 }
 
-/** 绘制自行车 / 电动车精灵；seed 决定稳定的外观组合（颜色、是否带货箱等） */
+/** 绘制自行车 / 电动车精灵；seed 决定稳定的外观组合（颜色、是否带货箱等）；poncho 为雨披颜色 */
 export function drawBikeSprite(
   ctx: CanvasRenderingContext2D,
   kind: 'bicycle' | 'ebike',
-  seed: number
+  seed: number,
+  poncho: string | null = null
 ): void {
   const n = Math.abs(Math.round(seed));
   if (kind === 'bicycle') {
     const lookIdx = n % BIKE_LOOKS.length;
     const look = BIKE_LOOKS[lookIdx];
-    const sprite = getSprite(`bike|${lookIdx}`, 14, 10, (c) => paintBike(c, look));
+    const sprite = getSprite(`bike|${lookIdx}|${poncho ?? '-'}`, 14, 10, (c) => paintBike(c, look, poncho));
     drawSprite(ctx, sprite);
   } else {
     const lookIdx = n % EBIKE_LOOKS.length;
     const look = EBIKE_LOOKS[lookIdx];
-    const sprite = getSprite(`ebike|${lookIdx}`, 16, 10, (c) => paintEBike(c, look));
+    const sprite = getSprite(`ebike|${lookIdx}|${poncho ?? '-'}`, 16, 10, (c) => paintEBike(c, look, poncho));
     drawSprite(ctx, sprite);
   }
 }

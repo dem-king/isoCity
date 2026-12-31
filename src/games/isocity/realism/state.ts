@@ -78,6 +78,11 @@ export function createDefaultMetrics(): RealismMetrics {
     monthCrimesEscaped: 0,
     monthCrimeResponseSec: 0,
     crimePressure: 0,
+    monthAccidents: 0,
+    monthAccidentsHandled: 0,
+    monthAmbulanceSeconds: 0,
+    monthAmbulanceCount: 0,
+    accidentPressure: 0,
     lastMonthPopulation: 0,
     monthInMigration: 0,
     monthOutMigration: 0,
@@ -201,7 +206,7 @@ function normalizeTrips(raw: unknown): Trip[] {
     const mode = item.mode;
     if (mode !== 'walk' && mode !== 'bike' && mode !== 'transit' && mode !== 'car') continue;
     const destType = item.destType;
-    if (destType !== 'job' && destType !== 'shop' && destType !== 'school' && destType !== 'park' && destType !== 'home') continue;
+    if (destType !== 'job' && destType !== 'shop' && destType !== 'school' && destType !== 'park' && destType !== 'home' && destType !== 'freight') continue;
     let path: Array<{ x: number; y: number }> | undefined;
     if (Array.isArray(item.path)) {
       path = [];
@@ -226,6 +231,7 @@ function normalizeTrips(raw: unknown): Trip[] {
       transitKind: item.transitKind === 'bus' || item.transitKind === 'metro' || item.transitKind === 'rail' || item.transitKind === 'high_speed'
         ? item.transitKind
         : undefined,
+      freight: item.freight === true,
     });
   }
   return out;

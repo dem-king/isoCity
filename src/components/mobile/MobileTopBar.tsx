@@ -3,7 +3,10 @@
 import React, { useState, useCallback } from 'react';
 import { msg, useMessages } from 'gt-next';
 import { useGame } from '@/context/GameContext';
-import { Tile } from '@/types/game';
+import type { Tile, Tool } from '@/types/game';
+import { getServiceUpgradeInfo } from '@/lib/simulation';
+import { getPackForBuilding } from '@/lib/renderConfig';
+import { BuildingThumb } from '@/components/game/BuildingThumb';
 import { buildingName, zoneName, popShort, moneyShort } from '@/lib/zh';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -13,8 +16,6 @@ import { Separator } from '@/components/ui/separator';
 import {
   PlayIcon,
   PauseIcon,
-  PopulationIcon,
-  MoneyIcon,
   HappyIcon,
   HealthIcon,
   EducationIcon,
@@ -22,7 +23,7 @@ import {
   EnvironmentIcon,
   CloseIcon,
 } from '@/components/ui/Icons';
-import { Users } from 'lucide-react';
+import { Check, ChevronsUp, Users } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -39,7 +40,6 @@ const UI_LABELS = {
   tax: msg('Tax'),
   taxRate: msg('Tax Rate'),
   emptyLot: msg('Empty Lot'),
-  jobsLower: msg('jobs'),
   jobs: msg('Jobs'),
   hasPower: msg('Has power'),
   noPower: msg('No power'),
@@ -95,8 +95,8 @@ function DemandBar({ label, demand, color }: { label: string; demand: number; co
 
   return (
     <div className="flex items-center gap-1">
-      <span className={`text-[9px] font-bold ${color} w-2`}>{label}</span>
-      <div className="w-8 h-1.5 bg-secondary rounded-full overflow-hidden">
+      <span className={`text-[10px] font-semibold ${color}`}>{label}</span>
+      <div className="w-5 min-[375px]:w-8 h-1.5 bg-secondary rounded-full overflow-hidden">
         <div
           className={`h-full rounded-full ${isPositive ? color.replace('text-', 'bg-') : 'bg-red-500'}`}
           style={{ width: `${percentage}%` }}
@@ -106,20 +106,116 @@ function DemandBar({ label, demand, color }: { label: string; demand: number; co
   );
 }
 
-export function MobileTopBar({ 
-  selectedTile, 
-  services, 
+function TileSummary({ tile, onClose }: { tile: Tile; onClose: () => void }) {
+  const { state, upgradeServiceBuilding } = useGame();
+  const m = useMessages();
+  const { building, zone, pollution } = tile;
+  const name = building.type === 'empty'
+    ? (zone === 'none' ? m(UI_LABELS.emptyLot) : zoneName(zone))
+    : buildingName(building.type);
+  const upgrade = getServiceUpgradeInfo(building, state.stats.money);
+  const next = upgrade?.next;
+
+  return (
+    <section
+      data-city-ui="tile-info-panel"
+      aria-label="地块信息"
+      className="col-span-full grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-y-1 border-t border-sidebar-border/50 bg-secondary/40 py-1.5 pl-3 pr-1 min-[540px]:grid-cols-[auto_1fr_auto_auto]"
+    >
+      <div className="flex min-w-0 items-center gap-2 pr-1 min-[540px]:pr-4">
+        {upgrade && (
+          <div className="hidden shrink-0 min-[360px]:flex [&_canvas]:bg-transparent" aria-hidden="true">
+            <BuildingThumb tool={building.type as Tool} pack={getPackForBuilding(building)} size={44} />
+          </div>
+        )}
+        <div className="min-w-0" aria-live="polite">
+          <div className="flex items-center gap-2">
+            {zone !== 'none' && (
+              <span className={`h-2 w-2 shrink-0 rounded-full ${
+                zone === 'residential' ? 'bg-green-500' : zone === 'commercial' ? 'bg-blue-500' : 'bg-amber-500'
+              }`} />
+            )}
+            <span className="text-sm font-semibold">{name}</span>
+            {upgrade && (
+              <Badge className="shrink-0 rounded-md bg-blue-400/15 px-1.5 py-0 text-[11px] text-blue-200 hover:bg-blue-400/15">
+                {upgrade.level} 级
+              </Badge>
+            )}
+          </div>
+          {upgrade && (
+            <div className="mt-1 text-xs tabular-nums text-slate-300">
+              基础半径 {upgrade.range}
+              {next && <span className="text-emerald-300"> → {next.range}</span>} 格
+            </div>
+          )}
+        </div>
+      </div>
+      {next ? (
+        <Button
+          type="button"
+          size="sm"
+          className="h-11 min-w-24 flex-col rounded-lg bg-blue-300 px-2 font-semibold leading-4 text-slate-950 hover:bg-blue-200 disabled:bg-secondary disabled:text-slate-300 disabled:opacity-100"
+          disabled={!!next.blockedReason}
+          onClick={() => upgradeServiceBuilding(tile.x, tile.y)}
+        >
+          <span className="flex items-center gap-0.5">
+            <ChevronsUp size={16} aria-hidden="true" />
+            升级到 {next.level} 级
+          </span>
+          <span className="text-[11px] tabular-nums">
+            {next.blockedReason && <span className="mr-1 text-amber-300">{next.blockedReason}</span>}
+            ${next.cost.toLocaleString()}
+          </span>
+        </Button>
+      ) : upgrade && (
+        <span className="flex items-center gap-1 text-xs font-medium text-emerald-300">
+          <Check size={16} />已满级
+        </span>
+      )}
+      <Button
+        type="button"
+        aria-label="关闭地块信息"
+        variant="ghost"
+        size="icon"
+        className={`col-start-3 row-start-1 h-11 w-11 rounded-lg text-slate-300 min-[540px]:col-start-4 ${!upgrade ? 'row-span-2 min-[540px]:row-span-1' : ''}`}
+        onClick={onClose}
+      >
+        <CloseIcon size={16} />
+      </Button>
+      <div className={`row-start-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 pr-2 text-[11px] tabular-nums text-slate-300 min-[375px]:gap-x-3 min-[540px]:col-span-1 min-[540px]:col-start-2 min-[540px]:row-start-1 ${
+        upgrade ? 'col-span-3' : 'col-span-2'
+      }`}>
+        {building.population > 0 && <span>人口 {building.population}</span>}
+        {building.jobs > 0 && <span>岗位 {building.jobs}</span>}
+        <span className={building.powered ? 'text-yellow-300' : 'text-slate-400'}>
+          {building.powered ? m(UI_LABELS.hasPower) : m(UI_LABELS.noPower)}
+        </span>
+        <span className={building.watered ? 'text-cyan-300' : 'text-slate-400'}>
+          {building.watered ? m(UI_LABELS.hasWater) : m(UI_LABELS.noWater)}
+        </span>
+        <span>地价 {tile.landValue}</span>
+        {pollution > 0 && (
+          <span className={pollution > 50 ? 'text-red-400' : pollution > 25 ? 'text-amber-400' : 'text-green-400'}>
+            污染 {Math.round(pollution)}%
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function MobileTopBar({
+  selectedTile,
   onCloseTile,
   onShare,
   onExit,
 }: { 
   selectedTile: Tile | null;
-  services: { police: number[][]; fire: number[][]; health: number[][]; education: number[][]; power: boolean[][]; water: boolean[][] };
   onCloseTile: () => void;
   onShare?: () => void;
   onExit?: () => void;
 }) {
-  const { state, setSpeed, setTaxRate, visualHour, saveCity } = useGame();
+  const { state, setSpeed, setTaxRate, saveCity } = useGame();
   const { stats, year, month, speed, taxRate, cityName } = state;
   const [showDetails, setShowDetails] = useState(false);
   const [showExitDialog, setShowExitDialog] = useState(false);
@@ -142,20 +238,16 @@ export function MobileTopBar({
   return (
     <>
       {/* Main Top Bar */}
-      <Card className="fixed top-0 left-0 right-0 z-40 rounded-none border-x-0 border-t-0 bg-card/95 backdrop-blur-sm safe-area-top">
-        <div className="flex items-center justify-between px-3 py-1.5">
+      <Card className="fixed top-0 left-0 right-0 z-40 rounded-none border-x-0 border-t-0 bg-card/95 backdrop-blur-sm safe-area-top safe-area-left safe-area-right min-[768px]:grid min-[768px]:grid-cols-2">
+        <div className="flex items-center justify-between px-1.5 py-0.5 min-[360px]:px-3">
           {/* Left: City name, date, Pop/Funds stats */}
           <button
-            className="flex items-center gap-3 min-w-0 active:opacity-70 p-0 m-0 mr-auto"
+            className="mr-auto flex min-h-11 min-w-0 items-center gap-1.5 whitespace-nowrap text-left active:opacity-70 min-[375px]:gap-3"
             onClick={() => setShowDetails(!showDetails)}
           >
-            <div className="flex flex-col items-start">
-              <div className="flex items-center gap-1">
-                <span className="text-foreground font-semibold text-xs truncate max-w-[80px]">
-                  {cityName}
-                </span>
-              </div>
-              <span className="text-muted-foreground text-[10px] font-mono">
+            <div className="flex min-w-0 max-w-20 flex-col">
+              <span className="truncate text-xs font-semibold text-foreground">{cityName}</span>
+              <span className="truncate font-mono text-[10px] text-muted-foreground">
                 {year}年{monthNames[month - 1]}
               </span>
             </div>
@@ -255,11 +347,11 @@ export function MobileTopBar({
         </div>
 
         {/* Demand indicators row */}
-        <div className="flex items-center justify-between px-3 py-1 border-t border-sidebar-border/50 bg-secondary/30">
-          <div className="flex items-center gap-3">
-            <DemandBar label="R" demand={stats.demand.residential} color="text-green-500" />
-            <DemandBar label="C" demand={stats.demand.commercial} color="text-blue-500" />
-            <DemandBar label="I" demand={stats.demand.industrial} color="text-amber-500" />
+        <div className="flex items-center justify-between border-t border-sidebar-border/50 bg-secondary/30 px-3 min-[768px]:border-l min-[768px]:border-t-0">
+          <div className="flex items-center gap-2" role="group" aria-label="分区需求">
+            <DemandBar label="住宅" demand={stats.demand.residential} color="text-green-500" />
+            <DemandBar label="商业" demand={stats.demand.commercial} color="text-blue-500" />
+            <DemandBar label="工业" demand={stats.demand.industrial} color="text-amber-500" />
           </div>
 
           <button
@@ -285,7 +377,7 @@ export function MobileTopBar({
 
         {/* Tax Slider Row */}
         {showTaxSlider && !selectedTile && (
-          <div className="border-t border-sidebar-border/50 bg-secondary/30 px-3 py-0.5 flex items-center gap-2 text-[10px]">
+          <div className="col-span-full border-t border-sidebar-border/50 bg-secondary/30 px-3 py-0.5 flex items-center gap-2 text-[10px]">
             <span className="text-muted-foreground whitespace-nowrap">{m(UI_LABELS.taxRate)}</span>
             <Slider
               value={[taxRate]}
@@ -305,74 +397,7 @@ export function MobileTopBar({
           </div>
         )}
 
-        {/* Tile Info Row - Mobile Only */}
-        {selectedTile && (
-          <div className="border-t border-sidebar-border/50 bg-gradient-to-b from-secondary/60 to-secondary/20 px-3 py-0.5 flex items-center gap-2 text-[10px]">
-            {/* Name */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className={`w-2 h-2 rounded-full ${
-                selectedTile.zone === 'residential' ? 'bg-green-500' :
-                selectedTile.zone === 'commercial' ? 'bg-blue-500' :
-                selectedTile.zone === 'industrial' ? 'bg-amber-500' : 'bg-muted-foreground/40'
-              }`} />
-              <span className="text-xs font-medium text-foreground">
-                {selectedTile.building.type === 'empty' 
-                  ? (selectedTile.zone === 'none' ? m(UI_LABELS.emptyLot) : zoneName(selectedTile.zone))
-                  : buildingName(selectedTile.building.type)}
-              </span>
-            </div>
-            
-            {/* Population & Jobs */}
-            {selectedTile.building.population > 0 && (
-              <div className="flex items-center gap-1 shrink-0">
-                <PopulationIcon size={10} className="text-muted-foreground" />
-                <span className="text-foreground font-mono">{selectedTile.building.population}</span>
-              </div>
-            )}
-            {selectedTile.building.jobs > 0 && (
-              <span className="text-foreground font-mono shrink-0">{selectedTile.building.jobs} {m(UI_LABELS.jobsLower)}</span>
-            )}
-            
-            {/* Utilities */}
-            <span className={`shrink-0 ${selectedTile.building.powered ? 'text-yellow-400' : 'text-muted-foreground/60'}`}>
-              {selectedTile.building.powered ? m(UI_LABELS.hasPower) : m(UI_LABELS.noPower)}
-            </span>
-            <span className={`shrink-0 ${selectedTile.building.watered ? 'text-cyan-400' : 'text-muted-foreground/60'}`}>
-              {selectedTile.building.watered ? m(UI_LABELS.hasWater) : m(UI_LABELS.noWater)}
-            </span>
-            
-            {/* Land value */}
-            <div className="flex items-center gap-1 text-muted-foreground shrink-0">
-              <MoneyIcon size={10} />
-              <span className="font-mono text-foreground">{selectedTile.landValue}</span>
-            </div>
-            
-            {/* Pollution */}
-            {selectedTile.pollution > 0 && (
-              <div className="flex items-center gap-1 shrink-0">
-                <div className={`w-1.5 h-1.5 rounded-full ${
-                  selectedTile.pollution > 50 ? 'bg-red-500' : 
-                  selectedTile.pollution > 25 ? 'bg-amber-500' : 'bg-green-500'
-                }`} />
-                <span className={`font-mono ${
-                  selectedTile.pollution > 50 ? 'text-red-400' : 
-                  selectedTile.pollution > 25 ? 'text-amber-400' : 'text-green-400'
-                }`}>{Math.round(selectedTile.pollution)}%</span>
-              </div>
-            )}
-            
-            {/* Spacer to push close button right */}
-            <div className="flex-1" />
-            
-            {/* Close button */}
-            <button 
-              onClick={onCloseTile} 
-              className="text-muted-foreground hover:text-foreground transition-colors shrink-0"
-            >
-              <CloseIcon size={12} />
-            </button>
-          </div>
-        )}
+        {selectedTile && !showDetails && <TileSummary tile={selectedTile} onClose={onCloseTile} />}
       </Card>
 
       {/* Expanded Details Panel */}

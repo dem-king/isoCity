@@ -43,6 +43,7 @@ import {
   computeServiceNodes,
   rebuildServiceCoverage,
   runEnvironmentLayer,
+  windVector,
 } from '@/games/isocity/realism/services';
 import { computeSatisfaction, computeUrbanLayer } from '@/games/isocity/realism/urban';
 import {
@@ -50,6 +51,7 @@ import {
   fireCombatEffectiveness,
   fireToughness,
   getFireSuppressionAt,
+  randomFireIgniteChance,
 } from '@/games/isocity/realism/fireCombat';
 import {
   CRIME_PRESSURE_HAPPINESS_FACTOR,
@@ -59,11 +61,17 @@ import {
   drainCrimeOutcomes,
 } from '@/games/isocity/realism/crimeWatch';
 import {
+  ACCIDENT_PRESSURE_HAPPINESS_FACTOR,
+  applyAccidentOutcomes,
+  dailyAccidentPressureDecay,
+  drainAccidentOutcomes,
+} from '@/games/isocity/realism/accidents';
+import {
   createDefaultMetrics,
   createDefaultTelemetry,
   createInitialRealismFields,
 } from '@/games/isocity/realism/state';
-import type { DevApplication, TileCoord, YearbookEntry } from '@/games/isocity/types/realism';
+import type { DevApplication, TileCoord, Weather, YearbookEntry } from '@/games/isocity/types/realism';
 
 export { START_YEAR };
 import {
@@ -897,7 +905,7 @@ function createBuilding(type: BuildingType): Building {
 // ============================================================================
 
 /** Maximum width of water a bridge can span */
-const MAX_BRIDGE_SPAN = 10;
+export const MAX_BRIDGE_SPAN = 10;
 
 /** Bridge type thresholds based on span width */
 const BRIDGE_TYPE_THRESHOLDS = {
@@ -1005,7 +1013,7 @@ export function inferGateOrientation(grid: Tile[][], x: number, y: number, gridS
  *  - rail：普通铁路（不含高铁轨道）
  *  - hsr：高铁专用轨道（railGrade='high_speed'），只与高铁轨道对接成桥
  */
-function matchesTrackType(tile: Tile, trackType: BridgeCarrier): boolean {
+export function matchesTrackType(tile: Tile, trackType: BridgeCarrier): boolean {
   const b = tile.building;
   if (trackType === 'rail') return b.type === 'rail' && b.railGrade !== 'high_speed';
   if (trackType === 'hsr') return b.type === 'rail' && b.railGrade === 'high_speed';
@@ -1451,12 +1459,22 @@ function computeBuildingWorkforce(
   };
 }
 
+/**
+ * 渐进逼近目标人数（迁入/招工/流失）：每步向目标逼近 rate 比例，
+ * 单步增量小于取整误差（0.5）时贴合目标，避免在 ±0.5 处卡死。
+ */
+export function approachCount(current: number, target: number, rate: number): number {
+  const gap = target - current;
+  const step = Math.round(Math.abs(gap) * rate);
+  return step === 0 ? target : current + Math.sign(gap) * step;
+}
+
 // Short, human-readable effect summary for a building type (used in TileInfoPanel)
 export function getBuildingEffectSummary(type: BuildingType, level: number = 1): string[] {
   const lines: string[] = [];
   const serviceConfig = SERVICE_CONFIG[type];
   if (serviceConfig) {
-    const range = Math.floor(serviceConfig.range * (1 + (Math.max(1, level) - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL));
+    const range = getServiceRange(serviceConfig.range, Math.max(1, level));
     const labelMap: Record<CoverageServiceType, string> = {
       power: '供电覆盖半径',
       water: '供水覆盖半径',
@@ -1556,6 +1574,32 @@ export const SERVICE_MAX_LEVEL = 5;
 export const SERVICE_RANGE_INCREASE_PER_LEVEL = 0.2; // 20% per level (Level 1: 100%, Level 5: 180%)
 export const SERVICE_UPGRADE_COST_BASE = 2; // Cost = baseCost * (2 ^ currentLevel)
 
+export function getServiceRange(baseRange: number, level: number) {
+  return Math.floor(baseRange * (1 + (level - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL));
+}
+
+// Keep the upgrade shown in both inspectors in sync with what the city can actually buy.
+export function getServiceUpgradeInfo(building: Building, money: number) {
+  const { type, level } = building;
+  if (!SERVICE_BUILDING_TYPES.has(type)) return null;
+  const baseCost = TOOL_INFO[type as keyof typeof TOOL_INFO]?.cost;
+  if (!baseCost) return null;
+
+  const baseRange = SERVICE_CONFIG[type].range;
+  const range = getServiceRange(baseRange, level);
+  if (level >= SERVICE_MAX_LEVEL) return { level, range, next: null };
+
+  const cost = baseCost * SERVICE_UPGRADE_COST_BASE ** level;
+  const blockedReason = (building.constructionProgress ?? 100) < 100 ? '施工中'
+    : building.abandoned ? '已废弃'
+    : !canAffordMoney(money, cost) ? '资金不足'
+    : null;
+  return {
+    level, range,
+    next: { level: level + 1, range: getServiceRange(baseRange, level + 1), cost, blockedReason },
+  };
+}
+
 // Calculate service coverage from service buildings - optimized version
 function calculateServiceCoverage(grid: Tile[][], size: number, utilitiesOnly = false): ServiceCoverage {
   const services = createServiceCoverage(size);
@@ -1594,9 +1638,7 @@ function calculateServiceCoverage(grid: Tile[][], size: number, utilitiesOnly = 
     
     // Calculate effective range based on building level
     // Level 1: 100%, Level 2: 120%, Level 3: 140%, Level 4: 160%, Level 5: 180%
-    const baseRange = config.range;
-    const effectiveRange = baseRange * (1 + (level - 1) * SERVICE_RANGE_INCREASE_PER_LEVEL);
-    const range = Math.floor(effectiveRange);
+    const range = getServiceRange(config.range, level);
     const rangeSquared = range * range;
     
     // Calculate bounds to avoid checking tiles outside the grid
@@ -1657,40 +1699,15 @@ function calculateServiceCoverage(grid: Tile[][], size: number, utilitiesOnly = 
 export function upgradeServiceBuilding(state: GameState, x: number, y: number): GameState | null {
   const tile = state.grid[y]?.[x];
   if (!tile) return null;
-  
-  const building = tile.building;
-  const buildingType = building.type;
-  
-  // Check if this is a service building
-  if (!SERVICE_BUILDING_TYPES.has(buildingType)) return null;
-  
-  // Check if building is at max level
-  if (building.level >= SERVICE_MAX_LEVEL) return null;
-  
-  // Check if building construction is complete
-  if (building.constructionProgress !== undefined && building.constructionProgress < 100) {
-    return null;
-  }
-  
-  // Check if building is abandoned
-  if (building.abandoned) return null;
-  
-  // Get base cost from TOOL_INFO
-  const baseCost = TOOL_INFO[buildingType as keyof typeof TOOL_INFO]?.cost;
-  if (!baseCost) return null;
-  
-  // Calculate upgrade cost: baseCost * (SERVICE_UPGRADE_COST_BASE ^ currentLevel)
-  const upgradeCost = baseCost * Math.pow(SERVICE_UPGRADE_COST_BASE, building.level);
-  
-  // Check if player has enough money (无限金币模式下恒为 true)
-  if (!canAffordMoney(state.stats.money, upgradeCost)) return null;
+  const next = getServiceUpgradeInfo(tile.building, state.stats.money)?.next;
+  if (!next || next.blockedReason) return null;
   
   // Create updated state with upgraded building
   const { grid: newGrid, editTile } = createGridEdit(state.grid);
   const upgradedBuilding = editTile(x, y).building;
-  upgradedBuilding.level = building.level + 1;
+  upgradedBuilding.level = next.level;
   if (newGrid[y][x].zone === 'none' && isBuildingOperational(upgradedBuilding)) {
-    const workforce = computeBuildingWorkforce(buildingType, upgradedBuilding.level, upgradedBuilding.powered, upgradedBuilding.watered);
+    const workforce = computeBuildingWorkforce(upgradedBuilding.type, upgradedBuilding.level, upgradedBuilding.powered, upgradedBuilding.watered);
     upgradedBuilding.jobs = workforce.jobs;
     upgradedBuilding.population = workforce.population;
   }
@@ -1698,7 +1715,7 @@ export function upgradeServiceBuilding(state: GameState, x: number, y: number): 
   // Deduct money (无限金币模式下不变)
   const newStats = {
     ...state.stats,
-    money: spendMoney(state.stats.money, upgradeCost),
+    money: spendMoney(state.stats.money, next.cost),
   };
   
   // Recalculate service coverage with new level
@@ -2042,9 +2059,12 @@ function evolveBuilding(grid: Tile[][], x: number, y: number, services: ServiceC
 
   // 合并地块会新建工地，只有已经完工的建筑才提供人口和岗位。
   if (isBuildingOperational(anchorBuilding)) {
-    Object.assign(anchorBuilding, computeBuildingWorkforce(
+    const workforce = computeBuildingWorkforce(
       anchorBuilding.type, anchorBuilding.level, anchorBuilding.powered, anchorBuilding.watered
-    ));
+    );
+    // 渐进迁入（日结大步长）：新建/升级后约 2-3 天住满/招满，而非瞬间满员
+    anchorBuilding.population = approachCount(anchorBuilding.population, workforce.population, 0.4);
+    anchorBuilding.jobs = approachCount(anchorBuilding.jobs, workforce.jobs, 0.4);
   }
 
   return grid[y][x].building;
@@ -2053,10 +2073,19 @@ function evolveBuilding(grid: Tile[][], x: number, y: number, services: ServiceC
 // Calculate city stats
 // effectiveTaxRate is the lagged tax rate used for demand calculations
 // crimePressure: 未破治安案件累积的治安压力（0~100），会直接拉低治安评分
-function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: number, effectiveTaxRate: number, services: ServiceCoverage, crimePressure = 0): Stats {
+function calculateStats(
+  grid: Tile[][],
+  size: number,
+  budget: Budget,
+  taxRate: number,
+  effectiveTaxRate: number,
+  services: ServiceCoverage,
+  crimePressure = 0
+): Stats {
   let population = 0;
   let jobs = 0;
   let totalPollution = 0;
+  let agingMaintenance = 0;
   let treeCount = 0;
   let waterCount = 0;
   let parkCount = 0;
@@ -2092,6 +2121,10 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
       population += building.population;
       jobs += jobsFromTile;
       totalPollution += tile.pollution;
+      // 楼龄维护附加费：有人的建筑随楼龄上涨（电气/管道老化），封顶 8/月/栋
+      if (building.population > 0 || building.jobs > 0) {
+        agingMaintenance += Math.min(8, 0.5 + (building.age || 0) * 0.03);
+      }
       if (tile.hasSubway) subwayTiles++;
       if (building.type === 'rail' || tile.hasRailOverlay) railTiles++;
       if (building.type === 'grass' || building.type === 'empty') continue;
@@ -2198,7 +2231,7 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
 
   // Calculate income and expenses
   const income = Math.floor(population * taxRate * 0.1 + jobs * taxRate * 0.05);
-  
+
   let expenses = 0;
   expenses += Math.floor(budget.police.cost * budget.police.funding / 100);
   expenses += Math.floor(budget.fire.cost * budget.fire.funding / 100);
@@ -2208,6 +2241,8 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
   expenses += Math.floor(budget.parks.cost * budget.parks.funding / 100);
   expenses += Math.floor(budget.power.cost * budget.power.funding / 100);
   expenses += Math.floor(budget.water.cost * budget.water.funding / 100);
+  // 楼龄维护附加费：老建筑更花钱（电气/管道翻新），直接计入市政支出
+  expenses += Math.floor(agingMaintenance);
 
   // Calculate ratings
   const avgPoliceCoverage = calculateAverageCoverage(services.police);
@@ -2226,14 +2261,14 @@ function calculateStats(grid: Tile[][], size: number, budget: Budget, taxRate: n
   const environment = Math.min(100, Math.max(0, greenRatio * 200 - meanPollution * 2 + ecoBonus + 50));
 
   const jobSatisfaction = jobs >= population ? 100 : (jobs / (population || 1)) * 100;
-  const happiness = Math.min(100, (
+  const happiness = Math.min(100, Math.max(0, (
     safety * 0.15 +
     health * 0.2 +
     education * 0.15 +
     environment * 0.15 +
     jobSatisfaction * 0.2 +
     (100 - taxRate * 3) * 0.15
-  ));
+  )));
 
   return {
     population,
@@ -2490,6 +2525,12 @@ function generateAdvisorMessages(
 let pollutionDiffusionScratch = new Float64Array(0);
 let landValueAuraScratch = new Float64Array(0);
 
+const WEATHER_HAPPINESS_PENALTY: Partial<Record<Weather, number>> = {
+  heatwave: 2,
+  storm: 1.5,
+  snow: 1,
+};
+
 // Main simulation tick
 export function simulateTick(state: GameState): GameState {
   // Optimized: shallow clone rows, deep clone tiles only when modified
@@ -2559,6 +2600,25 @@ export function simulateTick(state: GameState): GameState {
     monthCrimesResolved += applied.resolved;
     monthCrimesEscaped += applied.escaped;
     monthCrimeResponseSec += applied.responseSeconds;
+  }
+
+  // 事故结算：救护车处置 / 轻微自清上报，折算成事故压力与月度统计（与治安同构）
+  let monthAccidents = prevMetrics.monthAccidents;
+  let monthAccidentsHandled = prevMetrics.monthAccidentsHandled;
+  let monthAmbulanceSeconds = prevMetrics.monthAmbulanceSeconds;
+  let monthAmbulanceCount = prevMetrics.monthAmbulanceCount;
+  // 只衰减上日积压的压力，午夜刚结算的事故也应计入本次幸福度。
+  let accidentPressure = isDayTick
+    ? Math.max(0, prevMetrics.accidentPressure - dailyAccidentPressureDecay())
+    : prevMetrics.accidentPressure;
+  const accidentOutcomes = drainAccidentOutcomes();
+  if (accidentOutcomes.length > 0) {
+    const applied = applyAccidentOutcomes(accidentOutcomes, accidentPressure);
+    accidentPressure = applied.pressure;
+    monthAccidents += applied.total;
+    monthAccidentsHandled += applied.handled;
+    monthAmbulanceSeconds += applied.responseSeconds;
+    monthAmbulanceCount += applied.responseCount;
   }
 
   const { grid: newGrid, editTile: getModifiableTile } = createGridEdit(state.grid);
@@ -2672,8 +2732,10 @@ export function simulateTick(state: GameState): GameState {
             tile.building.powered,
             tile.building.watered
           );
-          tile.building.jobs = workforce.jobs;
-          tile.building.population = workforce.population;
+          // 渐进迁入/招工：新建筑人口岗位在约一天内逐步到位；
+          // 断水断电时目标下降，居民与企业也随之逐步流失
+          tile.building.jobs = approachCount(tile.building.jobs, workforce.jobs, 0.05);
+          tile.building.population = approachCount(tile.building.population, workforce.population, 0.035);
         } else if (tile.building.jobs !== 0 || tile.building.population !== 0) {
           tile.building.jobs = 0;
           tile.building.population = 0;
@@ -2733,29 +2795,31 @@ export function simulateTick(state: GameState): GameState {
           !isRoadType(tile.building.type) && tile.building.type !== 'tree' &&
           tile.building.type !== 'empty' && tile.building.type !== 'bridge' &&
           tile.building.type !== 'rail') {
-        // Check 4 adjacent tiles for fires
+        // Check 4 adjacent tiles for fires（蔓延概率按风向加权：顺风 ×2 / 侧向 ×1 / 逆风 ×0.4）
+        const wind = windVector();
         const adjacentOffsets = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-        let adjacentFireCount = 0;
-        
+        let adjacentFireWeight = 0;
+
         for (const [dx, dy] of adjacentOffsets) {
           const nx = x + dx;
           const ny = y + dy;
           if (nx >= 0 && nx < size && ny >= 0 && ny < size) {
-            const neighbor = newGrid[ny][nx];
-            if (neighbor.building.onFire) {
-              adjacentFireCount++;
+            if (newGrid[ny][nx].building.onFire) {
+              // dx/dy 从本格指向火源，蔓延方向从火源指向本格。
+              const alongWind = -(dx * wind.x + dy * wind.y);
+              adjacentFireWeight += alongWind > 0.3 ? 2 : alongWind < -0.3 ? 0.4 : 1;
             }
           }
         }
-        
-        if (adjacentFireCount > 0) {
-          // Base spread chance per adjacent fire: 0.5% per tick (reduced from 1.5%)
+
+        if (adjacentFireWeight > 0) {
+          // Base spread chance per weighted adjacent fire: 0.5% per tick
           // Fire coverage significantly reduces spread chance
           const fireCoverage = services.fire[y][x];
           const coverageReduction = fireCoverage / 100; // 0-1 based on coverage (100% coverage = 1)
-          const baseSpreadChance = 0.005 * adjacentFireCount;
+          const baseSpreadChance = 0.005 * adjacentFireWeight;
           const spreadChance = baseSpreadChance * (1 - coverageReduction * 0.95); // Fire coverage can reduce spread by up to 95%
-          
+
           if (Math.random() < spreadChance) {
             tile.building.onFire = true;
             tile.building.fireProgress = 0;
@@ -2763,12 +2827,12 @@ export function simulateTick(state: GameState): GameState {
         }
       }
 
-      // Random fire start（每日一次判定）
+      // Random fire start（每日一次判定；分类起火率：建筑类型 × 季节 × 楼龄）
       if (isDayTick && state.disastersEnabled && !tile.building.onFire &&
           tile.building.type !== 'grass' && tile.building.type !== 'water' &&
           !isRoadType(tile.building.type) && tile.building.type !== 'tree' &&
           tile.building.type !== 'empty' &&
-          Math.random() < 0.00003) {
+          Math.random() < randomFireIgniteChance(tile.building.type, tile.building.age || 0, clock.season)) {
         tile.building.onFire = true;
         tile.building.fireProgress = 0;
         monthIncidents += 1;
@@ -3136,6 +3200,11 @@ export function simulateTick(state: GameState): GameState {
     monthCrimesEscaped,
     monthCrimeResponseSec: Math.round(monthCrimeResponseSec * 10) / 10,
     crimePressure: Math.round(crimePressure * 10) / 10,
+    monthAccidents,
+    monthAccidentsHandled,
+    monthAmbulanceSeconds,
+    monthAmbulanceCount,
+    accidentPressure: Math.round(accidentPressure * 10) / 10,
     parkingSatisfactionRate: newParkingState.satisfactionRate,
     parkingDemand: newParkingState.totalDemand,
     parkingCapacity: newParkingState.totalCapacity,
@@ -3149,7 +3218,6 @@ export function simulateTick(state: GameState): GameState {
   let newDevQueue: DevApplication[] = Array.isArray(state.devQueue) ? state.devQueue : [];
   let newSatisfaction = Array.isArray(state.satisfaction) ? state.satisfaction : [];
   let newYearbook: YearbookEntry[] = Array.isArray(state.yearbook) ? state.yearbook : [];
-  let spatialHappiness: number | null = null;
 
   if (isDayTick) {
     const urban = computeUrbanLayer(state, newGrid, size, services, newRoadStates, realismConfig);
@@ -3209,7 +3277,7 @@ export function simulateTick(state: GameState): GameState {
       const sat = computeSatisfaction(newGrid, size, services, newServiceNodes, metrics, realismConfig);
       newSatisfaction = sat.list;
       if (sat.totalPopulation > 0) {
-        spatialHappiness = sat.citySatisfaction;
+        newStats.happiness = Math.round(sat.citySatisfaction);
       }
       telemetry.satisfaction_snapshot += 1;
     } else {
@@ -3224,66 +3292,74 @@ export function simulateTick(state: GameState): GameState {
     if (metrics.lastMonthPopulation === 0) {
       metrics.lastMonthPopulation = newStats.population;
     }
+  }
 
-    // 月度年鉴（L4：每月首日）
-    if (newDay === 1) {
-      let polSum = 0;
-      let polCount = 0;
-      for (let y = 0; y < size; y++) {
-        for (let x = 0; x < size; x++) {
-          const tile = newGrid[y][x];
-          if (!tile || tile.building.type === 'water') continue;
-          polSum += tile.pollution;
-          polCount++;
-        }
+  // 空间满意度只替换基础值。普通步、日结与年鉴共用一次扣分结果。
+  const weatherPenalty = realismConfig.features.weather ? (WEATHER_HAPPINESS_PENALTY[clock.weather] ?? 0) : 0;
+  newStats.happiness = Math.max(0, Math.min(100,
+    newStats.happiness - weatherPenalty
+    - crimePressure * CRIME_PRESSURE_HAPPINESS_FACTOR
+    - accidentPressure * ACCIDENT_PRESSURE_HAPPINESS_FACTOR
+  ));
+
+  // 月度年鉴（L4：每月首日）
+  if (isDayTick && newDay === 1) {
+    let polSum = 0;
+    let polCount = 0;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const tile = newGrid[y][x];
+        if (!tile || tile.building.type === 'water') continue;
+        polSum += tile.pollution;
+        polCount++;
       }
-      const meanPollution = polCount > 0 ? polSum / polCount : 0;
-      const airQuality = Math.max(0, Math.min(100, Math.round(100 - meanPollution * 1.8)));
-      const prevMonth = newMonth === 1 ? 12 : newMonth - 1;
-      const prevYear = newMonth === 1 ? newYear - 1 : newYear;
-      const popNow = newStats.population;
-      const lastPop = metrics.lastMonthPopulation;
-      const delta = popNow - lastPop;
-      const entry: YearbookEntry = {
-        year: prevYear,
-        month: prevMonth,
-        avgCommuteMin: metrics.avgCommuteMin,
-        airQuality,
-        incidents: metrics.monthIncidents,
-        avgResponseMin:
-          metrics.monthResponseCount > 0
-            ? Math.round((metrics.monthResponseMinutes / metrics.monthResponseCount) * 10) / 10
-            : 0,
-        inMigration: Math.max(0, delta),
-        outMigration: Math.max(0, -delta),
-        population: popNow,
-        peakCongestion: metrics.peakCongestion,
-        satisfaction: spatialHappiness !== null ? Math.round(spatialHappiness) : Math.round(newStats.happiness),
-        powerRatio: metrics.powerRatio,
-        waterRatio: metrics.waterRatio,
-        crimes: metrics.monthCrimes,
-        crimesResolved: metrics.monthCrimesResolved,
-      };
-      newYearbook = [...newYearbook, entry];
-      while (newYearbook.length > 120) newYearbook.shift();
-      metrics.lastMonthPopulation = popNow;
-      metrics.monthIncidents = 0;
-      metrics.monthResponseMinutes = 0;
-      metrics.monthResponseCount = 0;
-      metrics.monthCrimes = 0;
-      metrics.monthCrimesResolved = 0;
-      metrics.monthCrimesEscaped = 0;
-      metrics.monthCrimeResponseSec = 0;
     }
-  }
-
-  // 满意度覆盖城市幸福度（空间化、按人口加权）
-  if (spatialHappiness !== null) {
-    newStats.happiness = Math.max(0, Math.min(100, Math.round(spatialHappiness)));
-  }
-  // 未破案件带来的治安压力会持续拖累市民幸福感（在满意度覆盖之后再扣除，避免被日结算冲掉）
-  if (crimePressure > 0) {
-    newStats.happiness = Math.max(0, Math.min(100, newStats.happiness - crimePressure * CRIME_PRESSURE_HAPPINESS_FACTOR));
+    const meanPollution = polCount > 0 ? polSum / polCount : 0;
+    const airQuality = Math.max(0, Math.min(100, Math.round(100 - meanPollution * 1.8)));
+    const prevMonth = newMonth === 1 ? 12 : newMonth - 1;
+    const prevYear = newMonth === 1 ? newYear - 1 : newYear;
+    const popNow = newStats.population;
+    const lastPop = metrics.lastMonthPopulation;
+    const delta = popNow - lastPop;
+    const entry: YearbookEntry = {
+      year: prevYear,
+      month: prevMonth,
+      avgCommuteMin: metrics.avgCommuteMin,
+      airQuality,
+      incidents: metrics.monthIncidents,
+      avgResponseMin:
+        metrics.monthResponseCount > 0
+          ? Math.round((metrics.monthResponseMinutes / metrics.monthResponseCount) * 10) / 10
+          : 0,
+      inMigration: Math.max(0, delta),
+      outMigration: Math.max(0, -delta),
+      population: popNow,
+      peakCongestion: metrics.peakCongestion,
+      satisfaction: Math.round(newStats.happiness),
+      powerRatio: metrics.powerRatio,
+      waterRatio: metrics.waterRatio,
+      crimes: metrics.monthCrimes,
+      crimesResolved: metrics.monthCrimesResolved,
+      accidents: metrics.monthAccidents,
+      accidentsHandled: metrics.monthAccidentsHandled,
+      avgAmbulanceSeconds: metrics.monthAmbulanceCount > 0
+        ? metrics.monthAmbulanceSeconds / metrics.monthAmbulanceCount
+        : undefined,
+    };
+    newYearbook = [...newYearbook, entry];
+    while (newYearbook.length > 120) newYearbook.shift();
+    metrics.lastMonthPopulation = popNow;
+    metrics.monthIncidents = 0;
+    metrics.monthResponseMinutes = 0;
+    metrics.monthResponseCount = 0;
+    metrics.monthCrimes = 0;
+    metrics.monthCrimesResolved = 0;
+    metrics.monthAccidents = 0;
+    metrics.monthAccidentsHandled = 0;
+    metrics.monthAmbulanceSeconds = 0;
+    metrics.monthAmbulanceCount = 0;
+    metrics.monthCrimesEscaped = 0;
+    metrics.monthCrimeResponseSec = 0;
   }
   newStats.money = INFINITE_MONEY;
 

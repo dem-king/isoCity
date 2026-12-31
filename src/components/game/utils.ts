@@ -1,4 +1,5 @@
 import { Tile } from '@/types/game';
+import type { WorldClock } from '@/games/isocity/types/realism';
 import { CarDirection, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { OPPOSITE_DIRECTION } from './constants';
 import { getViewRotation, getRotationGridSize, viewToWorld } from './viewRotation';
@@ -21,6 +22,10 @@ const BFS_QUEUE_Y = new Int16Array(MAX_PATH_LENGTH);
 const BFS_PARENT_X = new Int16Array(MAX_PATH_LENGTH); // Parent index for path reconstruction
 const BFS_PARENT_Y = new Int16Array(MAX_PATH_LENGTH);
 const BFS_VISITED = new Uint8Array(256 * 256); // Max 256x256 grid size
+
+export function clockForRendering(clock: WorldClock, weatherEnabled: boolean): WorldClock {
+  return weatherEnabled ? clock : { ...clock, weather: 'clear', weatherIntensity: 0 };
+}
 
 // Get opposite direction
 export function getOppositeDirection(direction: CarDirection): CarDirection {
@@ -340,7 +345,7 @@ function findNearestRoadLegacy(
   return null;
 }
 
-// BFS pathfinding on road network - finds path from start to a tile adjacent to target
+// 若起点或终点已在道路上，必须走到该格。只有建筑才需要就近寻找接入道路。
 // PERF: Uses pre-allocated typed arrays to avoid GC pressure from path copying
 export function findPathOnRoads(
   gridData: Tile[][],
@@ -351,12 +356,14 @@ export function findPathOnRoads(
   targetY: number,
   includePedestrian = false
 ): { x: number; y: number }[] | null {
-  // Find the nearest road tile to the target (since buildings aren't on roads)
-  const targetRoad = findNearestRoadToBuilding(gridData, gridSizeValue, targetX, targetY, includePedestrian);
+  const targetRoad = isRoadTile(gridData, gridSizeValue, targetX, targetY, includePedestrian)
+    ? { x: targetX, y: targetY }
+    : findNearestRoadToBuilding(gridData, gridSizeValue, targetX, targetY, includePedestrian);
   if (!targetRoad) return null;
   
-  // Find the nearest road tile to the start (station)
-  const startRoad = findNearestRoadToBuilding(gridData, gridSizeValue, startX, startY, includePedestrian);
+  const startRoad = isRoadTile(gridData, gridSizeValue, startX, startY, includePedestrian)
+    ? { x: startX, y: startY }
+    : findNearestRoadToBuilding(gridData, gridSizeValue, startX, startY, includePedestrian);
   if (!startRoad) return null;
   
   // If start and target roads are the same, return a simple path
@@ -639,16 +646,19 @@ export function findNearestTileForMode(
 /** 寻路权重：数值越小越受该出行模式偏爱（慢行道权重低于机动车道） */
 function getStepCostForMode(type: string, mode: PathMode): number {
   if (mode === 'pedestrian') {
-    if (type === 'pedestrian_path') return 6;
+    if (type === 'pedestrian_path' || type === 'community_path') return 6;
     if (type === 'bike_lane') return 7;
     if (type === 'cobblestone_road') return 8;
+    if (type === 'community_road') return 9;
+    if (type === 'garage_ramp') return 20;
     return 10;
   }
-  // 自行车 / 电动车：自行车道是绝对主场，其次鹅卵石慢行街
+  // 自行车 / 电动车：自行车道是绝对主场，其次鹅卵石慢行街与宅间步道
   if (type === 'bike_lane') return 5;
-  if (type === 'cobblestone_road') return 8;
+  if (type === 'cobblestone_road' || type === 'community_path') return 8;
   if (mode === 'bicycle' && type === 'pedestrian_path') return 11;
-  if (type === 'dirt_road') return 13;
+  if (type === 'dirt_road' || type === 'garage_ramp') return 13;
+  if (type === 'community_road') return 11;
   if (isSlowRoadType(type)) return 8;
   return 10;
 }

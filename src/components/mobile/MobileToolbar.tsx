@@ -1,327 +1,69 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { msg, useMessages } from 'gt-next';
+import { useLocale } from 'gt-next/client';
+import {
+  Armchair, Blocks, BookOpen, Building2, Castle, Check, ChevronDown, CircleOff, Construction,
+  Eraser, Factory, Fence, FlaskConical, Grid2X2, House, LandPlot, Landmark, Layers, Map, Mountain,
+  MousePointer2, Palette, ParkingSquare, Search, Shield, Store, TrainFront, TrainFrontTunnel, Trash2, Trees,
+  Utensils, Waves, Wheat, X, Zap,
+} from 'lucide-react';
 import { useGame } from '@/context/GameContext';
-import { Tool, TOOL_INFO } from '@/types/game';
+import { type BuildingType, type Tool, TOOL_INFO } from '@/types/game';
+import { SERVICE_BUILDING_TYPES } from '@/lib/simulation';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { BuildingThumb } from '@/components/game/BuildingThumb';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ToolThumb } from '@/components/game/ToolThumb';
 import { StylePicker } from '@/components/game/StylePicker';
-import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { COMMUNITY_ROAD_TOOL_ORDER, ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { surfaceTrackType } from '@/components/game/trackDrag';
 import type { OverlayMode } from '@/components/game/types';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 import { getLandmarkToolsByCategory } from '@/games/isocity/types/landmarks';
 import {
-  CloseIcon,
-  RoadIcon,
-  RailIcon,
-  SubwayIcon,
-  TreeIcon,
-  PowerIcon,
-  WaterIcon,
-  BudgetIcon,
-  ChartIcon,
-  AdvisorIcon,
-  TrophyIcon,
-  SettingsIcon,
-  FireIcon,
-  HealthIcon,
-  EducationIcon,
-  SafetyIcon,
+  SubwayIcon, TreeIcon, PowerIcon, WaterIcon, BudgetIcon, ChartIcon,
+  AdvisorIcon, TrophyIcon, SettingsIcon, FireIcon, HealthIcon, EducationIcon, SafetyIcon,
 } from '@/components/ui/Icons';
 
-// Tool category icons
-const CategoryIcons: Record<string, React.ReactNode> = {
-  'TOOLS': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-    </svg>
-  ),
-  'ZONES': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <rect x="3" y="3" width="7" height="7" />
-      <rect x="14" y="3" width="7" height="7" />
-      <rect x="14" y="14" width="7" height="7" />
-      <rect x="3" y="14" width="7" height="7" />
-    </svg>
-  ),
-  'ZONING': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M4 4l16 16M20 4L4 20" />
-      <circle cx="12" cy="12" r="8" />
-    </svg>
-  ),
-  'SERVICES': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 21h18" />
-      <path d="M5 21V7l8-4v18" />
-      <path d="M19 21V11l-6-4" />
-      <path d="M9 9v.01" />
-      <path d="M9 12v.01" />
-      <path d="M9 15v.01" />
-      <path d="M9 18v.01" />
-    </svg>
-  ),
-  'PARKING': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <rect x="3" y="3" width="18" height="18" rx="4" />
-      <path d="M9 17V7h3.4a3 3 0 0 1 0 6H9" />
-    </svg>
-  ),
-  'PARKS': <TreeIcon size={20} />,
-  'RESIDENTIAL': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 11l9-8 9 8" />
-      <path d="M5 10v10h14V10" />
-      <rect x="9" y="14" width="6" height="6" />
-    </svg>
-  ),
-  'COMMERCIAL': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 9h18l-1.5-5h-15L3 9z" />
-      <path d="M5 9v11h14V9" />
-      <path d="M9 20v-6h6v6" />
-    </svg>
-  ),
-  'INDUSTRIAL': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 20V9l6 4V9l6 4V4h6v16H3z" />
-      <path d="M7 20v-4M12 20v-4M17 20v-4" />
-    </svg>
-  ),
-  'SPORTS': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 6v12M6 12h12" />
-    </svg>
-  ),
-  'WATERFRONT': <WaterIcon size={20} />,
-  'COMMUNITY': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-    </svg>
-  ),
-  'UTILITIES': <PowerIcon size={20} />,
-  'SPECIAL': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-    </svg>
-  ),
-  'LANDMARKS': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 21h18" />
-      <path d="M5 21V7l5-4v18" />
-      <path d="M10 21V3l6 4v14" />
-      <path d="M16 21V11h3v10" />
-      <path d="M7.5 9h.01M7.5 12h.01M7.5 15h.01M12.5 9h.01M12.5 12h.01M12.5 15h.01" />
-    </svg>
-  ),
-  'DECOR_WATER': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M12 2s6 7 6 11a6 6 0 01-12 0c0-4 6-11 6-11z" />
-      <path d="M9 15a3 3 0 003 3" />
-    </svg>
-  ),
-  'DECOR_WATERFRONT': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M2 17c2-2 4-2 6 0s4 2 6 0 4-2 6 0 2 1.5 2 1.5" />
-      <path d="M4 13h16" />
-      <path d="M6 13V8M18 13V8" />
-      <path d="M10 13V6h4v7" />
-    </svg>
-  ),
-  'DECOR_STREET': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M4 19h16" />
-      <path d="M6 19v-6h12v6" />
-      <path d="M6 13V9a2 2 0 012-2h8a2 2 0 012 2v4" />
-    </svg>
-  ),
-  'DECOR_NATURE': <TreeIcon size={20} />,
-  'DECOR_VENDOR': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 10h18l-2-5H5l-2 5z" />
-      <path d="M5 10v9h14v-9" />
-      <path d="M9 19v-5h6v5" />
-    </svg>
-  ),
-  'DECOR_FENCE': (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M5 21V5l2-2 2 2v16" />
-      <path d="M15 21V5l2-2 2 2v16" />
-      <path d="M3 9h18" />
-      <path d="M3 15h18" />
-    </svg>
-  ),
-};
+const quickTools = ['select', 'bulldoze', 'road', 'rail', 'zone_residential', 'zone_commercial', 'zone_industrial'] as const;
 
-// Tool icons for quick access (Partial because not all tools need custom icons)
-const QuickToolIcons: Partial<Record<Tool, React.ReactNode>> = {
-  select: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M4 4l16 8-8 3-3 8z" />
-    </svg>
-  ),
-  bulldoze: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M3 6h18M6 6v14a2 2 0 002 2h8a2 2 0 002-2V6M9 6V4a2 2 0 012-2h2a2 2 0 012 2v2" />
-    </svg>
-  ),
-  road: <RoadIcon size={20} />,
-  rail: <RailIcon size={20} />,
+// These tools have no building sprite. Use the same symbols here and in the shortcut bar.
+const toolSymbols: Partial<Record<Tool, React.ReactNode>> = {
+  select: <MousePointer2 size={22} fill="currentColor" />,
+  bulldoze: <Trash2 size={22} className="text-red-400" />,
+  rail: <TrainFront size={22} />,
+  hsr: <TrainFrontTunnel size={22} />,
   subway: <SubwayIcon size={20} />,
-  tree: <TreeIcon size={20} />,
-  zone_residential: (
-    <div className="w-5 h-5 rounded-sm bg-green-500 flex items-center justify-center text-[10px] font-bold text-white">R</div>
-  ),
-  zone_commercial: (
-    <div className="w-5 h-5 rounded-sm bg-blue-500 flex items-center justify-center text-[10px] font-bold text-white">C</div>
-  ),
-  zone_industrial: (
-    <div className="w-5 h-5 rounded-sm bg-amber-500 flex items-center justify-center text-[10px] font-bold text-white">I</div>
-  ),
-  zone_dezone: (
-    <div className="w-5 h-5 rounded-sm bg-gray-500 flex items-center justify-center text-[10px] font-bold text-white">X</div>
-  ),
-  zone_water: (
-    <div className="w-5 h-5 rounded-sm bg-cyan-500 flex items-center justify-center text-[10px] font-bold text-white">~</div>
-  ),
-  zone_land: (
-    <div className="w-5 h-5 rounded-sm bg-emerald-600 flex items-center justify-center text-[10px] font-bold text-white">▲</div>
-  ),
-  police_station: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M12 1l9 4v6c0 5.5-3.8 10.7-9 12-5.2-1.3-9-6.5-9-12V5l9-4z" />
-    </svg>
-  ),
-  fire_station: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M12 2c-1.5 4-1.5 6 0 8 1.5-2 1.5-4 0-8zM8 10c-2 4-2 6 0 10 2-4 2-6 0-10zM16 10c-2 4-2 6 0 10 2-4 2-6 0-10z" />
-    </svg>
-  ),
-  hospital: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <path d="M12 8v8M8 12h8" />
-    </svg>
-  ),
-  school: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
-      <path d="M6 12v5c3 3 9 3 12 0v-5" />
-    </svg>
-  ),
-  university: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M2 20h20" />
-      <path d="M5 20V8l7-4 7 4v12" />
-      <path d="M9 20v-4h6v4" />
-    </svg>
-  ),
-  park: <TreeIcon size={20} />,
-  park_large: <TreeIcon size={20} />,
-  tennis: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <circle cx="12" cy="12" r="10" />
-      <path d="M4.5 4.5c5 5 10 5 15 0" />
-      <path d="M4.5 19.5c5-5 10-5 15 0" />
-    </svg>
-  ),
-  power_plant: <PowerIcon size={20} />,
-  water_tower: <WaterIcon size={20} />,
-  subway_station: <SubwayIcon size={20} />,
-  stadium: <TrophyIcon size={20} />,
-  museum: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M2 20h20" />
-      <path d="M4 20v-6h4v6" />
-      <path d="M10 20v-6h4v6" />
-      <path d="M16 20v-6h4v6" />
-      <path d="M2 14h20" />
-      <path d="M12 3l10 7H2l10-7z" />
-    </svg>
-  ),
-  airport: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" />
-    </svg>
-  ),
-  space_program: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M12 2L4 5v6.5c0 6 5.5 10.5 8 11.5 2.5-1 8-5.5 8-11.5V5l-8-3z" />
-    </svg>
-  ),
-  city_hall: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M2 20h20" />
-      <path d="M4 20v-8l8-8 8 8v8" />
-      <rect x="9" y="14" width="6" height="6" />
-    </svg>
-  ),
-  amusement_park: (
-    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 2v20" />
-      <path d="M2 12h20" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  ),
+  zone_dezone: <Eraser size={20} />,
+  zone_water: <Waves size={20} className="text-sky-400" />,
+  zone_land: <Mountain size={20} className="text-emerald-400" />,
+  zone_residential: <House size={22} className="fill-green-400/15 text-green-400" />,
+  zone_commercial: <Store size={22} className="fill-blue-400/15 text-blue-400" />,
+  zone_industrial: <Factory size={22} className="fill-amber-400/15 text-amber-400" />,
 };
 
-// Category labels for translation
-const CATEGORY_LABELS: Record<string, unknown> = {
-  'TOOLS': msg('Tools'),
-  'ZONES': msg('Zones'),
-  'EXPAND_CITY': msg('Expand City'),
-  'ZONING': msg('Zoning'),
-  'UTILITIES': msg('Utilities'),
-  'SERVICES': msg('Services'),
-  'RESIDENTIAL': msg('住宅'),
-  'COMMERCIAL': msg('商业'),
-  'INDUSTRIAL': msg('工业'),
-  'AGRICULTURE': msg('农田与牧场'),
-  'RESEARCH': msg('科研'),
-  'MILITARY': msg('军事'),
-  'PARKING': msg('停车场'),
-  'TRANSIT': msg('公共交通'),
-  'PARKS': msg('Parks'),
-  'SPORTS': msg('Sports'),
-  'WATERFRONT': msg('Waterfront'),
-  'COMMUNITY': msg('Community'),
-  'SPECIAL': msg('Special'),
-  'LANDMARKS': msg('摩天楼与地标'),
-  'DECOR_WATER': msg('水景喷泉'),
-  'DECOR_WATERFRONT': msg('滨水设施'),
-  'DECOR_STREET': msg('街道家具'),
-  'DECOR_NATURE': msg('景观树木'),
-  'DECOR_VENDOR': msg('小吃与摊位'),
-  'DECOR_COMMUNITY': msg('小区设施'),
-  'DECOR_FENCE': msg('围栏围墙'),
-};
+function RoadShortcut() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <path d="M8 3 2 21h20L16 3Z" fill="currentColor" fillOpacity=".15" stroke="none" />
+      <path d="M8 3 2 21M16 3l6 18M12 4v2m0 4v3m0 4v4" />
+    </svg>
+  );
+}
 
-// UI labels for translation
-const UI_LABELS = {
-  viewOverlays: msg('View Overlays'),
-  none: msg('None'),
-  power: msg('Power'),
-  water: msg('Water'),
-  fire: msg('Fire'),
-  police: msg('Police'),
-  health: msg('Health'),
-  education: msg('Education'),
-  subway: msg('Subway'),
-  budget: msg('Budget'),
-  statistics: msg('Statistics'),
-  advisors: msg('Advisors'),
-  settings: msg('Settings'),
-};
+function toolName(tool: Tool) {
+  return tool === 'bulldoze' ? '拆除' : (TOOL_INFO[tool] ?? TOOL_INFO.select).name;
+}
+
+function supportsUpgrade(tool: Tool) {
+  return SERVICE_BUILDING_TYPES.has(tool as BuildingType);
+}
 
 const toolCategories = {
-  'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'] as Tool[],
+  'TOOLS': ['select', 'bulldoze', ...ROAD_TOOL_ORDER, ...COMMUNITY_ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'] as Tool[],
   'ZONES': ['zone_residential', 'zone_commercial', 'zone_industrial'] as Tool[],
   'ZONING': ['zone_dezone', 'zone_water', 'zone_land'] as Tool[],
   'UTILITIES': ['power_plant', 'water_tower', 'nuclear_plant', 'recycling_center', 'logistics_center', 'sewage_treatment', 'water_treatment', 'water_recycling', 'green_energy_plant', 'desalination_plant'] as Tool[],
@@ -334,7 +76,7 @@ const toolCategories = {
   'MILITARY': ['military_base', 'army_barracks', 'tank_factory', 'military_airport', 'shield_dome'] as Tool[],
   'PARKING': [...getLandmarkToolsByCategory('parking')] as Tool[],
   'TRANSIT': [...getLandmarkToolsByCategory('transit'), 'rail_station', 'subway_station'] as Tool[],
-  'PARKS': ['park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead', ...getLandmarkToolsByCategory('parks')] as Tool[],
+  'PARKS': ['tree', 'park', 'park_large', 'tennis', 'playground_small', 'playground_large', 'community_garden', 'pond_park', 'park_gate', 'greenhouse_garden', 'mini_golf_course', 'go_kart_track', 'amphitheater', 'roller_coaster_small', 'campground', 'cabin_house', 'mountain_lodge', 'mountain_trailhead', ...getLandmarkToolsByCategory('parks')] as Tool[],
   'SPORTS': ['tennis', 'basketball_courts', 'soccer_field_small', 'baseball_field_small', 'football_field', 'baseball_stadium', 'swimming_pool', 'skate_park', 'bleachers_field', ...getLandmarkToolsByCategory('sports')] as Tool[],
   'WATERFRONT': ['marina_docks_small', 'pier_large', ...getLandmarkToolsByCategory('waterfront')] as Tool[],
   'COMMUNITY': ['community_center', 'animal_pens_farm', 'office_building_small', ...getLandmarkToolsByCategory('community')] as Tool[],
@@ -349,400 +91,372 @@ const toolCategories = {
   'LANDMARKS': [...getLandmarkToolsByCategory('landmarks')] as Tool[],
 };
 
+type Category = keyof typeof toolCategories;
+
+// The rail order is independent of the tool order within each category.
+const categoryOptions = {
+  RESIDENTIAL: { label: msg('住宅'), icon: House },
+  COMMERCIAL: { label: msg('商业'), icon: Store },
+  INDUSTRIAL: { label: msg('工业'), icon: Factory },
+  TOOLS: { label: msg('道路工具'), icon: Construction },
+  ZONES: { label: msg('Zones'), icon: Grid2X2 },
+  ZONING: { label: msg('Zoning'), icon: Map },
+  TRANSIT: { label: msg('公共交通'), icon: TrainFront },
+  PARKING: { label: msg('停车场'), icon: ParkingSquare },
+  UTILITIES: { label: msg('Utilities'), icon: Zap },
+  SERVICES: { label: msg('Services'), icon: HealthIcon },
+  PARKS: { label: msg('Parks'), icon: TreeIcon },
+  SPORTS: { label: msg('Sports'), icon: TrophyIcon },
+  WATERFRONT: { label: msg('Waterfront'), icon: Waves },
+  COMMUNITY: { label: msg('Community'), icon: AdvisorIcon },
+  AGRICULTURE: { label: msg('农田与牧场'), icon: Wheat },
+  RESEARCH: { label: msg('科研'), icon: FlaskConical },
+  MILITARY: { label: msg('军事'), icon: Shield },
+  SPECIAL: { label: msg('Special'), icon: Castle },
+  LANDMARKS: { label: msg('摩天楼与地标'), icon: Building2 },
+  DECOR_WATER: { label: msg('水景喷泉'), icon: WaterIcon },
+  DECOR_WATERFRONT: { label: msg('滨水设施'), icon: Waves },
+  DECOR_STREET: { label: msg('街道家具'), icon: Armchair },
+  DECOR_NATURE: { label: msg('景观树木'), icon: Trees },
+  DECOR_VENDOR: { label: msg('小吃与摊位'), icon: Utensils },
+  DECOR_COMMUNITY: { label: msg('小区设施'), icon: Blocks },
+  DECOR_FENCE: { label: msg('围栏围墙'), icon: Fence },
+} satisfies Record<Category, { label: string; icon: React.ElementType }>;
+
+const categories = Object.keys(categoryOptions) as Category[];
+const allTools = [...new Set(categories.flatMap(category => toolCategories[category]))];
+
+const panels = [
+  { id: 'budget', label: msg('Budget'), icon: BudgetIcon },
+  { id: 'statistics', label: msg('Statistics'), icon: ChartIcon },
+  { id: 'advisors', label: msg('Advisors'), icon: AdvisorIcon },
+  { id: 'yearbook', label: msg('年鉴'), icon: BookOpen },
+  { id: 'blueprint', label: msg('蓝图'), icon: Map },
+  { id: 'settings', label: msg('Settings'), icon: SettingsIcon },
+] as const;
+
+const overlays = [
+  { id: 'none', label: msg('None'), icon: CircleOff },
+  { id: 'power', label: msg('Power'), icon: PowerIcon },
+  { id: 'water', label: msg('Water'), icon: WaterIcon },
+  { id: 'fire', label: msg('Fire'), icon: FireIcon },
+  { id: 'police', label: msg('Police'), icon: SafetyIcon },
+  { id: 'health', label: msg('Health'), icon: HealthIcon },
+  { id: 'education', label: msg('Education'), icon: EducationIcon },
+  { id: 'subway', label: msg('Subway'), icon: SubwayIcon },
+] as const;
+
 interface MobileToolbarProps {
-  onOpenPanel: (panel: 'budget' | 'statistics' | 'advisors' | 'settings' | 'yearbook' | 'blueprint') => void;
+  onOpenPanel: (panel: typeof panels[number]['id']) => void;
   overlayMode?: OverlayMode;
   setOverlayMode?: (mode: OverlayMode) => void;
 }
 
+// Most catalog names are already Chinese. Avoid hundreds of missing translations per keystroke.
+function useMenuText() {
+  const locale = useLocale();
+  const translate = useMessages();
+  return useCallback((label: string) => (
+    locale === 'zh' && /[\u4e00-\u9fff]/.test(label) ? label : translate(label)
+  ), [locale, translate]);
+}
+
+// Reopening the menu should reveal both the category and the selected material.
+function revealSelection(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: 'nearest' });
+}
+
+function MaterialPicker({ category, onCategoryChange, onSelect }: {
+  category: Category;
+  onCategoryChange: (category: Category) => void;
+  onSelect: (tool: Tool) => void;
+}) {
+  const { state: { selectedTool, stats }, currentStyle } = useGame();
+  const m = useMenuText();
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const tools = useMemo(() => {
+    if (!query) return toolCategories[category];
+    return allTools.filter(tool => m(TOOL_INFO[tool].name).toLowerCase().includes(query)
+      || (tool === 'bulldoze' && toolName(tool).includes(query)));
+  }, [category, query, m]);
+
+  function selectTool(tool: Tool) {
+    if (query && !toolCategories[category].includes(tool)) {
+      const match = categories.find(key => toolCategories[key].includes(tool));
+      if (match) onCategoryChange(match);
+    }
+    onSelect(tool);
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="mx-3 my-2 flex h-11 shrink-0 items-center gap-2 rounded-xl border border-border bg-background pl-3 text-muted-foreground focus-within:border-primary">
+        <Search size={18} aria-hidden="true" />
+        <input
+          type="search"
+          enterKeyHint="search"
+          aria-label="搜索素材"
+          placeholder="搜索素材名称"
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur();
+          }}
+          className="h-full min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-sm placeholder:text-slate-400 [&::-webkit-search-cancel-button]:hidden"
+        />
+        {search && (
+          <Button size="icon" variant="ghost" className="h-11 w-11" aria-label="清空搜索" onClick={() => setSearch('')}>
+            <X size={18} />
+          </Button>
+        )}
+      </div>
+
+      <div className="flex min-h-0 flex-1 border-t border-border">
+        {!query && (
+          <nav aria-label="素材分类" className="w-[96px] shrink-0 space-y-1 overflow-y-auto overscroll-contain border-r border-border bg-background/60 px-1 py-2 min-[375px]:w-[108px]">
+            {categories.map(key => {
+              const { label, icon: Icon } = categoryOptions[key];
+              const active = category === key;
+              return (
+                <Button
+                  key={key}
+                  ref={active ? revealSelection : undefined}
+                  aria-pressed={active}
+                  variant="ghost"
+                  className={`h-auto min-h-12 w-full justify-start gap-1 whitespace-normal rounded-lg px-1.5 text-left text-[13px] leading-5 min-[375px]:gap-1.5 min-[375px]:px-2 min-[375px]:text-sm ${
+                    active ? 'bg-primary/20 font-semibold text-blue-300 hover:bg-primary/20 hover:text-blue-300' : 'text-slate-300'
+                  }`}
+                  onClick={() => onCategoryChange(key)}
+                >
+                  <Icon size={16} className="shrink-0" />
+                  <span className="text-balance">{m(label)}</span>
+                </Button>
+              );
+            })}
+          </nav>
+        )}
+
+        <div
+          key={query || category}
+          className="min-w-0 flex-1 overflow-y-auto overscroll-contain p-2 min-[375px]:px-3"
+          aria-label={query ? '搜索结果' : m(categoryOptions[category].label)}
+          role="group"
+        >
+          {tools.length === 0 && (
+            <p role="status" className="py-10 text-center text-sm text-slate-300">没有找到素材，试试其他名称</p>
+          )}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,96px),1fr))] gap-2">
+            {tools.map(tool => {
+              const info = TOOL_INFO[tool];
+              const selected = selectedTool === tool;
+              const disabled = info.cost > 0 && stats.money < info.cost;
+              return (
+                <button
+                  type="button"
+                  key={tool}
+                  ref={selected && !query ? revealSelection : undefined}
+                  aria-pressed={selected}
+                  disabled={disabled}
+                  onClick={() => selectTool(tool)}
+                  className={`relative flex min-w-0 flex-col items-center gap-1 rounded-xl border px-1 py-2 text-sm transition-colors focus-visible:outline-primary disabled:opacity-50 ${
+                    selected ? 'border-primary bg-primary/15' : 'border-border bg-secondary/70 hover:border-primary/60'
+                  }`}
+                >
+                  {selected && <Check size={18} className="absolute right-1 top-1 rounded-full bg-primary p-0.5 text-primary-foreground" />}
+                  <span aria-hidden="true" className="grid h-20 place-items-center [&_canvas]:bg-transparent">
+                    {toolSymbols[tool]
+                      ? <span className="scale-[2]">{toolSymbols[tool]}</span>
+                      : <ToolThumb tool={tool} pack={currentStyle} size={80} />}
+                  </span>
+                  <span className="w-full break-words font-medium leading-5">{m(toolName(tool))}</span>
+                  {info.cost > 0 && (
+                    <span className="mt-auto flex flex-wrap items-center justify-center gap-1">
+                      <span className={`font-mono text-xs ${disabled ? 'text-red-400' : 'text-green-400'}`}>
+                        ${info.cost.toLocaleString()}
+                      </span>
+                      {supportsUpgrade(tool) && (
+                        <span className="rounded bg-blue-400/15 px-1 text-[10px] leading-4 text-blue-200">可升级</span>
+                      )}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const menuTabs = [
+  { id: 'materials', label: '素材', icon: Blocks },
+  { id: 'styles', label: '风格', icon: Palette },
+  { id: 'overlays', label: '覆盖', icon: Layers },
+  { id: 'management', label: '管理', icon: Landmark },
+];
+
 export function MobileToolbar({ onOpenPanel, overlayMode = 'none', setOverlayMode }: MobileToolbarProps) {
   const { state, setTool, expandCity, shrinkCity, currentStyle, setCurrentStyle } = useGame();
   const { selectedTool, stats } = state;
-  const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
+  const selectedInfo = TOOL_INFO[selectedTool] ?? TOOL_INFO.select;
   const [showMenu, setShowMenu] = useState(false);
-  const [expandCityExpanded, setExpandCityExpanded] = useState(false);
-  const m = useMessages();
+  const [category, setCategory] = useState<Category>('RESIDENTIAL');
+  const m = useMenuText();
 
-  const handleCategoryClick = (category: string) => {
-    if (expandedCategory === category) {
-      setExpandedCategory(null);
-    } else {
-      setExpandedCategory(category);
-    }
-  };
-
-  const handleToolSelect = (tool: Tool, closeMenu: boolean = false) => {
-    // If the tool is already selected and it's not 'select', toggle back to select
-    if (selectedTool === tool && tool !== 'select') {
-      setTool('select');
-    } else {
-      setTool(tool);
-    }
-    setExpandedCategory(null);
-    if (closeMenu) {
-      setShowMenu(false);
-    }
-  };
+  function handleToolSelect(tool: Tool) {
+    setTool(selectedTool === tool ? 'select' : tool);
+    setShowMenu(false);
+  }
 
   return (
-    <>
-      {/* Bottom Toolbar */}
-      <div className="fixed bottom-0 left-0 right-0 z-50 safe-area-bottom">
+    <Dialog.Root open={showMenu} onOpenChange={setShowMenu}>
+      <div className="fixed bottom-0 left-0 right-0 z-50 bg-card safe-area-bottom safe-area-left safe-area-right">
         <Card className="rounded-none border-x-0 border-b-0 bg-card/95 backdrop-blur-sm">
-          {/* Selected tool info - now above the toolbar */}
-          {selectedTool && TOOL_INFO[selectedTool] && (
-            <div className="flex items-center justify-between px-4 py-1.5 border-b border-sidebar-border/50 bg-secondary/30 text-xs">
-              <span className="text-foreground font-medium">
-                {m(TOOL_INFO[selectedTool].name)}
+          <div className="flex items-center justify-between border-b border-sidebar-border/50 bg-secondary/30 px-4 py-1.5 text-xs">
+            <span className="min-w-0 truncate font-medium text-slate-300">
+              {selectedTool === 'select' ? '轻点建筑，查看信息或升级' : m(toolName(selectedTool))}
+              {surfaceTrackType(selectedTool) && (
+                <span className="ml-2 text-blue-200">单指拖动铺设，双指移动或缩放地图</span>
+              )}
+              {supportsUpgrade(selectedTool) && <span className="ml-2 text-blue-200">建成后切换到「选择」升级</span>}
+            </span>
+            {selectedInfo.cost > 0 && (
+              <span className={`shrink-0 font-mono ${stats.money >= selectedInfo.cost ? 'text-green-400' : 'text-red-400'}`}>
+                ${selectedInfo.cost.toLocaleString()}
               </span>
-              {TOOL_INFO[selectedTool].cost > 0 && (
-                <span className={`font-mono ${stats.money >= TOOL_INFO[selectedTool].cost ? 'text-green-400' : 'text-red-400'}`}>
-                  ${TOOL_INFO[selectedTool].cost}
-                </span>
-              )}
-            </div>
-          )}
+            )}
+          </div>
 
-          <div className="flex items-center justify-around px-2 py-2 gap-1">
-            {/* Quick access tools */}
-            <Button
-              variant={selectedTool === 'select' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => handleToolSelect('select')}
-            >
-              {QuickToolIcons.select}
-            </Button>
-
-            <Button
-              variant={selectedTool === 'bulldoze' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11 text-red-400"
-              onClick={() => handleToolSelect('bulldoze')}
-            >
-              {QuickToolIcons.bulldoze}
-            </Button>
-
-            <Button
-              variant={selectedTool === 'road' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => handleToolSelect('road')}
-            >
-              {QuickToolIcons.road}
-            </Button>
-
-            <Button
-              variant={selectedTool === 'rail' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => handleToolSelect('rail')}
-            >
-              {QuickToolIcons.rail}
-            </Button>
-
-            {/* Zone buttons */}
-            <Button
-              variant={selectedTool === 'zone_residential' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => handleToolSelect('zone_residential')}
-            >
-              {QuickToolIcons.zone_residential}
-            </Button>
-
-            <Button
-              variant={selectedTool === 'zone_commercial' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => handleToolSelect('zone_commercial')}
-            >
-              {QuickToolIcons.zone_commercial}
-            </Button>
-
-            <Button
-              variant={selectedTool === 'zone_industrial' ? 'default' : 'ghost'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => handleToolSelect('zone_industrial')}
-            >
-              {QuickToolIcons.zone_industrial}
-            </Button>
-
-            {/* More tools menu button */}
-            <Button
-              variant={showMenu ? 'default' : 'secondary'}
-              size="icon"
-              className="h-11 w-11"
-              onClick={() => setShowMenu(!showMenu)}
-            >
-              {showMenu ? (
-                <CloseIcon size={20} />
-              ) : (
-                <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="1" />
-                  <circle cx="19" cy="12" r="1" />
-                  <circle cx="5" cy="12" r="1" />
-                </svg>
-              )}
-            </Button>
+          <div role="group" aria-label="建造工具" className="grid grid-cols-8 py-1.5 min-[360px]:px-1 min-[384px]:gap-0.5 min-[384px]:px-2">
+            {quickTools.map(tool => (
+              <Button
+                key={tool}
+                aria-pressed={selectedTool === tool}
+                variant="ghost"
+                size="icon"
+                className="h-[52px] w-full min-w-0 flex-col gap-1 rounded-lg text-[11px] leading-tight text-slate-200 aria-pressed:bg-primary/20 aria-pressed:font-semibold aria-pressed:text-blue-200 aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-blue-400/60 min-[384px]:text-xs"
+                onClick={() => handleToolSelect(tool)}
+              >
+                <span aria-hidden="true">{tool === 'road' ? <RoadShortcut /> : toolSymbols[tool]}</span>
+                {m(toolName(tool))}
+              </Button>
+            ))}
+            <Dialog.Trigger asChild>
+              <Button variant="secondary" size="icon" aria-label="打开素材菜单" className="h-[52px] w-full min-w-0 flex-col gap-1 rounded-lg bg-primary/15 text-[11px] leading-tight text-blue-200 min-[384px]:text-xs">
+                <Grid2X2 size={22} />
+                素材
+              </Button>
+            </Dialog.Trigger>
           </div>
         </Card>
       </div>
 
-      {/* Expanded Tool Menu */}
-      {showMenu && (
-        <div className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm" onClick={() => setShowMenu(false)}>
-          <Card
-            className="absolute bottom-20 left-2 right-2 max-h-[70vh] overflow-y-auto overscroll-contain rounded-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* City Management section at top */}
-            <div className="p-3 border-b border-border flex-shrink-0">
-              <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">
-                {m(msg('City Management'))}
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full text-xs"
-                  onClick={() => { onOpenPanel('budget'); setShowMenu(false); }}
-                >
-                  {m(UI_LABELS.budget)}
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[10000] bg-black/50 backdrop-blur-sm" />
+        <Dialog.Content
+          data-fullscreen
+          aria-describedby={undefined}
+          onEscapeKeyDown={event => event.stopPropagation()}
+          className="fixed inset-x-0 bottom-0 z-[10000] mx-auto h-[90dvh] max-h-[calc(100dvh-var(--safe-area-inset-top)-8px)] max-w-5xl overflow-hidden rounded-t-2xl border-t border-sidebar-border bg-card shadow-lg safe-area-bottom safe-area-left safe-area-right landscape:h-[96dvh] motion-safe:animate-in motion-safe:slide-in-from-bottom-8 motion-safe:duration-150"
+        >
+          <Dialog.Title className="sr-only">建造素材与城市管理</Dialog.Title>
+          <Tabs defaultValue="materials" className="flex h-full flex-col">
+            <div className="flex shrink-0 items-center gap-1 border-b border-border p-2">
+              <TabsList aria-label="工具菜单" className="h-auto min-w-0 flex-1 gap-1 bg-transparent p-0">
+                {menuTabs.map(({ id, label, icon: Icon }) => (
+                  (id !== 'overlays' || setOverlayMode) && (
+                    <TabsTrigger
+                      key={id}
+                      value={id}
+                      className="h-11 min-w-0 flex-1 gap-1 rounded-lg px-0 text-slate-300 data-[state=active]:bg-primary/20 data-[state=active]:font-semibold data-[state=active]:text-blue-300"
+                    >
+                      <Icon size={17} />
+                      {label}
+                    </TabsTrigger>
+                  )
+                ))}
+              </TabsList>
+              <Dialog.Close asChild>
+                <Button size="icon" variant="ghost" aria-label="关闭素材菜单" className="h-11 w-11 shrink-0 rounded-full text-slate-300">
+                  <X size={22} />
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full text-xs"
-                  onClick={() => { onOpenPanel('statistics'); setShowMenu(false); }}
-                >
-                  {m(UI_LABELS.statistics)}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full text-xs"
-                  onClick={() => { onOpenPanel('advisors'); setShowMenu(false); }}
-                >
-                  {m(UI_LABELS.advisors)}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full text-xs"
-                  onClick={() => { onOpenPanel('yearbook'); setShowMenu(false); }}
-                >
-                  年鉴
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full text-xs"
-                  onClick={() => { onOpenPanel('blueprint'); setShowMenu(false); }}
-                >
-                  蓝图
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-10 w-full text-xs"
-                  onClick={() => { onOpenPanel('settings'); setShowMenu(false); }}
-                >
-                  {m(UI_LABELS.settings)}
-                </Button>
-              </div>
+              </Dialog.Close>
             </div>
 
-            {/* 建筑风格：全部风格素材平铺，点选后新建筑使用该风格 */}
-            <div className="p-3 border-b border-border flex-shrink-0">
-              <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">
-                新建筑风格（可混搭）
-              </div>
+            <TabsContent value="materials" forceMount className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+              <MaterialPicker category={category} onCategoryChange={setCategory} onSelect={handleToolSelect} />
+            </TabsContent>
+
+            <TabsContent value="styles" className="mt-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+              <h2 className="mb-1 font-semibold">新建筑风格</h2>
+              <p className="mb-4 text-sm text-slate-300">仅用于新建的建筑，同一座城市可以混搭多种风格。</p>
               <StylePicker
-                buildingType="house_medium"
                 selectedStyleId={currentStyle.id}
                 onSelect={setCurrentStyle}
                 columns={3}
-                size={34}
+                size={80}
+                variant="large"
               />
-            </div>
+            </TabsContent>
 
-            {/* Overlay Toggle Section */}
             {setOverlayMode && (
-              <div className="p-3 border-b border-border flex-shrink-0">
-                <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">
-                  {m(UI_LABELS.viewOverlays)}
+              <TabsContent value="overlays" className="mt-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+                <h2 className="mb-3 font-semibold">{m(msg('View Overlays'))}</h2>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {overlays.map(({ id, label, icon: Icon }) => (
+                    <Button
+                      key={id}
+                      variant={overlayMode === id ? 'default' : 'secondary'}
+                      aria-pressed={overlayMode === id}
+                      className="h-16 gap-2 rounded-xl"
+                      onClick={() => { setOverlayMode(id); setShowMenu(false); }}
+                    >
+                      <Icon size={20} />
+                      {m(label)}
+                      {overlayMode === id && <Check size={16} />}
+                    </Button>
+                  ))}
                 </div>
-                <div className="grid grid-cols-4 gap-2">
-                  <Button
-                    variant={overlayMode === 'none' ? 'default' : 'ghost'}
-                    size="sm"
-                    className="h-10 w-full text-xs"
-                    onClick={() => setOverlayMode('none')}
-                  >
-                    {m(UI_LABELS.none)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'power' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'power' ? 'bg-amber-500 hover:bg-amber-600' : ''}`}
-                    onClick={() => setOverlayMode('power')}
-                  >
-                    {m(UI_LABELS.power)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'water' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'water' ? 'bg-blue-500 hover:bg-blue-600' : ''}`}
-                    onClick={() => setOverlayMode('water')}
-                  >
-                    {m(UI_LABELS.water)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'fire' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'fire' ? 'bg-red-500 hover:bg-red-600' : ''}`}
-                    onClick={() => setOverlayMode('fire')}
-                  >
-                    {m(UI_LABELS.fire)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'police' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'police' ? 'bg-blue-600 hover:bg-blue-700' : ''}`}
-                    onClick={() => setOverlayMode('police')}
-                  >
-                    {m(UI_LABELS.police)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'health' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'health' ? 'bg-green-500 hover:bg-green-600' : ''}`}
-                    onClick={() => setOverlayMode('health')}
-                  >
-                    {m(UI_LABELS.health)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'education' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'education' ? 'bg-purple-500 hover:bg-purple-600' : ''}`}
-                    onClick={() => setOverlayMode('education')}
-                  >
-                    {m(UI_LABELS.education)}
-                  </Button>
-                  <Button
-                    variant={overlayMode === 'subway' ? 'default' : 'ghost'}
-                    size="sm"
-                    className={`h-10 w-full text-xs ${overlayMode === 'subway' ? 'bg-yellow-500 hover:bg-yellow-600' : ''}`}
-                    onClick={() => setOverlayMode('subway')}
-                  >
-                    {m(UI_LABELS.subway)}
-                  </Button>
-                </div>
-              </div>
+              </TabsContent>
             )}
 
-            <div>
-              <div className="p-2 space-y-1 pb-4">
-                {/* Category buttons */}
-                {Object.entries(toolCategories).map(([category, tools]) => (
-                  <div key={category}>
-                    {/* Expand City section - appears before ZONING */}
-                    {category === 'ZONING' && (
-                      <div className="mb-1">
-                        <Button
-                          variant={expandCityExpanded ? 'secondary' : 'ghost'}
-                          className="w-full justify-start gap-3 h-12"
-                          onClick={() => setExpandCityExpanded(!expandCityExpanded)}
-                        >
-                          <span className="flex-1 text-left font-medium">{m((CATEGORY_LABELS['EXPAND_CITY']) as Parameters<typeof m>[0])}</span>
-                          <svg
-                            className={`w-4 h-4 transition-transform ${expandCityExpanded ? 'rotate-180' : ''}`}
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                          >
-                            <path d="M6 9l6 6 6-6" />
-                          </svg>
-                        </Button>
-
-                        {/* Expand City actions */}
-                        {expandCityExpanded && (
-                          <div className="pl-4 py-1 space-y-0.5">
-                            <Button
-                              variant="ghost"
-                              className="w-full justify-start gap-3 h-11"
-                              onClick={() => { expandCity(); setShowMenu(false); }}
-                            >
-                              <span className="flex-1 text-left">{m(TOOL_INFO['expand_city'].name)}</span>
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              className="w-full justify-start gap-3 h-11"
-                              onClick={() => { shrinkCity(); setShowMenu(false); }}
-                            >
-                              <span className="flex-1 text-left">{m(TOOL_INFO['shrink_city'].name)}</span>
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <Button
-                      variant={expandedCategory === category ? 'secondary' : 'ghost'}
-                      className="w-full justify-start gap-3 h-12"
-                      onClick={() => handleCategoryClick(category)}
-                    >
-                      <span className="flex-1 text-left font-medium">{m((CATEGORY_LABELS[category] || category) as Parameters<typeof m>[0])}</span>
-                      <svg
-                        className={`w-4 h-4 transition-transform ${expandedCategory === category ? 'rotate-180' : ''}`}
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                      >
-                        <path d="M6 9l6 6 6-6" />
-                      </svg>
-                    </Button>
-
-                    {/* Expanded tools */}
-                    {expandedCategory === category && (
-                      <div className="pl-4 py-1 space-y-0.5">
-                        {tools.map((tool) => {
-                          const info = TOOL_INFO[tool];
-                          if (!info) return null;
-                          const canAfford = stats.money >= info.cost;
-
-                          return (
-                            <Button
-                              key={tool}
-                              variant={selectedTool === tool ? 'default' : 'ghost'}
-                              className="w-full justify-start gap-3 h-11"
-                              disabled={!canAfford && info.cost > 0}
-                              onClick={() => handleToolSelect(tool, true)}
-                            >
-                              <BuildingThumb tool={tool} pack={currentStyle} size={32} />
-                              <span className="flex-1 text-left">{m(info.name)}</span>
-                              {info.cost > 0 && (
-                                <span className={`text-xs font-mono ${canAfford ? 'text-green-400' : 'text-red-400'}`}>
-                                  ${info.cost}
-                                </span>
-                              )}
-                            </Button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+            <TabsContent value="management" className="mt-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+              <h2 className="mb-3 font-semibold">{m(msg('City Management'))}</h2>
+              <div className="grid grid-cols-3 gap-2">
+                {panels.map(({ id, label, icon: Icon }) => (
+                  <Button
+                    key={id}
+                    variant="secondary"
+                    className="h-20 flex-col gap-2 rounded-xl px-1"
+                    onClick={() => { onOpenPanel(id); setShowMenu(false); }}
+                  >
+                    <Icon size={22} className="text-blue-300" />
+                    {m(label)}
+                  </Button>
                 ))}
               </div>
-            </div>
-          </Card>
-        </div>
-      )}
-    </>
+              <details className="group mt-4 border-t border-border">
+                <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 text-sm font-medium">
+                  <LandPlot size={18} />
+                  {m(msg('Expand City'))}
+                  <ChevronDown size={18} className="ml-auto group-open:rotate-180" />
+                </summary>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant="secondary" className="h-12 rounded-lg" onClick={() => { expandCity(); setShowMenu(false); }}>
+                    {m(TOOL_INFO.expand_city.name)}
+                  </Button>
+                  <Button variant="secondary" className="h-12 rounded-lg" onClick={() => { shrinkCity(); setShowMenu(false); }}>
+                    {m(TOOL_INFO.shrink_city.name)}
+                  </Button>
+                </div>
+              </details>
+            </TabsContent>
+          </Tabs>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

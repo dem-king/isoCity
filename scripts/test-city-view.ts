@@ -11,6 +11,8 @@ import { getSpriteRenderInfo } from '@/components/game/buildingSprite';
 import { analyzeCellPixels } from '@/components/game/spriteCalibration';
 import { getElevationPx, getNaturalGrassColor, syncTerrain } from '@/components/game/terrain';
 import { getAmbientColor, getDarkness } from '@/components/game/lightingSystem';
+import { buildStraightPath, moveTouchTrack, surfaceTrackType, trackPreview, type TrackDrag } from '@/components/game/trackDrag';
+import { createBridgesOnPath, createInitialGameState, placeBuilding } from '@/lib/simulation';
 import { buildViewGrid, getViewBuildingSize, viewToWorldOrigin, worldToView, worldToViewOrigin } from '@/components/game/viewRotation';
 import { cameraTarget, centerOn, cityFocus } from '@/components/game/roam/camera';
 import { createBuildings, updateBuildingLights } from '@/components/game/roam/buildings';
@@ -70,6 +72,32 @@ function place(x: number, y: number, type: Tile['building']['type'], size = 1, t
     target[y + dy][x + dx].building.type = dx || dy ? 'empty' : type;
   }
 }
+
+// 从右岸反向快速划过三格水面。检查手指抖动、漏掉中间移动事件、锁轴和两岸落点。
+let riverCity = createInitialGameState(32);
+const river = riverCity.grid;
+for (let x = 1; x <= 7; x++) place(x, 2, x >= 3 && x <= 5 ? 'water' : 'grass', 1, river);
+const bank = { x: 7, y: 2 };
+const touch: TrackDrag = { tool: 'road', start: bank, end: { ...bank }, axis: null };
+assert.equal(surfaceTrackType(touch.tool), 'road');
+assert.equal(surfaceTrackType('select'), null);
+assert.equal(moveTouchTrack(touch, { x: 7, y: 3 }, 3), touch, '格线附近轻点不应铺到邻格');
+const moving = moveTouchTrack(touch, { x: 4, y: 2 }, 55);
+const release = moveTouchTrack(moving, { x: 1, y: 3 }, 108);
+const crossing = buildStraightPath(release.start, release.end, release.axis);
+assert.deepEqual(crossing, [7, 6, 5, 4, 3, 2, 1].map(x => ({ x, y: 2 })));
+assert.deepEqual(trackPreview(river, crossing, touch.tool),
+  ['land', 'land', 'valid', 'valid', 'valid', 'land', 'land']);
+assert.equal(trackPreview(river, crossing.slice(0, 5), touch.tool)[4], 'invalid', '未触及对岸时不应预告架桥');
+assert.equal(trackPreview(river, crossing, 'bike_lane')[3], 'invalid');
+for (const { x, y } of crossing) {
+  if (river[y][x].building.type !== 'water') riverCity = placeBuilding(riverCity, x, y, 'road', null);
+}
+const linked = createBridgesOnPath(riverCity, crossing, 'road');
+assert.deepEqual(crossing.map(({ x, y }) => linked.grid[y][x].building.type),
+  ['road', 'road', 'bridge', 'bridge', 'bridge', 'road', 'road']);
+assert.equal(linked.grid[2][4].building.bridgeType, 'large');
+console.log('✓ 触屏反向拖动连续铺路，跨河预览和大桥落点一致');
 
 // 预览与正式建筑都应落在旋转后占地的最小坐标，选图则始终使用原始世界坐标。
 const sites = [

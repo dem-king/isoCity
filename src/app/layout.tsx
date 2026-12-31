@@ -3,6 +3,7 @@ import { Playfair_Display, DM_Sans } from 'next/font/google';
 import { Analytics } from '@vercel/analytics/next';
 import './globals.css';
 import { GTProvider } from "gt-next";
+import { AuthProvider } from '@/context/AuthContext';
 import { SaveSyncProvider } from '@/components/SaveSyncProvider';
 
 const playfair = Playfair_Display({
@@ -25,10 +26,10 @@ export const metadata: Metadata = {
     default: 'ISO 世界 — 游戏大厅',
     template: 'ISO 世界 — %s',
   },
-  description: '一个入口，两个世界：在《大帅哥城市》规划你的大都会，或在《IsoCoaster》打造你的过山车乐园。',
+  description: '在《大帅哥城市》规划你的大都会；过山车主题乐园设计中，敬请期待。',
   openGraph: {
     title: 'ISO 世界 — 游戏大厅',
-    description: '一个入口，两个世界：在《大帅哥城市》规划你的大都会，或在《IsoCoaster》打造你的过山车乐园。',
+    description: '在《大帅哥城市》规划你的大都会；过山车主题乐园设计中，敬请期待。',
     type: 'website',
     siteName: 'ISO 世界',
     images: [
@@ -84,7 +85,7 @@ export default async function RootLayout({ children }: {children: React.ReactNod
         type="image/webp" />
 
       </head>
-      <body className="bg-background text-foreground antialiased font-sans overflow-hidden"><GTProvider locale="zh"><SaveSyncProvider>{children}</SaveSyncProvider><Analytics /></GTProvider></body>
+      <body className="bg-background text-foreground antialiased font-sans overflow-hidden"><GTProvider locale="zh"><AuthProvider><SaveSyncProvider>{children}</SaveSyncProvider></AuthProvider><Analytics /></GTProvider></body>
     </html>
   );
 }

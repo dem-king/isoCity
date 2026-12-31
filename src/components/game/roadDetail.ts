@@ -240,7 +240,7 @@ export function drawRoadStreetLamps(ctx: CanvasRenderingContext2D, opts: RoadDet
 // keep their corners clear.
 // ---------------------------------------------------------------------------
 
-type GreeneryRoadType = 'pedestrian_path' | 'cobblestone_road' | 'dirt_road' | 'bike_lane';
+type GreeneryRoadType = 'pedestrian_path' | 'cobblestone_road' | 'dirt_road' | 'bike_lane' | 'community_path';
 
 interface GreeneryStyle {
   /** 每格最多几棵乔木 */
@@ -275,6 +275,11 @@ const GREENERY_STYLE: Record<GreeneryRoadType, GreeneryStyle> = {
   dirt_road: {
     maxTrees: 1, tree: 0.16, bush: 0.18, flower: 0.2, tuft: 0.48, blossom: 0.08,
     flowers: ['#ffffff', '#ffe082', '#e1bee7'],
+  },
+  community_path: {
+    // 宅间花园步道：花丛与灌木为主，少量花树点缀楼间景观
+    maxTrees: 1, tree: 0.32, bush: 0.3, flower: 0.44, tuft: 0.16, blossom: 0.42,
+    flowers: ['#f48fb1', '#ffe082', '#ffffff', '#ce93d8', '#ffb74d'],
   },
 };
 
@@ -455,7 +460,7 @@ export interface RoadGreeneryOptions {
 
 /**
  * 在草底道路的空闲角落种植绿化：乔木（圆冠 / 花树 / 针叶）、灌木、花丛、草簇。
- * 仅对步行街、鹅卵石路、泥土路、自行车道生效；路口（3+ 连通）交给红绿灯与斑马线。
+ * 仅对步行街、鹅卵石路、泥土路、自行车道、宅间步道生效；路口（3+ 连通）交给红绿灯与斑马线。
  */
 export function drawRoadGreenery(ctx: CanvasRenderingContext2D, opts: RoadGreeneryOptions): void {
   const { x, y, gridX, gridY, zoom, buildingType, adj } = opts;

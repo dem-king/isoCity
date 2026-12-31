@@ -256,13 +256,15 @@ export function useMultiplayerSync() {
     }
     
     game.setBridgeCallback(({ pathTiles, trackType }) => {
+      // The receiving city needs both approaches before it checks the crossing.
+      flushPlacements();
       multiplayer.dispatchAction({ type: 'createBridges', pathTiles, trackType });
     });
     
     return () => {
       game.setBridgeCallback(null);
     };
-  }, [multiplayer, multiplayer?.connectionState, game]);
+  }, [multiplayer, multiplayer?.connectionState, game, flushPlacements]);
 
   // Keep the game state synced with the Supabase database
   // The provider handles throttling internally (saves every 3 seconds max)

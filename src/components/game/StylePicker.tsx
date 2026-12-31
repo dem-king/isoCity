@@ -1,7 +1,9 @@
 'use client';
 
 import React from 'react';
+import { Check } from 'lucide-react';
 import { BuildingType, Tool } from '@/types/game';
+import { cn } from '@/lib/utils';
 import {
   BUILDING_STYLES,
   DEFAULT_BUILDING_STYLE_ID,
@@ -21,6 +23,7 @@ export function StylePicker({
   onSelect,
   columns = 4,
   size = 30,
+  variant = 'compact',
   className = '',
 }: {
   buildingType?: Tool | BuildingType;
@@ -28,13 +31,15 @@ export function StylePicker({
   onSelect: (styleId: string) => void;
   columns?: number;
   size?: number;
+  variant?: 'compact' | 'large';
   className?: string;
 }) {
   const selected = normalizeBuildingStyleId(selectedStyleId) ?? DEFAULT_BUILDING_STYLE_ID;
+  const large = variant === 'large';
 
   return (
     <div
-      className={`grid gap-1 ${className}`}
+      className={cn('grid', large ? 'gap-2' : 'gap-1', className)}
       style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
     >
       {BUILDING_STYLES.map((style) => {
@@ -46,14 +51,21 @@ export function StylePicker({
             title={style.name}
             aria-pressed={active}
             onClick={() => onSelect(style.id)}
-            className={`flex flex-col items-center gap-0.5 rounded-md border px-0.5 py-1.5 transition-colors duration-100 ${
+            className={cn(
+              'relative flex flex-col items-center border px-0.5 transition-colors duration-100',
+              large ? 'gap-1 rounded-xl py-3 [&_canvas]:bg-transparent' : 'gap-0.5 rounded-md py-1.5',
               active
                 ? 'border-primary bg-primary/15 text-sidebar-foreground'
-                : 'border-transparent bg-muted/25 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-            }`}
+                : large
+                  ? 'border-border bg-secondary/70 text-foreground hover:border-primary/60'
+                  : 'border-transparent bg-muted/25 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+            )}
           >
+            {large && active && (
+              <Check size={18} className="absolute right-1 top-1 rounded-full bg-primary p-0.5 text-primary-foreground" />
+            )}
             <BuildingThumb tool={buildingType as Tool} pack={style} size={size} />
-            <span className="w-full truncate text-center text-[10px] leading-tight">{style.name}</span>
+            <span className={cn('w-full truncate text-center', large ? 'text-sm' : 'text-[10px] leading-tight')}>{style.name}</span>
           </button>
         );
       })}

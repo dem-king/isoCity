@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
-import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { COMMUNITY_ROAD_TOOL_ORDER, ROAD_TOOL_ORDER } from '@/lib/roadTypes';
 import { getDecorToolsByCategory, type DecorCategory } from '@/games/isocity/types/decorations';
 import { AGRICULTURE_KEYWORDS, getLandmarkCategory, LANDMARK_TOOL_TYPES } from '@/games/isocity/types/landmarks';
 import * as VisuallyHidden from '@radix-ui/react-visually-hidden';
@@ -70,7 +70,7 @@ function buildMenuItems(): MenuItem[] {
   const items: MenuItem[] = [];
 
   // Tools category
-  const toolsCategory: Tool[] = ['select', 'bulldoze', ...ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'];
+  const toolsCategory: Tool[] = ['select', 'bulldoze', ...ROAD_TOOL_ORDER, ...COMMUNITY_ROAD_TOOL_ORDER, 'rail', 'hsr', 'subway'];
   toolsCategory.forEach(tool => {
     const info = TOOL_INFO[tool];
     items.push({
@@ -82,7 +82,9 @@ function buildMenuItems(): MenuItem[] {
       cost: info.cost,
       category: 'tools',
       keywords: [info.name.toLowerCase(), tool, 'tool', 'infrastructure',
-        ...(tool === 'hsr' ? ['高铁', '高铁轨道', '动车', 'hsr', 'high speed', 'rail'] : [])],
+        ...(tool === 'hsr' ? ['高铁', '高铁轨道', '动车', 'hsr', 'high speed', 'rail'] : []),
+        ...(COMMUNITY_ROAD_TOOL_ORDER.includes(tool as (typeof COMMUNITY_ROAD_TOOL_ORDER)[number])
+          ? ['小区', '小区道路', '小区内部道路', 'community'] : [])],
     });
   });
 

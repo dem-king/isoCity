@@ -13,6 +13,7 @@ import { Play, Plus, Users, Compass, ArrowUpRight, Trash2, MapPin, Layers, Cpu, 
 import { INFINITE_MONEY, formatMoney } from '@/lib/money';
 import { START_YEAR } from '@/lib/simulation';
 import { saveGet, saveRemove, saveSet, refreshSavesFromServer } from '@/lib/saveStorage';
+import { AccountMenu } from '@/components/auth/AccountMenu';
 import { canPrepareSpritesInBackground, preloadMapSheets } from '@/components/game/imageLoader';
 import { centerOn, cityFocus } from '@/components/game/roam/camera';
 import { visibleSpritePaths } from '@/components/game/visibleTiles';
@@ -378,6 +379,7 @@ export default function HomePage() {
                 <ArrowLeft className="h-3.5 w-3.5 transition-transform duration-300 group-hover:-translate-x-0.5" />
                 <span className="tracking-[0.14em]">游戏大厅</span>
               </Link>
+              <AccountMenu />
               <span className="hidden sm:inline">v1.0</span>
             </div>
           </header>

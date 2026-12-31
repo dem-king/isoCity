@@ -1,11 +1,12 @@
+import { speedMultiplierFor } from './speedMultiplier';
 import React, { useCallback, useRef } from 'react';
 import { Bus, Car, CarDirection, EmergencyVehicle, EmergencyVehicleType, Pedestrian, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
-import { BUS_MIN_ZOOM, BUS_SPEED_MAX, BUS_SPEED_MIN, BUS_SPAWN_INTERVAL_MAX, BUS_SPAWN_INTERVAL_MIN, BUS_STOP_DURATION_MAX, BUS_STOP_DURATION_MIN, CAR_COLORS, CAR_MIN_ZOOM, CAR_MIN_ZOOM_MOBILE, DIRECTION_META, MAX_BUSES, MAX_BUSES_MOBILE, PEDESTRIAN_MAX_COUNT, PEDESTRIAN_MAX_COUNT_MOBILE, PEDESTRIAN_MIN_ZOOM, PEDESTRIAN_MIN_ZOOM_MOBILE, PEDESTRIAN_ROAD_TILE_DENSITY, PEDESTRIAN_ROAD_TILE_DENSITY_MOBILE, PEDESTRIAN_SPAWN_BATCH_SIZE, PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE, PEDESTRIAN_SPAWN_INTERVAL, PEDESTRIAN_SPAWN_INTERVAL_MOBILE, VEHICLE_FAR_ZOOM_THRESHOLD } from './constants';
+import { BUS_MIN_ZOOM, BUS_SPEED_MAX, BUS_SPEED_MIN, BUS_SPAWN_INTERVAL_MAX, BUS_SPAWN_INTERVAL_MIN, BUS_STOP_DURATION_MAX, BUS_STOP_DURATION_MIN, CAR_COLORS, CAR_MIN_ZOOM, CAR_MIN_ZOOM_MOBILE, DIRECTION_META, MAX_BUSES, MAX_BUSES_MOBILE, PEDESTRIAN_MIN_ZOOM, PEDESTRIAN_MIN_ZOOM_MOBILE, VEHICLE_FAR_ZOOM_THRESHOLD } from './constants';
 import { isRoadTile, getDirectionOptions, pickNextDirection, findPathOnRoads, findPathForMode, getDirectionToTile, gridToScreen, blocksVehicleGateEntry, getGateLaneFactor } from './utils';
 import { findStations, findFires, SPORTS_TYPES, ACTIVE_RECREATION_TYPES } from './gridFinders';
 import { busLineSignature, busFleetSizes, planBusLines, type BusLine } from '@/games/isocity/transit/busNetwork';
-import { getPedestrianCandidates } from './pedestrianCandidates';
 import { drawPedestrians as drawPedestriansUtil } from './drawPedestrians';
+import type { BuildingOccluder } from './buildingOcclusion';
 import { BuildingType, Tile } from '@/types/game';
 import {
   getTrafficLightState,
@@ -29,8 +30,7 @@ import {
 import { getRandomCrimeType, getCrimeDuration, getCrimeSeverity } from './incidentData';
 import {
   advanceParkingCar,
-  drawParkingTransitionCar,
-  releaseParkingReservations,
+  drawParkingVehicles,
   syncParkingVisuals,
   updateParkingDynamics,
 } from './parkingVisual';
@@ -38,6 +38,7 @@ import {
   CRIME_SEVERITY_RANK,
   MAX_POLICE_CARS_PER_STATION,
   POLICE_CAR_SPEED,
+  crimeActivityBias,
   crimeTimeOfDayFactor,
   isPoliceStationOperational,
   policeSceneSeconds,
@@ -45,16 +46,25 @@ import {
   type CrimeIncident,
 } from '@/games/isocity/realism/crimeWatch';
 import {
-  createPedestrian,
-  updatePedestrianState,
-  spawnPedestrianAtRecreation,
-  spawnPedestrianFromBuilding,
-  spawnPedestrianInsideBuilding,
-  spawnPedestrianApproachingShop,
-  getRandomBeachTile,
-  spawnPedestrianAtBeach,
-} from './pedestrianSystem';
-import { drawBusSprite, drawCarSprite, drawEmergencyVehicleSprite } from './sprites/vehicleSprites';
+  ambientVehicleFactor,
+  segmentSpeedRatio,
+} from '@/games/isocity/realism/ambient';
+import { isWeekendOrHoliday } from '@/games/isocity/realism/clock';
+import { COMMERCIAL_BUILDINGS, INDUSTRIAL_BUILDINGS } from '@/games/isocity/types/buildings';
+import {
+  ACCIDENT_SELF_CLEAR_SECONDS,
+  AMBULANCE_SPEED,
+  MAX_ACTIVE_ACCIDENTS,
+  MAX_AMBULANCES_PER_HOSPITAL,
+  accidentSceneSeconds,
+  accidentSpawnChance,
+  pickAccidentSeverity,
+  reportAccidentOutcome,
+  type AccidentIncident,
+} from '@/games/isocity/realism/accidents';
+import { updatePedestrianState } from './pedestrianSystem';
+import type { Weather } from '@/games/isocity/types/realism';
+import { drawBusSprite, drawCarSprite, drawTruckSprite, drawEmergencyVehicleSprite } from './sprites/vehicleSprites';
 
 /** Train type for crossing detection (minimal interface) */
 export interface TrainForCrossing {
@@ -63,6 +73,114 @@ export interface TrainForCrossing {
   direction: CarDirection;
   progress: number;
   carriages: { tileX: number; tileY: number }[];
+}
+
+/** 商业建筑集合：商业区在营业时段人流集中，发案活动度更高 */
+const COMMERCIAL_SET = new Set<string>(COMMERCIAL_BUILDINGS);
+const INDUSTRIAL_SET = new Set<string>(INDUSTRIAL_BUILDINGS);
+
+// ---- 货运配送卡车（仓库 → 商业/工业，数据层 OD 的画面演出）----
+const TRUCK_SPEED_MIN = 0.24;
+const TRUCK_SPEED_MAX = 0.34;
+const MAX_DELIVERY_TRUCKS = 6;
+const TRUCK_COLORS = ['#4a90d9', '#d97b4a', '#4aa86b', '#c9c9c9', '#8a6fb8', '#d9c14a'];
+
+// ---- 车辆自然离场：寿命到期 → 驶向地图边缘出城；路网不通边界时短暂淡出 ----
+/** 找不到出城路时，车辆淡出所需秒数 */
+export const CAR_FADE_OUT_SECONDS = 0.8;
+/** 配送货车到店卸货：停靠并淡出的时长（秒） */
+const TRUCK_UNLOAD_FADE_SECONDS = 0.9;
+/** 出城车辆在边界格上滑出多远后回收（格内进度，0.5 即越过格边） */
+const CAR_EXIT_PROGRESS = 0.6;
+
+/** 从 (x, y) 沿 direction 走一步是否会驶出地图 */
+export function isOutwardStep(direction: CarDirection, x: number, y: number, gridSize: number): boolean {
+  const step = DIRECTION_META[direction].step;
+  const nx = x + step.x;
+  const ny = y + step.y;
+  return nx < 0 || ny < 0 || nx >= gridSize || ny >= gridSize;
+}
+
+/** 在边界格上挑一个朝地图外的方向 */
+function pickOutwardDirection(x: number, y: number, gridSize: number): CarDirection | null {
+  const dirs: CarDirection[] = ['north', 'south', 'east', 'west'];
+  const outward = dirs.filter(d => isOutwardStep(d, x, y, gridSize));
+  if (outward.length === 0) return null;
+  return outward[Math.floor(Math.random() * outward.length)];
+}
+
+/** 地图边缘的机动车道格（车辆进出城的口子，去重） */
+export function collectBoundaryRoads(grid: Tile[][], gridSize: number): { x: number; y: number }[] {
+  const seen = new Set<number>();
+  const roads: { x: number; y: number }[] = [];
+  const push = (x: number, y: number) => {
+    const key = y * gridSize + x;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (isRoadTile(grid, gridSize, x, y)) roads.push({ x, y });
+  };
+  for (let i = 0; i < gridSize; i++) {
+    push(i, 0);
+    push(i, gridSize - 1);
+    push(0, i);
+    push(gridSize - 1, i);
+  }
+  return roads;
+}
+
+/**
+ * 为寿命到期的车辆规划一条去地图边缘的出城路线：
+ * 取最近的几个边界道路格逐个寻路，返回第一条走得通的路；路网不通边界时返回 null。
+ */
+export function findCarExitPath(
+  grid: Tile[][],
+  gridSize: number,
+  fromX: number,
+  fromY: number
+): { x: number; y: number }[] | null {
+  const boundary = collectBoundaryRoads(grid, gridSize);
+  if (boundary.length === 0) return null;
+  boundary.sort(
+    (a, b) =>
+      Math.abs(a.x - fromX) + Math.abs(a.y - fromY) - (Math.abs(b.x - fromX) + Math.abs(b.y - fromY))
+  );
+  const attempts = Math.min(boundary.length, 5);
+  for (let i = 0; i < attempts; i++) {
+    const target = boundary[i];
+    const path = findPathOnRoads(grid, gridSize, fromX, fromY, target.x, target.y);
+    if (path && path.length > 0) {
+      const last = path[path.length - 1];
+      if (last.x === target.x && last.y === target.y) return path;
+    }
+  }
+  return null;
+}
+
+/**
+ * 出城车辆到达路线中的某一格（或刚开始出城）时，按路线调整车头方向；
+ * 到达路线终点（边界格）后改为朝地图外行驶。
+ */
+function applyExitDirection(car: Car, x: number, y: number, gridSize: number): void {
+  const exit = car.exit;
+  if (!exit) return;
+  let idx = exit.pathIndex;
+  if (idx < exit.path.length && exit.path[idx].x === x && exit.path[idx].y === y) {
+    // 已在路线当前格（从上一格规划的情形）
+  } else if (idx + 1 < exit.path.length && exit.path[idx + 1].x === x && exit.path[idx + 1].y === y) {
+    idx += 1;
+  } else {
+    return; // 不在路线上：保持现状
+  }
+  exit.pathIndex = idx;
+  const nextDir = idx >= exit.path.length - 1
+    ? pickOutwardDirection(x, y, gridSize)
+    : getDirectionToTile(x, y, exit.path[idx + 1].x, exit.path[idx + 1].y);
+  if (nextDir && nextDir !== car.direction) {
+    car.direction = nextDir;
+    const baseLaneOffset = 4 + Math.random() * 2;
+    const laneSign = (nextDir === 'north' || nextDir === 'east') ? 1 : -1;
+    car.laneOffset = laneSign * baseLaneOffset;
+  }
 }
 
 export interface VehicleSystemRefs {
@@ -77,9 +195,14 @@ export interface VehicleSystemRefs {
   emergencyDispatchTimerRef: React.MutableRefObject<number>;
   activeCrimeIncidentsRef: React.MutableRefObject<Map<string, CrimeIncident>>;
   crimeSpawnTimerRef: React.MutableRefObject<number>;
+  activeAccidentsRef: React.MutableRefObject<Map<string, AccidentIncident>>;
+  accidentSpawnTimerRef: React.MutableRefObject<number>;
+  truckSpawnTimerRef: React.MutableRefObject<number>;
   pedestriansRef: React.MutableRefObject<Pedestrian[]>;
   pedestrianIdRef: React.MutableRefObject<number>;
   pedestrianSpawnTimerRef: React.MutableRefObject<number>;
+  /** 建筑层每次重绘时记录的精灵遮挡表，供行人/进场车辆正确参与前后遮挡 */
+  buildingOccludersRef: React.MutableRefObject<BuildingOccluder[]>;
   trafficLightTimerRef: React.MutableRefObject<number>;
   trainsRef: React.MutableRefObject<TrainForCrossing[]>;
 }
@@ -107,11 +230,11 @@ function isFireStationOperational(building: Tile['building'] | undefined): boole
   return building.constructionProgress === undefined || building.constructionProgress >= 100;
 }
 
-/** 某消防局在编的消防车数量（含出动、现场处置、归队途中） */
-function countStationTrucks(vehicles: EmergencyVehicle[], stationX: number, stationY: number): number {
+/** 按站点和车型统计在编车辆，含出动、现场处置和归队途中。 */
+function countStationVehicles(vehicles: EmergencyVehicle[], type: EmergencyVehicleType, stationX: number, stationY: number): number {
   let count = 0;
   for (const v of vehicles) {
-    if (v.type === 'fire_truck' && v.stationX === stationX && v.stationY === stationY) count++;
+    if (v.type === type && v.stationX === stationX && v.stationY === stationY) count++;
   }
   return count;
 }
@@ -125,13 +248,32 @@ function countAssignedTrucks(vehicles: EmergencyVehicle[], x: number, y: number)
   return count;
 }
 
-/** 某警察局在编的巡逻车数量（含出警、现场处置、归队途中） */
-function countStationPoliceCars(vehicles: EmergencyVehicle[], stationX: number, stationY: number): number {
-  let count = 0;
-  for (const v of vehicles) {
-    if (v.type === 'police_car' && v.stationX === stationX && v.stationY === stationY) count++;
+/** 已建成、未废弃且通电的医院才能派出救护车 */
+function isHospitalOperational(building: Tile['building'] | undefined): boolean {
+  if (!building || building.abandoned) return false;
+  if (building.constructionProgress !== undefined && building.constructionProgress < 100) return false;
+  if (building.powered === false) return false;
+  return true;
+}
+
+// 医院可有多个出入口。只从紧贴占地的道路发车，不能跨过空地或选择孤立的道路。
+function ambulancePath(
+  grid: Tile[][], size: number, hospitalX: number, hospitalY: number, targetX: number, targetY: number
+): EmergencyVehicle['path'] | null {
+  if (grid[hospitalY]?.[hospitalX]?.building.type !== 'hospital' || !isRoadTile(grid, size, targetX, targetY)) return null;
+  const { width, height } = getBuildingSize('hospital');
+  let best: EmergencyVehicle['path'] | null = null;
+  for (let y = hospitalY - 1; y <= hospitalY + height; y++) {
+    for (let x = hospitalX - 1; x <= hospitalX + width; x++) {
+      const outsideX = x < hospitalX || x >= hospitalX + width;
+      const outsideY = y < hospitalY || y >= hospitalY + height;
+      if (outsideX === outsideY || !isRoadTile(grid, size, x, y)) continue;
+      if (best && Math.abs(x - targetX) + Math.abs(y - targetY) + 1 >= best.length) continue;
+      const path = findPathOnRoads(grid, size, x, y, targetX, targetY);
+      if (path && (!best || path.length < best.length)) best = path;
+    }
   }
-  return count;
+  return best;
 }
 
 export function useVehicleSystems(
@@ -150,14 +292,17 @@ export function useVehicleSystems(
     emergencyDispatchTimerRef,
     activeCrimeIncidentsRef,
     crimeSpawnTimerRef,
+    activeAccidentsRef,
+    accidentSpawnTimerRef,
+    truckSpawnTimerRef,
     pedestriansRef,
-    pedestrianIdRef,
-    pedestrianSpawnTimerRef,
+    buildingOccludersRef,
     trafficLightTimerRef,
     trainsRef,
   } = refs;
 
-  const { worldStateRef, gridVersionRef, cachedRoadTileCountRef, cachedIntersectionMapRef, state, isMobile } = systemState;
+  const { worldStateRef, gridVersionRef, cachedIntersectionMapRef, state, isMobile } = systemState;
+  void state;
 
   // 机动车道路数量独立缓存（仅机动车道与公路桥）：步行街/自行车道/鹅卵石路不再虚增汽车配额
   const motorRoadCountCacheRef = useRef<{ count: number; gridVersion: number }>({ count: 0, gridVersion: -1 });
@@ -169,35 +314,34 @@ export function useVehicleSystems(
   });
   const appliedBusLineSignatureRef = useRef('');
 
+  /**
+   * 过境车流（城际/外部来车）：只从地图边缘的道路驶入，开满寿命后由出城逻辑驶离地图。
+   * 城内居民的自驾出行由城市生活调度器（cityLife/useCityLife）从家门口路缘生成，
+   * 这里不再在路网内部随机放车。
+   */
   const spawnRandomCar = useCallback(() => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
     if (!currentGrid || currentGridSize <= 0) return false;
-    
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const tileX = Math.floor(Math.random() * currentGridSize);
-      const tileY = Math.floor(Math.random() * currentGridSize);
-      if (!isRoadTile(currentGrid, currentGridSize, tileX, tileY)) continue;
-      
-      const options = getDirectionOptions(currentGrid, currentGridSize, tileX, tileY);
+    // Cars have a limited lifespan - shorter on mobile to reduce crowding
+    const carMaxAge = isMobile 
+      ? 25 + Math.random() * 15   // 25-40 seconds on mobile
+      : 45 + Math.random() * 30; // 45-75 seconds on desktop
+
+    const boundary = collectBoundaryRoads(currentGrid, currentGridSize);
+    for (let attempt = 0; attempt < 8 && boundary.length > 0; attempt++) {
+      const tile = boundary[Math.floor(Math.random() * boundary.length)];
+      const options = getDirectionOptions(currentGrid, currentGridSize, tile.x, tile.y)
+        .filter(d => !isOutwardStep(d, tile.x, tile.y, currentGridSize));
       if (options.length === 0) continue;
-      
       const direction = options[Math.floor(Math.random() * options.length)];
-      // Lane offset based on direction for proper right-hand traffic
-      // Positive offset = right side of road in direction of travel
       const baseLaneOffset = 4 + Math.random() * 2;
-      // North and East get positive offset, South and West get negative
       const laneSign = (direction === 'north' || direction === 'east') ? 1 : -1;
-      // Cars have a limited lifespan - shorter on mobile to reduce crowding
-      const carMaxAge = isMobile 
-        ? 25 + Math.random() * 15   // 25-40 seconds on mobile
-        : 45 + Math.random() * 30; // 45-75 seconds on desktop
-      
       carsRef.current.push({
         id: carIdRef.current++,
-        tileX,
-        tileY,
+        tileX: tile.x,
+        tileY: tile.y,
         direction,
-        progress: Math.random() * 0.8,
+        progress: -0.35, // 从地图边缘外驶入
         speed: (0.35 + Math.random() * 0.35) * 0.7,
         age: 0,
         maxAge: carMaxAge,
@@ -206,9 +350,54 @@ export function useVehicleSystems(
       });
       return true;
     }
-    
     return false;
   }, [worldStateRef, carsRef, carIdRef, isMobile]);
+
+  /** 配送货车：从仓库/物流中心沿路网驶向商业（补货）或工业（原料），到达即卸货消失 */
+  const spawnDeliveryTruck = useCallback((): boolean => {
+    const { grid: currentGrid, gridSize: currentGridSize, clock } = worldStateRef.current;
+    if (!currentGrid || currentGridSize <= 0) return false;
+    // 配送时段（数据层 5-11/13-17 生成，画面放宽演出窗口）
+    const hour = clock?.hour ?? 12;
+    if (hour < 5 || hour >= 19) return false;
+
+    const depots: { x: number; y: number }[] = [];
+    const shops: { x: number; y: number }[] = [];
+    const industrial: { x: number; y: number }[] = [];
+    for (let y = 0; y < currentGridSize; y++) {
+      for (let x = 0; x < currentGridSize; x++) {
+        const type = currentGrid[y][x]?.building.type;
+        if (type === 'warehouse' || type === 'logistics_center') depots.push({ x, y });
+        else if (COMMERCIAL_SET.has(type)) shops.push({ x, y });
+        else if (INDUSTRIAL_SET.has(type)) industrial.push({ x, y });
+      }
+    }
+    if (depots.length === 0 || (shops.length === 0 && industrial.length === 0)) return false;
+
+    const depot = depots[Math.floor(Math.random() * depots.length)];
+    const pool = Math.random() < 0.6 ? shops : industrial;
+    const list = pool.length > 0 ? pool : (shops.length > 0 ? shops : industrial);
+    const dest = list[Math.floor(Math.random() * list.length)];
+    const path = findPathOnRoads(currentGrid, currentGridSize, depot.x, depot.y, dest.x, dest.y);
+    if (!path || path.length < 2) return false;
+
+    const dir = getDirectionToTile(path[0].x, path[0].y, path[1].x, path[1].y) ?? 'south';
+    const laneSign = (dir === 'north' || dir === 'east') ? 1 : -1;
+    carsRef.current.push({
+      id: carIdRef.current++,
+      tileX: path[0].x,
+      tileY: path[0].y,
+      direction: dir,
+      progress: 0,
+      speed: TRUCK_SPEED_MIN + Math.random() * (TRUCK_SPEED_MAX - TRUCK_SPEED_MIN),
+      age: 0,
+      maxAge: 150, // 兜底：异常滞留时自然淘汰
+      color: TRUCK_COLORS[Math.floor(Math.random() * TRUCK_COLORS.length)],
+      laneOffset: laneSign * (4 + Math.random() * 2),
+      freight: { path, pathIndex: 0 },
+    });
+    return true;
+  }, [worldStateRef, carsRef, carIdRef]);
 
   /** 取得当前路网下的公交线路（按路网版本缓存，同版本不重复规划） */
   const getBusLines = useCallback((): BusLine[] => {
@@ -227,9 +416,10 @@ export function useVehicleSystems(
   const spawnBusOnLine = useCallback((line: BusLine, startIndex?: number): Bus | null => {
     if (!line.path || line.path.length < 3) return null;
     const cycle = line.path.length - 1; // 首尾同一格（车场），有效循环长度
+    // 默认从车场（下标 0）发车：公交从总站驶出，不再在线路中段凭空出现
     const startIdx = startIndex !== undefined
       ? ((startIndex % cycle) + cycle) % cycle
-      : Math.floor(Math.random() * cycle);
+      : 0;
     const startTile = line.path[startIdx];
     const nextTile = line.path[Math.min(line.path.length - 1, startIdx + 1)];
     let direction: CarDirection = 'south';
@@ -257,246 +447,13 @@ export function useVehicleSystems(
       lineId: line.id,
       lineName: line.name,
       stopPathIndices: line.stopPathIndices,
+      riders: [],
     };
   }, [busIdRef]);
 
-  const spawnPedestrian = useCallback((candidates = getPedestrianCandidates(worldStateRef.current)) => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    if (!candidates) return false;
-    const { residentials, destinations } = candidates;
-    
-    // Choose spawn type - more variety in pedestrian spawning
-    const spawnType = Math.random();
-    
-    // 10% - Pedestrian at the beach (swimming or on mat)
-    if (spawnType < 0.10) {
-      const beachTiles = candidates.beaches;
-      if (beachTiles.length > 0) {
-        const beachInfo = getRandomBeachTile(beachTiles);
-        if (beachInfo) {
-          const home = residentials[Math.floor(Math.random() * residentials.length)];
-          const ped = spawnPedestrianAtBeach(
-            pedestrianIdRef.current++,
-            beachInfo,
-            currentGrid,
-            currentGridSize,
-            home.x,
-            home.y
-          );
-          
-          if (ped) {
-            pedestriansRef.current.push(ped);
-            return true;
-          }
-        }
-      }
-      // If no beach tiles, fall through to other spawn types
-    }
-    
-    // 55% - Normal walking pedestrian heading to a destination
-    if (spawnType < 0.65) {
-      const home = residentials[Math.floor(Math.random() * residentials.length)];
-      
-      let dest = destinations[Math.floor(Math.random() * destinations.length)];
-      
-      // 35% chance to head to school when schools exist - makes student life visible
-      const schoolDests = destinations.filter(d => d.type === 'school');
-      if (schoolDests.length > 0 && Math.random() < 0.35) {
-        dest = schoolDests[Math.floor(Math.random() * schoolDests.length)];
-      } else {
-        // 35% chance to pick a commercial destination (shop) - boost shopping activity
-        const commercialDests = destinations.filter(d => d.type === 'commercial');
-        if (Math.random() < 0.35 && commercialDests.length > 0) {
-          // Prefer shops over offices for visible shopping
-          const { grid: currentGrid } = worldStateRef.current;
-          const shopDests = commercialDests.filter(d => {
-            const tile = currentGrid[d.y]?.[d.x];
-            const buildingType = tile?.building.type;
-            return buildingType === 'shop_small' || buildingType === 'shop_medium' || buildingType === 'mall';
-          });
-          dest = shopDests.length > 0 
-            ? shopDests[Math.floor(Math.random() * shopDests.length)]
-            : commercialDests[Math.floor(Math.random() * commercialDests.length)];
-        }
-        // 25% chance to re-roll and specifically pick a sports/active facility if available
-        else if (Math.random() < 0.25 && dest.type === 'park') {
-          const { grid: currentGrid } = worldStateRef.current;
-          const boostedDests = destinations.filter(d => {
-            if (d.type !== 'park') return false;
-            const tile = currentGrid[d.y]?.[d.x];
-            const buildingType = tile?.building.type;
-            return buildingType && (SPORTS_TYPES.includes(buildingType) || ACTIVE_RECREATION_TYPES.includes(buildingType));
-          });
-          if (boostedDests.length > 0) {
-            dest = boostedDests[Math.floor(Math.random() * boostedDests.length)];
-          }
-        }
-      }
-      
-      // 主力通勤行人使用行人模式寻路：能走步行街/自行车道/鹅卵石路，并优先选择慢行道
-      const path = findPathForMode(currentGrid, currentGridSize, home.x, home.y, dest.x, dest.y, 'pedestrian');
-      if (!path || path.length === 0) {
-        return false;
-      }
-      
-      // For shop destinations, start closer to destination so we see arrivals more often
-      let startIndex: number;
-      if (dest.type === 'commercial' && path.length > 3) {
-        // Start in the second half of the path (closer to shop)
-        const minStart = Math.floor(path.length * 0.5);
-        startIndex = minStart + Math.floor(Math.random() * (path.length - minStart));
-      } else {
-        startIndex = Math.floor(Math.random() * path.length);
-      }
-      const startTile = path[startIndex];
-      
-      let direction: CarDirection = 'south';
-      if (startIndex + 1 < path.length) {
-        const nextTile = path[startIndex + 1];
-        const dir = getDirectionToTile(startTile.x, startTile.y, nextTile.x, nextTile.y);
-        if (dir) direction = dir;
-      } else if (startIndex > 0) {
-        const prevTile = path[startIndex - 1];
-        const dir = getDirectionToTile(prevTile.x, prevTile.y, startTile.x, startTile.y);
-        if (dir) direction = dir;
-      }
-      
-      const ped = createPedestrian(
-        pedestrianIdRef.current++,
-        home.x,
-        home.y,
-        dest.x,
-        dest.y,
-        dest.type,
-        path,
-        startIndex,
-        direction
-      );
-      
-      pedestriansRef.current.push(ped);
-      return true;
-    }
-    
-    // 18% - Pedestrian already at a recreation area
-    if (spawnType < 0.83) {
-      const recreationAreas = candidates.recreation;
-      if (recreationAreas.length === 0) return false;
-      
-      let area = recreationAreas[Math.floor(Math.random() * recreationAreas.length)];
-      
-      // 50% chance to re-roll and pick a sports/active facility if available
-      if (Math.random() < 0.5) {
-        const sportsAreas = recreationAreas.filter(a => 
-          SPORTS_TYPES.includes(a.buildingType) || ACTIVE_RECREATION_TYPES.includes(a.buildingType)
-        );
-        if (sportsAreas.length > 0) {
-          area = sportsAreas[Math.floor(Math.random() * sportsAreas.length)];
-        }
-      }
-      const home = residentials[Math.floor(Math.random() * residentials.length)];
-      
-      const ped = spawnPedestrianAtRecreation(
-        pedestrianIdRef.current++,
-        area.x,
-        area.y,
-        currentGrid,
-        currentGridSize,
-        home.x,
-        home.y
-      );
-      
-      if (ped) {
-        pedestriansRef.current.push(ped);
-        return true;
-      }
-      return false;
-    }
-    
-    // 5% - Pedestrian already inside a shop/building (shopping, working, etc.)
-    if (spawnType < 0.88) {
-      const enterableBuildings = candidates.enterable;
-      if (enterableBuildings.length === 0) return false;
-      
-      // Prefer shops/commercial buildings for more visible shopping activity
-      const shopBuildings = enterableBuildings.filter(b => 
-        b.buildingType === 'shop_small' || b.buildingType === 'shop_medium' || b.buildingType === 'mall'
-      );
-      const buildingList = shopBuildings.length > 0 && Math.random() < 0.7 ? shopBuildings : enterableBuildings;
-      
-      const building = buildingList[Math.floor(Math.random() * buildingList.length)];
-      const home = residentials[Math.floor(Math.random() * residentials.length)];
-      
-      const ped = spawnPedestrianInsideBuilding(
-        pedestrianIdRef.current++,
-        building.x,
-        building.y,
-        currentGrid,
-        currentGridSize,
-        home.x,
-        home.y
-      );
-      
-      if (ped) {
-        pedestriansRef.current.push(ped);
-        return true;
-      }
-      return false;
-    }
-    
-    // 7% - Pedestrian approaching a shop (visible at entrance)
-    if (spawnType < 0.95) {
-      const enterableBuildings = candidates.enterable;
-      const shopBuildings = enterableBuildings.filter(b => 
-        b.buildingType === 'shop_small' || b.buildingType === 'shop_medium' || b.buildingType === 'mall'
-      );
-      
-      if (shopBuildings.length === 0) return false;
-      
-      const shop = shopBuildings[Math.floor(Math.random() * shopBuildings.length)];
-      const home = residentials[Math.floor(Math.random() * residentials.length)];
-      
-      const ped = spawnPedestrianApproachingShop(
-        pedestrianIdRef.current++,
-        shop.x,
-        shop.y,
-        currentGrid,
-        currentGridSize,
-        home.x,
-        home.y
-      );
-      
-      if (ped) {
-        pedestriansRef.current.push(ped);
-        return true;
-      }
-      return false;
-    }
-    
-    // 5% - Pedestrian exiting from a building
-    const enterableBuildings = candidates.enterable;
-    if (enterableBuildings.length === 0) return false;
-    
-    const building = enterableBuildings[Math.floor(Math.random() * enterableBuildings.length)];
-    const home = residentials[Math.floor(Math.random() * residentials.length)];
-    
-    const ped = spawnPedestrianFromBuilding(
-      pedestrianIdRef.current++,
-      building.x,
-      building.y,
-      currentGrid,
-      currentGridSize,
-      home.x,
-      home.y
-    );
-    
-    if (ped) {
-      pedestriansRef.current.push(ped);
-      return true;
-    }
-    return false;
-  }, [worldStateRef, pedestriansRef, pedestrianIdRef]);
 
-  const findStationsCallback = useCallback((type: 'fire_station' | 'police_station'): { x: number; y: number }[] => {
+
+  const findStationsCallback = useCallback((type: 'fire_station' | 'police_station' | 'hospital'): { x: number; y: number }[] => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
     return findStations(currentGrid, currentGridSize, type);
   }, [worldStateRef]);
@@ -506,32 +463,40 @@ export function useVehicleSystems(
     return findFires(currentGrid, currentGridSize);
   }, [worldStateRef]);
 
-  const spawnCrimeIncidents = useCallback((delta: number, hour?: number) => {
-    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
+  const spawnCrimeIncidents = useCallback((delta: number) => {
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, clock } = worldStateRef.current;
+    const hour = clock?.hour ?? 12;
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) return;
     
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2 : 3;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     crimeSpawnTimerRef.current -= delta * speedMultiplier;
     
     if (crimeSpawnTimerRef.current > 0) return;
     crimeSpawnTimerRef.current = 3 + Math.random() * 2;
     
-    const eligibleTiles: { x: number; y: number; policeCoverage: number }[] = [];
-    
+    const eligibleTiles: { x: number; y: number; policeCoverage: number; activityBias: number }[] = [];
+
     for (let y = 0; y < currentGridSize; y++) {
       for (let x = 0; x < currentGridSize; x++) {
         const tile = currentGrid[y][x];
-        const isBuilding = tile.building.type !== 'grass' && 
-            tile.building.type !== 'water' && 
-            !isRoadType(tile.building.type) && 
-            tile.building.type !== 'bridge' && 
+        const isBuilding = tile.building.type !== 'grass' &&
+            tile.building.type !== 'water' &&
+            !isRoadType(tile.building.type) &&
+            tile.building.type !== 'bridge' &&
             tile.building.type !== 'tree' &&
             tile.building.type !== 'empty';
         const hasActivity = tile.building.population > 0 || tile.building.jobs > 0;
-        
+
         if (isBuilding && hasActivity) {
           const policeCoverage = state.services.police[y]?.[x] || 0;
-          eligibleTiles.push({ x, y, policeCoverage });
+          // 人流活动度：犯罪跟着人和机会走（住宅深夜/商业营业时段/办公白天各自高危）
+          const activityBias = crimeActivityBias(
+            tile.building.population,
+            tile.building.jobs,
+            COMMERCIAL_SET.has(tile.building.type),
+            hour
+          );
+          eligibleTiles.push({ x, y, policeCoverage, activityBias });
         }
       }
     }
@@ -541,7 +506,7 @@ export function useVehicleSystems(
     const avgCoverage = eligibleTiles.reduce((sum, t) => sum + t.policeCoverage, 0) / eligibleTiles.length;
     const baseChance = avgCoverage < 20 ? 0.4 : avgCoverage < 40 ? 0.25 : avgCoverage < 60 ? 0.15 : 0.08;
     // 时段修正：深夜案件更频繁，清晨最少
-    const spawnChance = Math.min(0.65, baseChance * crimeTimeOfDayFactor(hour ?? 12));
+    const spawnChance = Math.min(0.65, baseChance * crimeTimeOfDayFactor(hour));
     
     const population = state.stats.population;
     const maxActiveCrimes = Math.max(2, Math.floor(population / 500));
@@ -557,7 +522,8 @@ export function useVehicleSystems(
       const weightedTiles = eligibleTiles.filter(t => {
         const key = `${t.x},${t.y}`;
         if (activeCrimeIncidentsRef.current.has(key)) return false;
-        const weight = Math.max(0.1, 1 - t.policeCoverage / 100);
+        // 治安覆盖低 + 当前人流活动高的地块发案概率最高
+        const weight = Math.min(1, Math.max(0.05, (1 - t.policeCoverage / 100) * t.activityBias));
         return Math.random() < weight;
       });
       
@@ -586,7 +552,7 @@ export function useVehicleSystems(
     const { speed: currentSpeed } = worldStateRef.current;
     if (currentSpeed === 0) return;
     
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2 : 3;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     const keysToDelete: string[] = [];
     
     // PERF: Use for...of instead of forEach for Map iteration
@@ -615,6 +581,90 @@ export function useVehicleSystems(
     }
   }, [worldStateRef, activeCrimeIncidentsRef]);
 
+  // ==========================================================================
+  // 交通事故（120 急救）：车流量 × 时段 × 雨雪共同决定事故率
+  // ==========================================================================
+
+  const spawnAccidentIncidents = useCallback((delta: number) => {
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, roadStates, clock } = worldStateRef.current;
+    if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) return;
+    if (activeAccidentsRef.current.size >= MAX_ACTIVE_ACCIDENTS) return;
+
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
+    accidentSpawnTimerRef.current -= delta * speedMultiplier;
+    if (accidentSpawnTimerRef.current > 0) return;
+    accidentSpawnTimerRef.current = 4 + Math.random() * 3;
+
+    // 全城平均拥堵比（flow/capacity）：数据层 BPR 越挤越容易追尾
+    let ratioSum = 0;
+    let ratioCount = 0;
+    for (const st of Object.values(roadStates ?? {})) {
+      if (st.capacity > 0) {
+        ratioSum += st.flow / st.capacity;
+        ratioCount++;
+      }
+    }
+    const congestionRatio = ratioCount > 0 ? ratioSum / ratioCount : 0.5;
+
+    const weather = clock?.weather ?? 'clear';
+    const chance = accidentSpawnChance(clock?.hour ?? 12, weather, congestionRatio);
+    if (Math.random() > chance) return;
+
+    // 在机动车道上挑事故点：车流量大的路段权重更高
+    interface RoadCandidate { x: number; y: number; ratio: number }
+    const roadTiles: RoadCandidate[] = [];
+    for (let y = 0; y < currentGridSize; y++) {
+      for (let x = 0; x < currentGridSize; x++) {
+        if (!isRoadTile(currentGrid, currentGridSize, x, y)) continue;
+        const st = roadStates?.[`${x},${y}`];
+        const ratio = st && st.capacity > 0 ? st.flow / st.capacity : 0.2;
+        if (activeAccidentsRef.current.has(`${x},${y}`)) continue;
+        roadTiles.push({ x, y, ratio });
+      }
+    }
+    if (roadTiles.length === 0) return;
+
+    let totalRatio = 0;
+    for (const t of roadTiles) totalRatio += 0.2 + t.ratio;
+    let r = Math.random() * totalRatio;
+    let target = roadTiles[roadTiles.length - 1];
+    for (const t of roadTiles) {
+      r -= 0.2 + t.ratio;
+      if (r <= 0) { target = t; break; }
+    }
+
+    const severity = pickAccidentSeverity(congestionRatio, Math.random);
+    const totalTime = ACCIDENT_SELF_CLEAR_SECONDS + Math.random() * 25;
+    activeAccidentsRef.current.set(`${target.x},${target.y}`, {
+      x: target.x,
+      y: target.y,
+      severity,
+      timeRemaining: totalTime,
+      totalTime,
+      vehicleId: null,
+      dispatchSeconds: 0,
+    });
+  }, [worldStateRef, accidentSpawnTimerRef, activeAccidentsRef]);
+
+  const updateAccidentIncidents = useCallback((delta: number) => {
+    const { speed: currentSpeed } = worldStateRef.current;
+    if (currentSpeed === 0) return;
+
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
+    for (const [key, acc] of activeAccidentsRef.current) {
+      // 已派救护车：自清倒计时冻结，等待现场处置
+      if (acc.vehicleId !== null) continue;
+      const next = acc.timeRemaining - delta * speedMultiplier;
+      if (next <= 0) {
+        // 轻微剐蹭：当事人自行挪车，事故现场撤除（无人送医，冲击更大）
+        reportAccidentOutcome({ kind: 'self_cleared', severity: acc.severity, x: acc.x, y: acc.y });
+        activeAccidentsRef.current.delete(key);
+      } else {
+        activeAccidentsRef.current.set(key, { ...acc, timeRemaining: next });
+      }
+    }
+  }, [worldStateRef, activeAccidentsRef]);
+
   const dispatchEmergencyVehicle = useCallback((
     type: EmergencyVehicleType,
     stationX: number,
@@ -626,7 +676,9 @@ export function useVehicleSystems(
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
     if (!currentGrid || currentGridSize <= 0) return null;
 
-    const path = precomputedPath ?? findPathOnRoads(currentGrid, currentGridSize, stationX, stationY, targetX, targetY);
+    const path = precomputedPath ?? (type === 'ambulance'
+      ? ambulancePath(currentGrid, currentGridSize, stationX, stationY, targetX, targetY)
+      : findPathOnRoads(currentGrid, currentGridSize, stationX, stationY, targetX, targetY));
     if (!path || path.length === 0) return null;
 
     const startTile = path[0];
@@ -647,7 +699,7 @@ export function useVehicleSystems(
       tileY: startTile.y,
       direction,
       progress: 0,
-      speed: type === 'fire_truck' ? 0.8 : POLICE_CAR_SPEED,
+      speed: type === 'fire_truck' ? 0.8 : type === 'ambulance' ? AMBULANCE_SPEED : POLICE_CAR_SPEED,
       state: 'dispatching',
       stationX,
       stationY,
@@ -690,7 +742,7 @@ export function useVehicleSystems(
           let bestLength = Infinity;
 
           for (const station of stations) {
-            if (countStationTrucks(vehicles, station.x, station.y) >= MAX_TRUCKS_PER_STATION) continue;
+            if (countStationVehicles(vehicles, 'fire_truck', station.x, station.y) >= MAX_TRUCKS_PER_STATION) continue;
             const manhattan = Math.abs(station.x - fire.x) + Math.abs(station.y - fire.y);
             if (manhattan >= bestLength) continue;
             const path = findPathOnRoads(currentGrid, currentGridSize, station.x, station.y, fire.x, fire.y);
@@ -706,6 +758,40 @@ export function useVehicleSystems(
           if (dispatchEmergencyVehicle('fire_truck', bestStation.x, bestStation.y, fire.x, fire.y, bestPath) === null) break;
           need -= 1;
         }
+      }
+    }
+
+    // 120 急救出车：把救护车派往事故现场（按路网实际路径选最近且有空余救护车的医院）
+    const pendingAccidents = Array.from(activeAccidentsRef.current.entries())
+      .filter(([, acc]) => acc.vehicleId === null)
+      .sort((a, b) => a[1].timeRemaining - b[1].timeRemaining);
+    if (pendingAccidents.length > 0) {
+      const hospitals = findStationsCallback('hospital').filter((hospital) =>
+        isHospitalOperational(currentGrid[hospital.y]?.[hospital.x]?.building)
+      );
+
+      for (const [, acc] of pendingAccidents) {
+        if (!isRoadTile(currentGrid, currentGridSize, acc.x, acc.y)) continue;
+        let bestStation: { x: number; y: number } | null = null;
+        let bestPath: { x: number; y: number }[] | null = null;
+        let bestLength = Infinity;
+
+        for (const hospital of hospitals) {
+          if (countStationVehicles(vehicles, 'ambulance', hospital.x, hospital.y) >= MAX_AMBULANCES_PER_HOSPITAL) continue;
+          const path = ambulancePath(currentGrid, currentGridSize, hospital.x, hospital.y, acc.x, acc.y);
+          if (!path || path.length === 0) continue;
+          if (path.length < bestLength) {
+            bestLength = path.length;
+            bestStation = hospital;
+            bestPath = path;
+          }
+        }
+
+        if (!bestStation || !bestPath) continue;
+        const vehicleId = dispatchEmergencyVehicle('ambulance', bestStation.x, bestStation.y, acc.x, acc.y, bestPath);
+        if (vehicleId === null) continue;
+        acc.vehicleId = vehicleId;
+        acc.dispatchSeconds = Math.max(0, bestPath.length - 1) / AMBULANCE_SPEED;
       }
     }
 
@@ -743,7 +829,7 @@ export function useVehicleSystems(
 
       for (const { station, manhattan } of candidates) {
         if (manhattan >= bestLength) break; // 路网路径不会短于曼哈顿距离，后面的只会更远
-        if (countStationPoliceCars(vehicles, station.x, station.y) >= MAX_POLICE_CARS_PER_STATION) continue;
+        if (countStationVehicles(vehicles, 'police_car', station.x, station.y) >= MAX_POLICE_CARS_PER_STATION) continue;
         const path = findPathOnRoads(currentGrid, currentGridSize, station.x, station.y, crime.x, crime.y);
         if (!path || path.length === 0) continue;
         if (path.length < bestLength) {
@@ -762,21 +848,24 @@ export function useVehicleSystems(
       crime.dispatchSeconds = Math.max(0, bestPath.length - 1) / POLICE_CAR_SPEED;
       dispatched++;
     }
-  }, [worldStateRef, emergencyVehiclesRef, findFiresCallback, findStationsCallback, dispatchEmergencyVehicle, activeCrimeIncidentsRef]);
+  }, [worldStateRef, emergencyVehiclesRef, findFiresCallback, findStationsCallback, dispatchEmergencyVehicle, activeCrimeIncidentsRef, activeAccidentsRef]);
 
   const updateEmergencyVehicles = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     if (!currentGrid || currentGridSize <= 0) {
       emergencyVehiclesRef.current = [];
-      // 事件随城市重载失效：释放所有已派警的案件，避免嫌疑人倒计时永久冻结
+      // 事件随城市重载失效：释放所有已派警的案件与已派车的事故，避免倒计时永久冻结
       for (const incident of activeCrimeIncidentsRef.current.values()) {
         incident.vehicleId = null;
+      }
+      for (const acc of activeAccidentsRef.current.values()) {
+        acc.vehicleId = null;
       }
       clearAllFireSuppression();
       return;
     }
 
-    const speedMultiplier = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     
     emergencyDispatchTimerRef.current -= delta;
     if (emergencyDispatchTimerRef.current <= 0) {
@@ -787,7 +876,7 @@ export function useVehicleSystems(
     const updatedVehicles: EmergencyVehicle[] = [];
 
     // 警车因断路/越界/道路被拆无法继续任务时：只释放案件（恢复嫌疑人倒计时、等待改派），
-    // 不删除案件——现实里警车到不了，案件仍然存在。
+    // 不删除案件——现实里警车到不了，案件仍然存在。救护车同理释放事故。
     const releaseCrimeIncident = (vehicle: EmergencyVehicle) => {
       if (vehicle.type !== 'police_car') return;
       const incident = activeCrimeIncidentsRef.current.get(`${vehicle.targetX},${vehicle.targetY}`);
@@ -796,13 +885,19 @@ export function useVehicleSystems(
       }
     };
 
-    // 从当前位置找路回消防局/警局；到不了（已在局门口）就返回 false 表示直接收队
+    const releaseAccidentIncident = (vehicle: EmergencyVehicle) => {
+      if (vehicle.type !== 'ambulance') return;
+      const acc = activeAccidentsRef.current.get(`${vehicle.targetX},${vehicle.targetY}`);
+      if (acc && acc.vehicleId === vehicle.id) {
+        acc.vehicleId = null;
+      }
+    };
+
+    // 按当前路网归队。若已在门口或站点不可达，直接收队。
     const sendHome = (vehicle: EmergencyVehicle): boolean => {
-      const returnPath = findPathOnRoads(
-        currentGrid, currentGridSize,
-        vehicle.tileX, vehicle.tileY,
-        vehicle.stationX, vehicle.stationY
-      );
+      const returnPath = vehicle.type === 'ambulance'
+        ? ambulancePath(currentGrid, currentGridSize, vehicle.stationX, vehicle.stationY, vehicle.tileX, vehicle.tileY)?.reverse()
+        : findPathOnRoads(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY, vehicle.stationX, vehicle.stationY);
 
       if (returnPath && returnPath.length >= 2) {
         vehicle.path = returnPath;
@@ -857,6 +952,40 @@ export function useVehicleSystems(
           continue;
         }
 
+        if (vehicle.type === 'ambulance') {
+          if (vehicle.tileX !== vehicle.targetX || vehicle.tileY !== vehicle.targetY ||
+              !isRoadTile(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY)) {
+            releaseAccidentIncident(vehicle);
+            continue;
+          }
+
+          vehicle.respondTime += delta * speedMultiplier;
+          const sceneKey = `${vehicle.targetX},${vehicle.targetY}`;
+          const acc = activeAccidentsRef.current.get(sceneKey);
+          if (!acc || acc.vehicleId !== vehicle.id) {
+            // 事故已自行撤除（轻微剐蹭挪车）：直接归队
+            if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+            continue;
+          }
+
+          if (vehicle.respondTime >= accidentSceneSeconds(acc.severity)) {
+            // 现场处置完毕：伤员送医，事故现场撤除，上报模拟层结算
+            reportAccidentOutcome({
+              kind: 'handled',
+              severity: acc.severity,
+              x: acc.x,
+              y: acc.y,
+              responseSeconds: (acc.dispatchSeconds ?? 0) + vehicle.respondTime,
+            });
+            activeAccidentsRef.current.delete(sceneKey);
+            if (sendHome(vehicle)) updatedVehicles.push(vehicle);
+            continue;
+          }
+
+          updatedVehicles.push(vehicle);
+          continue;
+        }
+
         if (!isRoadTile(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY)) {
           releaseCrimeIncident(vehicle);
           continue;
@@ -892,12 +1021,22 @@ export function useVehicleSystems(
       
       if (!isRoadTile(currentGrid, currentGridSize, vehicle.tileX, vehicle.tileY)) {
         releaseCrimeIncident(vehicle);
+        releaseAccidentIncident(vehicle);
         continue;
       }
-      
-      if (vehicle.tileX < 0 || vehicle.tileX >= currentGridSize || 
+
+      if (vehicle.tileX < 0 || vehicle.tileX >= currentGridSize ||
           vehicle.tileY < 0 || vehicle.tileY >= currentGridSize) {
         releaseCrimeIncident(vehicle);
+        releaseAccidentIncident(vehicle);
+        continue;
+      }
+
+      // 途中拆掉事故道路时立即解除绑定，恢复自清倒计时。
+      if (vehicle.type === 'ambulance' && vehicle.state === 'dispatching' &&
+          !isRoadTile(currentGrid, currentGridSize, vehicle.targetX, vehicle.targetY)) {
+        releaseAccidentIncident(vehicle);
+        if (sendHome(vehicle)) updatedVehicles.push(vehicle);
         continue;
       }
 
@@ -962,14 +1101,15 @@ export function useVehicleSystems(
       
       if (shouldRemove) {
         releaseCrimeIncident(vehicle);
+        releaseAccidentIncident(vehicle);
         continue;
       }
-      
+
       updatedVehicles.push(vehicle);
     }
-    
+
     emergencyVehiclesRef.current = updatedVehicles;
-  }, [worldStateRef, emergencyVehiclesRef, emergencyDispatchTimerRef, updateEmergencyDispatch, activeCrimeIncidentsRef]);
+  }, [worldStateRef, emergencyVehiclesRef, emergencyDispatchTimerRef, updateEmergencyDispatch, activeCrimeIncidentsRef, activeAccidentsRef]);
 
   // Helper to check if a tile is an intersection (3+ connections)
   // PERF: Use cached intersection map to avoid repeated O(n) getDirectionOptions() calls per-car per-frame
@@ -1013,9 +1153,8 @@ export function useVehicleSystems(
     const carMinZoom = isMobile ? CAR_MIN_ZOOM_MOBILE : CAR_MIN_ZOOM;
     const effectiveMinZoom = Math.max(carMinZoom, VEHICLE_FAR_ZOOM_THRESHOLD);
     // The 3D camera has its own distance, independent of the last map zoom.
+    // 缩得太小时只暂停推进（车辆隐藏、保留原位），放大回来不会整批消失又重新刷出来
     if (!roaming && currentZoom < effectiveMinZoom) {
-      releaseParkingReservations();
-      carsRef.current = [];
       return;
     }
     
@@ -1024,7 +1163,7 @@ export function useVehicleSystems(
       return;
     }
     
-    const speedMultiplier = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     
     // Scale car count with motor road tiles only (slow roads like pedestrian/bike paths do not spawn cars)
     const currentGridVersion = gridVersionRef.current;
@@ -1043,33 +1182,38 @@ export function useVehicleSystems(
       motorRoadCountCacheRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
     }
     
-    // Target ~0.5 cars per road tile on desktop, ~0.15 on mobile (for performance)
-    // This ensures large maps with more roads get proportionally more cars
+    // 过境车流（城际/外部来车）目标：只统计不带 driver/parking/freight 的纯过境车辆。
+    // 居民自驾、停车场进出、配送货车都是有来源的车辆，由各自系统生成，不计入过境配额。
     const carDensity = isMobile ? 0.15 : 0.5;
     const targetCars = Math.floor(roadTileCount * carDensity);
-    // Cap at 800 for desktop, 60 for mobile - minimum 10/15 for small cities
-    const maxCars = isMobile 
+    const baseMaxCars = isMobile
       ? Math.min(60, Math.max(10, targetCars))
       : Math.min(800, Math.max(15, targetCars));
-    
-    carSpawnTimerRef.current -= delta;
-    if (carsRef.current.length < maxCars && carSpawnTimerRef.current <= 0) {
-      // Spawn cars at a moderate rate - spawn more at once on large maps to catch up faster
-      // Mobile: spawn fewer cars at once and slower intervals
-      const deficit = maxCars - carsRef.current.length;
-      const carsToSpawn = isMobile 
-        ? Math.min(1, deficit) 
-        : Math.min(deficit > 50 ? 4 : 2, deficit);
-      let spawnedCount = 0;
-      for (let i = 0; i < carsToSpawn; i++) {
-        if (spawnRandomCar()) {
-          spawnedCount++;
-        }
-      }
-      // Mobile: slower spawn rate (0.8-1.2s vs 0.3-0.7s on desktop)
-      carSpawnTimerRef.current = spawnedCount > 0 
-        ? (isMobile ? 0.8 + Math.random() * 0.4 : 0.3 + Math.random() * 0.4) 
-        : 0.1;
+    const trafficClock = worldStateRef.current.clock ?? null;
+    const trafficWeekend = trafficClock ? isWeekendOrHoliday(trafficClock) : false;
+    const ambient = ambientVehicleFactor(trafficClock?.hour ?? 12, trafficWeekend, trafficClock?.weather ?? 'clear');
+    // 路网观感车流约一半由过境车承担，其余由居民自驾/停车/配送填充
+    const throughTarget = Math.max(isMobile ? 2 : 5, Math.floor(baseMaxCars * ambient * 0.5));
+    let throughCount = 0;
+    for (const c of carsRef.current) {
+      if (!c.driver && !c.parking && !c.freight) throughCount++;
+    }
+
+    carSpawnTimerRef.current -= delta * speedMultiplier;
+    if (throughCount < throughTarget && carSpawnTimerRef.current <= 0) {
+      const deficit = throughTarget - throughCount;
+      const carsToSpawn = isMobile ? Math.min(1, deficit) : Math.min(deficit > 40 ? 4 : 2, deficit);
+      for (let i = 0; i < carsToSpawn; i++) spawnRandomCar();
+      carSpawnTimerRef.current = isMobile ? 0.8 + Math.random() * 0.4 : 0.3 + Math.random() * 0.4;
+    }
+
+    // 货运配送卡车：按时段与仓库数量生成（数据层货运 OD 的画面演出）
+    truckSpawnTimerRef.current -= delta * speedMultiplier;
+    if (truckSpawnTimerRef.current <= 0) {
+      truckSpawnTimerRef.current = 3.5 + Math.random() * 3;
+      let truckCount = 0;
+      for (const c of carsRef.current) if (c.freight) truckCount++;
+      if (truckCount < MAX_DELIVERY_TRUCKS) spawnDeliveryTruck();
     }
     
     // Get current traffic light state
@@ -1094,10 +1238,54 @@ export function useVehicleSystems(
         }
         continue;
       }
-      // Update car age and remove if too old
+      // 到店卸货的配送货车：原地停靠并淡出，随后离场（不瞬间消失）
+      if (car.unloadTimer !== undefined) {
+        car.unloadTimer -= delta * speedMultiplier;
+        if (car.unloadTimer <= 0) continue;
+        updatedCars.push(car);
+        continue;
+      }
+      // Update car age
       car.age += delta * speedMultiplier;
-      if (car.age > car.maxAge) {
-        continue; // Car has exceeded its lifespan
+
+      // 路网内部出生的车短暂淡入（从地图边缘驶入的车没有这一步）
+      if (car.fadeIn !== undefined && car.fadeIn < 1) {
+        car.fadeIn = Math.min(1, car.fadeIn + delta * speedMultiplier * 2.5);
+      }
+
+      // 寿命到期：不再原地删除——先规划去地图边缘的出城路线驶离；
+      // 路网不通边界时短暂淡出，避免在路中间凭空消失。
+      if (car.freight) {
+        if (car.age > car.maxAge) continue; // 配送卡车兜底回收（正常到达目的地即卸货离场）
+      } else if (car.driver) {
+        // 居民自驾：正常到达目的地会停靠淡出；超时兜底同样淡出回收
+        if (car.age > car.maxAge && car.fadeOut === undefined) car.fadeOut = CAR_FADE_OUT_SECONDS;
+      } else if (car.age > car.maxAge && !car.exit && car.fadeOut === undefined) {
+        // 先让车把当前这一格开完：优先从下一格开始规划出城路线，避免在格中突然掉头
+        const step = DIRECTION_META[car.direction].step;
+        const aheadX = car.tileX + step.x;
+        const aheadY = car.tileY + step.y;
+        const aheadIsRoad = isRoadTile(currentGrid, currentGridSize, aheadX, aheadY);
+        let exitPath = aheadIsRoad ? findCarExitPath(currentGrid, currentGridSize, aheadX, aheadY) : null;
+        const startsAtAhead = exitPath !== null;
+        if (!exitPath) {
+          exitPath = findCarExitPath(currentGrid, currentGridSize, car.tileX, car.tileY);
+        }
+        if (exitPath) {
+          car.exit = { path: exitPath, pathIndex: 0 };
+          if (!startsAtAhead) {
+            // 需要从当前格掉头：对齐车头方向（与原掉头逻辑一致，回到格内起点）
+            const dirBefore = car.direction;
+            applyExitDirection(car, car.tileX, car.tileY, currentGridSize);
+            if (car.direction !== dirBefore) car.progress = Math.min(car.progress, 0.1);
+          }
+        } else {
+          car.fadeOut = CAR_FADE_OUT_SECONDS;
+        }
+      }
+      if (car.fadeOut !== undefined) {
+        car.fadeOut -= delta * speedMultiplier;
+        if (car.fadeOut <= 0) continue; // 淡出结束，回收
       }
       
       // 若脚下已变成慢行道（如原路被改铺为鹅卵石/步行街）或非道路，迁移到附近机动车道
@@ -1129,6 +1317,11 @@ export function useVehicleSystems(
         }
         // 附近没有机动车道时直接回收车辆，绝不让汽车停留在慢行道或草地上
         if (!relocated) continue;
+        // 居民自驾脚下道路被拆改：通勤路线作废，短暂淡出回收
+        if (car.driver) {
+          car.driver = undefined;
+          car.fadeOut = CAR_FADE_OUT_SECONDS;
+        }
       }
       
       // Check if approaching an intersection with red light
@@ -1207,10 +1400,21 @@ export function useVehicleSystems(
       }
       
       if (!shouldStop) {
-        car.progress += car.speed * delta * speedMultiplier;
+        // 车速响应数据层 BPR 拥堵：路段实际速度越低，画面推进越慢（0.3~1 夹逼）
+        const congestion = segmentSpeedRatio(worldStateRef.current.roadStates, car.tileX, car.tileY);
+        car.progress += car.speed * congestion * delta * speedMultiplier;
       }
       // When stopped, just don't move - no position changes
-      
+
+      // 出城车辆已滑出地图边界（到达边界格后朝城外开过格边）：自然离场
+      if (car.exit) {
+        const exitLast = car.exit.path[car.exit.path.length - 1];
+        if (exitLast.x === car.tileX && exitLast.y === car.tileY && car.progress >= CAR_EXIT_PROGRESS) {
+          continue;
+        }
+      }
+
+      let truckArrived = false;
       let guard = 0;
       while (car.progress >= 1 && guard < 4) {
         guard++;
@@ -1221,6 +1425,20 @@ export function useVehicleSystems(
         // Check if next tile is a valid road（门道还须沿门洞通道轴向驶入，横穿门柱视为此路不通）
         if (!isRoadTile(currentGrid, currentGridSize, newTileX, newTileY) ||
             blocksVehicleGateEntry(currentGrid, currentGridSize, newTileX, newTileY, car.direction)) {
+          // 出城途中前路被拆改：不再找路，短暂淡出后回收
+          if (car.exit) {
+            car.exit = undefined;
+            car.fadeOut = CAR_FADE_OUT_SECONDS;
+            car.progress = 0.5;
+            break;
+          }
+          // 居民自驾途中前路被拆改：通勤路线作废，短暂淡出后回收
+          if (car.driver) {
+            car.driver = undefined;
+            car.fadeOut = CAR_FADE_OUT_SECONDS;
+            car.progress = 0.5;
+            break;
+          }
           // Can't move forward - turn around on current tile
           const options = getDirectionOptions(currentGrid, currentGridSize, car.tileX, car.tileY);
           if (options.length > 0) {
@@ -1245,7 +1463,46 @@ export function useVehicleSystems(
         car.tileX = newTileX;
         car.tileY = newTileY;
         car.progress -= 1;
-        
+
+        // 出城车辆：沿固定路线驶向边界格，到达边界后改朝城外行驶
+        if (car.exit) {
+          applyExitDirection(car, car.tileX, car.tileY, currentGridSize);
+          continue;
+        }
+
+        // 货运卡车沿固定路径行驶：按路径取向下格，到终点卸货消失
+        if (car.freight) {
+          car.freight.pathIndex = Math.min(car.freight.pathIndex + 1, car.freight.path.length - 1);
+          if (car.freight.pathIndex >= car.freight.path.length - 1) {
+            truckArrived = true; // 到达目的地（卸货），车辆退出画面
+            break;
+          }
+          const nextPathTile = car.freight.path[car.freight.pathIndex + 1];
+          const pathDir = getDirectionToTile(car.tileX, car.tileY, nextPathTile.x, nextPathTile.y);
+          if (pathDir) car.direction = pathDir;
+          continue;
+        }
+
+        // 居民自驾沿固定路线行驶：按路径取下一格，到达目的地门口后停靠淡出（下车进门）
+        if (car.driver) {
+          const drv = car.driver;
+          drv.pathIndex = Math.min(drv.pathIndex + 1, drv.path.length - 1);
+          if (drv.pathIndex >= drv.path.length - 1) {
+            drv.arrived = true;
+            truckArrived = true; // 到达目的地门口：停靠淡出
+            break;
+          }
+          const nextPathTile = drv.path[drv.pathIndex + 1];
+          const pathDir = getDirectionToTile(car.tileX, car.tileY, nextPathTile.x, nextPathTile.y);
+          if (pathDir && pathDir !== car.direction) {
+            car.direction = pathDir;
+            const baseLaneOffset = 4 + Math.random() * 2;
+            const laneSign = (pathDir === 'north' || pathDir === 'east') ? 1 : -1;
+            car.laneOffset = laneSign * baseLaneOffset;
+          }
+          continue;
+        }
+
         // Pick next direction
         const nextDirection = pickNextDirection(car.direction, currentGrid, currentGridSize, car.tileX, car.tileY);
         if (nextDirection) {
@@ -1269,6 +1526,13 @@ export function useVehicleSystems(
         }
       }
       
+      // 到达目的地的货车：到店卸货，原地停靠淡出后离场
+      if (truckArrived) {
+        car.unloadTimer = TRUCK_UNLOAD_FADE_SECONDS;
+        updatedCars.push(car);
+        continue;
+      }
+
       // Keep the car alive unless it exceeded maxAge (handled at top of loop)
       updatedCars.push(car);
     }
@@ -1277,13 +1541,13 @@ export function useVehicleSystems(
 
     // 停车场可视化：占用率上升时派车驶入并停好，下降时让车辆驶离（在车辆推进之后追加）
     updateParkingDynamics(delta, speedMultiplier, carsRef, currentGrid, currentGridSize, () => carIdRef.current++);
-  }, [worldStateRef, carsRef, carIdRef, carSpawnTimerRef, spawnRandomCar, trafficLightTimerRef, isIntersection, isMobile, trainsRef, gridVersionRef, motorRoadCountCacheRef]);
+  }, [worldStateRef, carsRef, carIdRef, carSpawnTimerRef, spawnRandomCar, spawnDeliveryTruck, truckSpawnTimerRef, trafficLightTimerRef, isIntersection, isMobile, trainsRef, gridVersionRef, motorRoadCountCacheRef]);
 
   const updateBuses = useCallback((delta: number) => {
     const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
 
+    // 缩得太小时暂停推进并隐藏（不销毁车辆）：放大回来公交仍在原线路原位
     if (currentZoom < BUS_MIN_ZOOM) {
-      busesRef.current = [];
       return;
     }
 
@@ -1292,7 +1556,7 @@ export function useVehicleSystems(
       return;
     }
 
-    const speedMultiplier = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // 按路网规划固定公交线路（总站串联站牌的闭合环线）。没有线路就不发车。
     const lines = getBusLines();
@@ -1323,7 +1587,7 @@ export function useVehicleSystems(
     }
 
     // 发车调度：每条线未满编时，定时投放一辆（按间隔错峰）
-    busSpawnTimerRef.current -= delta;
+    busSpawnTimerRef.current -= delta * speedMultiplier;
     if (busSpawnTimerRef.current <= 0) {
       const deficient = lines.filter((line) => (countByLine.get(line.id) ?? 0) < (targetByLine.get(line.id) ?? 0));
       if (deficient.length > 0) {
@@ -1335,7 +1599,17 @@ export function useVehicleSystems(
         });
         const line = deficient[0];
         const bus = spawnBusOnLine(line);
-        if (bus) busesRef.current.push(bus);
+        if (bus) {
+          // 车队错峰发车：同一条线路的后续车辆先在车场等待，按发车间隔依次驶出，
+          // 避免多辆车同时涌上线路「串车」，也让沿途候车的乘客更快等到车。
+          const fleet = targetByLine.get(line.id) ?? 1;
+          const already = countByLine.get(line.id) ?? 0;
+          if (already > 0 && fleet > 1) {
+            const cycleSeconds = line.length / ((BUS_SPEED_MIN + BUS_SPEED_MAX) / 2);
+            bus.stopTimer = (already * cycleSeconds) / fleet;
+          }
+          busesRef.current.push(bus);
+        }
         busSpawnTimerRef.current = deficient.length > 1
           ? 0.9
           : BUS_SPAWN_INTERVAL_MIN + Math.random() * (BUS_SPAWN_INTERVAL_MAX - BUS_SPAWN_INTERVAL_MIN);
@@ -1465,8 +1739,8 @@ export function useVehicleSystems(
     // Also use far zoom threshold for desktop when very zoomed out (for large maps)
     const pedestrianMinZoom = isMobile ? PEDESTRIAN_MIN_ZOOM_MOBILE : PEDESTRIAN_MIN_ZOOM;
     const effectiveMinZoom = Math.max(pedestrianMinZoom, VEHICLE_FAR_ZOOM_THRESHOLD);
+    // 缩得太小时只暂停推进（行人隐藏、保留原位），放大回来不会整批消失又重新刷出来
     if (currentZoom < effectiveMinZoom) {
-      pedestriansRef.current = [];
       return;
     }
     
@@ -1475,45 +1749,11 @@ export function useVehicleSystems(
       return;
     }
     
-    const speedMultiplier = currentSpeed === 0 ? 0 : currentSpeed === 1 ? 1 : currentSpeed === 2 ? 2.5 : 4;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
     
-    // Cache road tile count (expensive to calculate every frame)
-    const currentGridVersion = gridVersionRef.current;
-    let roadTileCount: number;
-    if (cachedRoadTileCountRef.current.gridVersion === currentGridVersion) {
-      roadTileCount = cachedRoadTileCountRef.current.count;
-    } else {
-      roadTileCount = 0;
-      for (let y = 0; y < currentGridSize; y++) {
-        for (let x = 0; x < currentGridSize; x++) {
-          const type = currentGrid[y][x].building.type;
-          if (isRoadType(type) || type === 'bridge') {
-            roadTileCount++;
-          }
-        }
-      }
-      cachedRoadTileCountRef.current = { count: roadTileCount, gridVersion: currentGridVersion };
-    }
-    
-    // Scale pedestrian count with city size (road tiles), with a reasonable cap
-    // Mobile: use lower density and max count for performance
-    const pedDensity = isMobile ? PEDESTRIAN_ROAD_TILE_DENSITY_MOBILE : PEDESTRIAN_ROAD_TILE_DENSITY;
-    const pedMaxCount = isMobile ? PEDESTRIAN_MAX_COUNT_MOBILE : PEDESTRIAN_MAX_COUNT;
-    const pedMinCount = isMobile ? 20 : 150;
-    const targetPedestrians = roadTileCount * pedDensity;
-    const maxPedestrians = Math.min(pedMaxCount, Math.max(pedMinCount, targetPedestrians));
-    pedestrianSpawnTimerRef.current -= delta;
-    
-    if (pedestriansRef.current.length < maxPedestrians && pedestrianSpawnTimerRef.current <= 0) {
-      // Spawn pedestrians in batches - smaller batches on mobile
-      const batchSize = isMobile ? PEDESTRIAN_SPAWN_BATCH_SIZE_MOBILE : PEDESTRIAN_SPAWN_BATCH_SIZE;
-      const spawnBatch = Math.min(batchSize, maxPedestrians - pedestriansRef.current.length);
-      const candidates = getPedestrianCandidates(worldStateRef.current);
-      if (candidates) {
-        for (let i = 0; i < spawnBatch; i++) spawnPedestrian(candidates);
-      }
-      pedestrianSpawnTimerRef.current = isMobile ? PEDESTRIAN_SPAWN_INTERVAL_MOBILE : PEDESTRIAN_SPAWN_INTERVAL;
-    }
+    // 行人的出生已全部交由城市生活调度器（cityLife/useCityLife）按真实出行生成：
+    // 居民从自家门口出门、步行到工作/购物/学校/休闲目的地或去站台候车；这里只负责按状态机推进。
+    const pedWeather: Weather = worldStateRef.current.clock?.weather ?? 'clear';
     
     // OPTIMIZED: Reuse array instead of spreading
     const allPedestrians = pedestriansRef.current;
@@ -1522,9 +1762,11 @@ export function useVehicleSystems(
     // Pre-calculate traffic light state once per frame
     const trafficTime = trafficLightTimerRef.current;
     const lightState = getTrafficLightState(trafficTime);
+    const pedestrianStopLine = 0.5;
     
     for (let i = 0; i < allPedestrians.length; i++) {
       const ped = allPedestrians[i];
+      const previousProgress = ped.progress;
       
       // Use the new state machine for pedestrian updates
       const alive = updatePedestrianState(
@@ -1533,32 +1775,26 @@ export function useVehicleSystems(
         speedMultiplier,
         currentGrid,
         currentGridSize,
-        allPedestrians
+        allPedestrians,
+        pedWeather
       );
       
-      if (alive) {
-        // OPTIMIZED: Only check traffic lights for walking pedestrians approaching intersections
-        // Check when approaching the end of the current tile (before entering intersection)
-        if (ped.state === 'walking' && ped.progress > 0.4 && ped.pathIndex + 1 < ped.path.length) {
-          // Only 80% respect lights (skip check for some pedestrians)
-          if ((ped.id % 5) !== 0) {
-            const nextTile = ped.path[ped.pathIndex + 1];
-            // Quick intersection check - only count real crossings (parallel partner lanes excluded)
-            const roadCount = countSignalRoadConnections(currentGrid, currentGridSize, nextTile.x, nextTile.y);
-            
-            if (roadCount >= 3 && !canProceedThroughIntersection(ped.direction, lightState)) {
-              // Stop at edge of sidewalk (0.5 = middle of tile, near sidewalk edge)
-              ped.progress = Math.min(ped.progress, 0.5);
-            }
-          }
+      if (!alive) continue;
+
+      // 仅拦住本帧抵达停止线或正在等灯的行人，变灯时已过线的人继续通行。
+      if (ped.state === 'walking' && previousProgress <= pedestrianStopLine && ped.progress >= pedestrianStopLine &&
+          ped.id % 5 !== 0 && !canProceedThroughIntersection(ped.direction, lightState)) {
+        const nextTile = ped.path[ped.pathIndex + 1];
+        if (nextTile && countSignalRoadConnections(currentGrid, currentGridSize, nextTile.x, nextTile.y) >= 3) {
+          ped.progress = pedestrianStopLine;
+          ped.walkOffset = 0; // 站立帧
         }
-        
-        updatedPedestrians.push(ped);
       }
+      updatedPedestrians.push(ped);
     }
     
     pedestriansRef.current = updatedPedestrians;
-  }, [worldStateRef, gridVersionRef, cachedRoadTileCountRef, pedestriansRef, pedestrianSpawnTimerRef, spawnPedestrian, trafficLightTimerRef, isMobile]);
+  }, [worldStateRef, pedestriansRef, trafficLightTimerRef, isMobile]);
 
   const drawCars = useCallback((ctx: CanvasRenderingContext2D) => {
     const { offset: currentOffset, zoom: currentZoom, grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
@@ -1583,9 +1819,9 @@ export function useVehicleSystems(
     ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
     
     carsRef.current.forEach(car => {
-      // 正在驶入 / 驶出车位的过渡动画车辆：位置在入口格与车位之间插值
+      // 正在驶入 / 驶出车位的过渡动画车辆画在建筑层之上（见 drawParkingTransitions），
+      // 否则会被停车场自身的建筑精灵盖住，看起来像"钻到地下再出现在车位里"
       if (car.parking && (car.parking.phase === 'parking' || car.parking.phase === 'exiting')) {
-        drawParkingTransitionCar(ctx, car, currentGridSize);
         return;
       }
       const { screenX, screenY } = gridToScreen(car.tileX, car.tileY, 0, 0);
@@ -1603,10 +1839,21 @@ export function useVehicleSystems(
       ctx.save();
       ctx.translate(carX, carY);
       ctx.rotate(meta.angle);
-      drawCarSprite(ctx, car.color, car.id);
+      // 出生淡入 / 找不到出城路时的淡出 / 货车卸货淡出
+      const carAlpha = Math.min(
+        car.fadeIn ?? 1,
+        car.fadeOut !== undefined ? Math.max(0, car.fadeOut / CAR_FADE_OUT_SECONDS) : 1,
+        car.unloadTimer !== undefined ? Math.max(0, car.unloadTimer / TRUCK_UNLOAD_FADE_SECONDS) : 1
+      );
+      if (carAlpha < 1) ctx.globalAlpha = carAlpha;
+      if (car.freight) {
+        drawTruckSprite(ctx, car.color);
+      } else {
+        drawCarSprite(ctx, car.color, car.id);
+      }
       ctx.restore();
     });
-    
+
     ctx.restore();
   }, [worldStateRef, carsRef, isMobile]);
 
@@ -1688,13 +1935,48 @@ export function useVehicleSystems(
       viewBottom: viewHeight - currentOffset.y / currentZoom + TILE_HEIGHT * 2,
     };
     
-    // Only draw non-recreation pedestrians here (recreation pedestrians are drawn on air canvas)
+    // 行人画在建筑层之上，由建筑遮挡表把真正位于前方的建筑重新压回行人上面
     drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, 'non-recreation', (x, y) =>
-      x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null
+      x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null,
+      worldStateRef.current.clock?.weather ?? 'clear',
+      {
+        occluders: buildingOccludersRef.current,
+        occlusionSmoothing: currentZoom * dpr < 2,
+      }
     );
     
     ctx.restore();
-  }, [worldStateRef, pedestriansRef, isMobile]);
+  }, [worldStateRef, pedestriansRef, buildingOccludersRef, isMobile]);
+
+  // 停车场车辆（已停 + 进出车位的过渡车）统一画在建筑层之上的 air 画布：
+  // 车身压在停车场精灵之上，位于停车场前方的其它建筑仍按遮挡表擦除。
+  const drawParkingTransitions = useCallback((ctx: CanvasRenderingContext2D) => {
+    const { offset: currentOffset, zoom: currentZoom, gridSize: currentGridSize } = worldStateRef.current;
+    const canvas = ctx.canvas;
+    const dpr = window.devicePixelRatio || 1;
+    const carMinZoom = isMobile ? CAR_MIN_ZOOM_MOBILE : CAR_MIN_ZOOM;
+    if (currentZoom < carMinZoom) return;
+    if (currentGridSize <= 0) return;
+
+    const viewWidth = canvas.width / (dpr * currentZoom);
+    const viewHeight = canvas.height / (dpr * currentZoom);
+    const viewBounds = {
+      viewLeft: -currentOffset.x / currentZoom - TILE_WIDTH,
+      viewTop: -currentOffset.y / currentZoom - TILE_HEIGHT * 2,
+      viewRight: viewWidth - currentOffset.x / currentZoom + TILE_WIDTH,
+      viewBottom: viewHeight - currentOffset.y / currentZoom + TILE_HEIGHT * 2,
+    };
+
+    ctx.save();
+    ctx.scale(dpr * currentZoom, dpr * currentZoom);
+    ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
+    drawParkingVehicles(ctx, carsRef.current, currentGridSize, {
+      occluders: buildingOccludersRef.current,
+      occlusionSmoothing: currentZoom * dpr < 2,
+      viewBounds,
+    });
+    ctx.restore();
+  }, [worldStateRef, carsRef, buildingOccludersRef, isMobile]);
 
   // Draw recreation pedestrians on air canvas (above buildings, smooth animation every frame)
   const drawRecreationPedestrians = useCallback((ctx: CanvasRenderingContext2D) => {
@@ -1727,7 +2009,8 @@ export function useVehicleSystems(
     
     // Draw only recreation pedestrians (at parks, sports facilities, etc.)
     drawPedestriansUtil(ctx, pedestriansRef.current, viewBounds, 'recreation', (x, y) =>
-      x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null
+      x >= 0 && y >= 0 && x < currentGridSize && y < currentGridSize ? currentGrid[y][x].building.type : null,
+      worldStateRef.current.clock?.weather ?? 'clear'
     );
     
     ctx.restore();
@@ -2001,11 +2284,55 @@ export function useVehicleSystems(
     ctx.restore();
   }, [worldStateRef, activeCrimeIncidentsRef]);
 
+  /** 事故现场警示标记：闪烁的橙色警示圈 + 双闪光点，严重事故加红色感叹号 */
+  const drawAccidentScenes = useCallback((ctx: CanvasRenderingContext2D) => {
+    if (activeAccidentsRef.current.size === 0) return;
+    const { offset: currentOffset, zoom: currentZoom } = worldStateRef.current;
+    const dpr = window.devicePixelRatio || 1;
+
+    ctx.save();
+    ctx.scale(dpr * currentZoom, dpr * currentZoom);
+    ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
+
+    const now = performance.now() / 1000;
+    for (const acc of activeAccidentsRef.current.values()) {
+      const { screenX, screenY } = gridToScreen(acc.x, acc.y, 0, 0);
+      const cx = screenX + TILE_WIDTH / 2;
+      const cy = screenY + TILE_HEIGHT / 2;
+      const pulse = 0.5 + 0.5 * Math.sin(now * 6);
+
+      // 事故警示圈
+      ctx.strokeStyle = `rgba(255, 176, 32, ${0.35 + 0.4 * pulse})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, TILE_WIDTH * 0.42, TILE_HEIGHT * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 双闪光点（事故车辆的双闪）
+      ctx.fillStyle = `rgba(255, 214, 102, ${0.45 + 0.5 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(cx - TILE_WIDTH * 0.14, cy - TILE_HEIGHT * 0.1, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx + TILE_WIDTH * 0.14, cy + TILE_HEIGHT * 0.1, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 严重事故标记
+      if (acc.severity === 'serious') {
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.9)';
+        ctx.font = 'bold 7px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('!', cx, cy - TILE_HEIGHT * 0.42 - 2);
+      }
+    }
+    ctx.restore();
+  }, [worldStateRef, activeAccidentsRef]);
+
   return {
-    spawnRandomCar,
-    spawnPedestrian,
     spawnCrimeIncidents,
     updateCrimeIncidents,
+    spawnAccidentIncidents,
+    updateAccidentIncidents,
     dispatchEmergencyVehicle,
     updateEmergencyDispatch,
     updateEmergencyVehicles,
@@ -2013,10 +2340,12 @@ export function useVehicleSystems(
     updateBuses,
     updatePedestrians,
     drawCars,
+    drawParkingTransitions,
     drawBuses,
     drawPedestrians,
     drawRecreationPedestrians,
     drawEmergencyVehicles,
+    drawAccidentScenes,
     drawIncidentIndicators,
   };
 }

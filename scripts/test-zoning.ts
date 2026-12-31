@@ -1,7 +1,7 @@
 // 离线验证建造与框选，尤其是撤销栈保留的旧地图及未改动区域的引用。
 import assert from 'node:assert/strict';
 import {
-  createInitialGameState, placeBuilding, placeSubway, placeZoneArea, removeSubway, simulateTick, upgradeServiceBuilding,
+  createInitialGameState, getServiceUpgradeInfo, placeBuilding, placeSubway, placeZoneArea, removeSubway, simulateTick, upgradeServiceBuilding,
 } from '@/lib/simulation';
 
 const city = createInitialGameState(32);
@@ -108,6 +108,42 @@ assert.ok(upgraded.grid[2][3] === station.grid[2][3], '服务升级不应复制�
 assert.equal(upgraded.services.police[2][2], 100);
 assert.deepEqual(city.grid, original);
 console.log('✓ 铺设、移除地铁和设施升级仅复制目标地块，设施覆盖同步更新');
+
+// 手机和桌面显示的升级条件应和实际执行结果一致。
+const campus = placeBuilding(city, 8, 8, 'school', null);
+const school = campus.grid[8][8].building;
+const preview = () => getServiceUpgradeInfo(school, campus.stats.money);
+assert.equal(getServiceUpgradeInfo(apartment.grid[4][3].building, city.stats.money), null);
+assert.equal(preview()?.next?.blockedReason, '施工中');
+assert.equal(upgradeServiceBuilding(campus, 8, 8), null);
+school.constructionProgress = 100;
+school.abandoned = true;
+assert.equal(preview()?.next?.blockedReason, '已废弃');
+assert.equal(upgradeServiceBuilding(campus, 8, 8), null);
+school.abandoned = false;
+campus.stats = { ...campus.stats, money: 799 };
+assert.equal(preview()?.next?.blockedReason, '资金不足');
+assert.equal(upgradeServiceBuilding(campus, 8, 8), null);
+campus.stats.money = 800;
+assert.deepEqual(preview(), {
+  level: 1, range: 11,
+  next: { level: 2, range: 13, cost: 800, blockedReason: null },
+});
+const levelTwo = upgradeServiceBuilding(campus, 8, 8);
+assert.ok(levelTwo);
+assert.equal(levelTwo.stats.money, 0);
+assert.equal(levelTwo.grid[8][8].building.level, 2);
+assert.equal(school.level, 1);
+campus.stats.money = city.stats.money;
+school.level = 4;
+const levelFive = upgradeServiceBuilding(campus, 8, 8);
+assert.ok(levelFive);
+assert.equal(levelFive.stats.money, city.stats.money);
+assert.deepEqual(getServiceUpgradeInfo(levelFive.grid[8][8].building, levelFive.stats.money), {
+  level: 5, range: 19, next: null,
+});
+assert.equal(upgradeServiceBuilding(levelFive, 8, 8), null);
+console.log('✓ 学校升级预览、施工、废弃、资金不足、无限资金和满级限制');
 
 // 施工独立于日结，水电设施可自行开工，普通建筑等水电到位后才开始。
 const water = placeBuilding(city, 2, 2, 'water_tower', null);

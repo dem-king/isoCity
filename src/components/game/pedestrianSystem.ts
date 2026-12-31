@@ -50,6 +50,15 @@ import {
   getDirectionToTile,
   findNearestTileForMode,
 } from './utils';
+import type { Weather } from '@/games/isocity/types/realism';
+import {
+  activityAllowedInWeather,
+  beachAllowedInWeather,
+  isWetWeather,
+  pedestrianWeatherSpeedFactor,
+  pickWeatherSuitableActivity,
+  shouldAbandonOutdoorTrip,
+} from './pedestrianWeather';
 
 // Pedestrians walk on pedestrian paths, bike lanes, cobblestone streets and regular sidewalks,
 // preferring slow roads via weighted pathfinding, and avoiding highways / ramps.
@@ -99,6 +108,8 @@ const ENTERABLE_BUILDINGS: BuildingType[] = [
   'factory_small', 'factory_medium', 'factory_large', 'warehouse',
   'police_station', 'fire_station', 'city_hall', 'rail_station',
   'subway_station', 'mountain_lodge',
+  // 机场航站楼：乘机出行/进城游客进出港
+  'airport',
   // 文化场馆与访客类地标：行人可进入参观/办事并逗留一段时间
   ...LANDMARK_VISITOR_TYPES,
 ];
@@ -207,6 +218,17 @@ export function getActivityForBuilding(buildingType: BuildingType): PedestrianAc
 }
 
 /**
+ * 按当前天气挑一个该建筑还能进行的活动；全都不合适时返回 null。
+ * 例如雨天的公园（长椅/野餐/遛狗全部停摆）返回 null，泳池在热浪天仍返回 swimming。
+ */
+export function getWeatherSuitableActivity(
+  buildingType: BuildingType,
+  weather: Weather
+): PedestrianActivity | null {
+  return pickWeatherSuitableActivity(BUILDING_ACTIVITIES[buildingType], weather);
+}
+
+/**
  * Check if a building type is recreational
  */
 export function isRecreationalBuilding(buildingType: BuildingType): boolean {
@@ -307,12 +329,101 @@ export function createPedestrian(
 }
 
 /**
+ * 让行人从 (fromX, fromY) 立刻动身回家：重置活动状态并改走返程路径。
+ * keepProgress=true 用于半路折返：保留当前格内进度，视觉上不掉头跳变。
+ * 找不到返程路径时只标记 returningHome，下一帧由 walking 状态自然回收。
+ */
+export function sendPedestrianHome(
+  ped: Pedestrian,
+  grid: Tile[][],
+  gridSize: number,
+  fromX: number,
+  fromY: number,
+  keepProgress = false
+): boolean {
+  ped.hasBall = false;
+  ped.hasBeachMat = false;
+  ped.beachEdge = null;
+  ped.socialTarget = null;
+  ped.activity = 'none';
+  ped.activityOffsetX = 0;
+  ped.activityOffsetY = 0;
+
+  const returnPath = findPathOnRoads(grid, gridSize, fromX, fromY, ped.homeX, ped.homeY);
+  if (returnPath && returnPath.length > 0) {
+    ped.path = returnPath;
+    ped.pathIndex = 0;
+    ped.progress = keepProgress ? Math.min(Math.max(ped.progress, 0), 0.9) : 0;
+    ped.tileX = returnPath[0].x;
+    ped.tileY = returnPath[0].y;
+    ped.state = 'walking';
+    ped.returningHome = true;
+    if (returnPath.length > 1) {
+      const nextTile = returnPath[1];
+      const dir = getDirectionToTile(returnPath[0].x, returnPath[0].y, nextTile.x, nextTile.y);
+      if (dir) ped.direction = dir;
+    }
+    return true;
+  }
+
+  // 无路可走：把路径收成当前格，下一帧 updateWalkingState 会判定到家并回收
+  ped.path = [{ x: ped.tileX, y: ped.tileY }];
+  ped.pathIndex = 0;
+  ped.state = 'walking';
+  ped.returningHome = true;
+  return false;
+}
+
+/**
+ * 返程走到路的尽头（家附近）：从人行道走到家门口 → 进门淡出 → 回收。
+ * 家被拆掉、或人已经不在家附近（例如无路可走被兜底回收）时返回 false 直接移除。
+ */
+export function beginHomeEntry(ped: Pedestrian, grid: Tile[][], gridSize: number): boolean {
+  const homeTile = grid[ped.homeY]?.[ped.homeX];
+  const homeType = homeTile?.building.type;
+  const nearHome = Math.abs(ped.tileX - ped.homeX) + Math.abs(ped.tileY - ped.homeY) <= 6;
+  if (!homeType || homeType === 'grass' || homeType === 'empty' || !nearHome) {
+    return false;
+  }
+  ped.state = 'approaching_home';
+  ped.activity = 'none';
+  ped.socialTarget = null;
+  ped.activityOffsetX = 0;
+  ped.activityOffsetY = 0;
+  // 绘制层用 dest 作为「门」的位置：走到家门口再进门淡出
+  ped.destX = ped.homeX;
+  ped.destY = ped.homeY;
+  ped.buildingEntryProgress = 0;
+  return true;
+}
+
+/**
+ * 从人行道走向自家门口（与进店动线一致），走到门口后切入 entering_building 淡出。
+ */
+function updateHomeApproach(
+  ped: Pedestrian,
+  delta: number,
+  speedMultiplier: number,
+  weather: Weather
+): boolean {
+  ped.walkOffset += delta * 6;
+  ped.buildingEntryProgress +=
+    delta * speedMultiplier * pedestrianWeatherSpeedFactor(weather) / PEDESTRIAN_APPROACH_TIME;
+  if (ped.buildingEntryProgress >= 1) {
+    ped.state = 'entering_building';
+    ped.buildingEntryProgress = 0;
+  }
+  return true;
+}
+
+/**
  * Determine what should happen when pedestrian arrives at destination
  */
 export function handleArrivalAtDestination(
   ped: Pedestrian,
   grid: Tile[][],
-  gridSize: number
+  gridSize: number,
+  weather: Weather = 'clear'
 ): void {
   const tile = grid[ped.destY]?.[ped.destX];
   if (!tile) return;
@@ -322,6 +433,17 @@ export function handleArrivalAtDestination(
   // Students stay visibly on the school grounds instead of vanishing indoors.
   // 'at_recreation' is drawn on top of buildings, so pupils are easy to spot.
   if (ped.destType === 'school' && (buildingType === 'school' || buildingType === 'university')) {
+    // 雨雪天不在操场逗留；非步行到校（开车/公交/轨道）的学生直接进教学楼，活动结束由调度器安排返程
+    if (isWetWeather(weather) || ped.journey?.pocketed) {
+      // 雨雪天不在操场逗留：学生直接进教学楼，等雨停的时段过去再回家
+      ped.state = 'entering_building';
+      ped.buildingEntryProgress = 0;
+      ped.activity = 'studying';
+      ped.activityDuration = PEDESTRIAN_BUILDING_MIN_TIME +
+        Math.random() * (PEDESTRIAN_BUILDING_MAX_TIME - PEDESTRIAN_BUILDING_MIN_TIME);
+      ped.hasBag = true; // backpack
+      return;
+    }
     ped.state = 'at_recreation';
     ped.activity = 'studying';
     ped.activityProgress = 0;
@@ -336,8 +458,23 @@ export function handleArrivalAtDestination(
   
   // Check if this is a recreational area
   if (isRecreationalBuilding(buildingType)) {
+    // 按天气筛选活动：雨雪天球场/野餐/游乐设施停摆，热浪天只剩泳池和沙滩
+    const activity = getWeatherSuitableActivity(buildingType, weather);
+    if (!activity) {
+      if (canPedestrianEnterBuilding(buildingType)) {
+        // 博物馆、社区中心这类能进楼的场所：改成进馆避雨/避暑
+        ped.state = 'entering_building';
+        ped.buildingEntryProgress = 0;
+        ped.activity = getActivityForBuilding(buildingType);
+        ped.activityDuration = PEDESTRIAN_BUILDING_MIN_TIME +
+          Math.random() * (PEDESTRIAN_BUILDING_MAX_TIME - PEDESTRIAN_BUILDING_MIN_TIME);
+        return;
+      }
+      // 露天公园/球场：白跑一趟，直接转身回家
+      sendPedestrianHome(ped, grid, gridSize, ped.destX, ped.destY);
+      return;
+    }
     // Start a recreational activity
-    const activity = getActivityForBuilding(buildingType);
     ped.state = 'at_recreation';
     ped.activity = activity;
     ped.activityProgress = 0;
@@ -396,23 +533,36 @@ export function updatePedestrianState(
   speedMultiplier: number,
   grid: Tile[][],
   gridSize: number,
-  allPedestrians: Pedestrian[]
+  allPedestrians: Pedestrian[],
+  weather: Weather = 'clear'
 ): boolean {
-  // Update age
+  // Update age：超过 maxAge 不再原地删除，而是「收工回家」——各状态会改道回家，
+  // 走到家门口进门淡出后才回收，路上不会再凭空消失。
   ped.age += delta;
-  if (ped.age > ped.maxAge) {
-    return false; // Pedestrian should be removed
-  }
   
   // Update activity animation timer
   ped.activityAnimTimer += delta * 4;
   
   switch (ped.state) {
     case 'walking':
-      return updateWalkingState(ped, delta, speedMultiplier, grid, gridSize, allPedestrians);
+      return updateWalkingState(ped, delta, speedMultiplier, grid, gridSize, allPedestrians, weather);
+
+    case 'exiting_door':
+      return updateExitingDoorState(ped, delta, speedMultiplier, weather);
+
+    case 'waiting_transit':
+    case 'boarding_transit':
+    case 'inside_transit':
+    case 'alighting_transit':
+      // 候车、上下车与乘车途中由城市生活调度器逐帧推进（见 cityLife/useCityLife）
+      return true;
     
     case 'approaching_shop':
-      return updateApproachingShopState(ped, delta, speedMultiplier);
+    case 'leaving_shop':
+      return updateShopWalk(ped, delta, speedMultiplier, weather);
+
+    case 'approaching_home':
+      return updateHomeApproach(ped, delta, speedMultiplier, weather);
     
     case 'entering_building':
       return updateEnteringBuildingState(ped, delta, speedMultiplier);
@@ -421,23 +571,91 @@ export function updatePedestrianState(
       return updateInsideBuildingState(ped, delta, speedMultiplier, grid, gridSize);
     
     case 'exiting_building':
-      return updateExitingBuildingState(ped, delta, speedMultiplier, grid, gridSize);
+      return updateExitingBuildingState(ped, delta, speedMultiplier, grid, gridSize, weather);
     
     case 'at_recreation':
-      return updateRecreationState(ped, delta, speedMultiplier, grid, gridSize);
+      return updateRecreationState(ped, delta, speedMultiplier, grid, gridSize, weather);
     
     case 'at_beach':
-      return updateBeachState(ped, delta, speedMultiplier, grid, gridSize);
+      return updateBeachState(ped, delta, speedMultiplier, grid, gridSize, weather);
     
     case 'idle':
-      return updateIdleState(ped, delta, speedMultiplier);
+      return updateIdleState(ped, delta, speedMultiplier, weather);
     
     case 'socializing':
-      return updateSocializingState(ped, delta, speedMultiplier, allPedestrians);
+      return updateSocializingState(ped, delta, speedMultiplier, allPedestrians, weather);
     
     default:
       return true;
   }
+}
+
+/**
+ * 步行到达路径终点：按出行计划决定下一步：
+ *  - 回家 → 走到家门口进门淡出；
+ *  - 去公交站 → 在站台站定候车（等车/上车由调度器接管）；
+ *  - 去轨道站/机场 → 进站淡出（调度器推进 boarding_transit → inside_transit）；
+ *  - 到最终目的地 → 交由目的地行为处理（进店/进楼/在公园活动）。
+ */
+function handleWalkPathEnd(
+  ped: Pedestrian,
+  grid: Tile[][],
+  gridSize: number,
+  weather: Weather
+): boolean {
+  if (ped.returningHome) return beginHomeEntry(ped, grid, gridSize);
+  const walkTo = ped.journey?.walkTo;
+  if (walkTo === 'stop') {
+    ped.state = 'waiting_transit';
+    const t = { x: ped.tileX, y: ped.tileY };
+    ped.path = [t, { x: t.x, y: t.y }];
+    ped.pathIndex = 0;
+    ped.progress = 0;
+    ped.walkOffset = 0;
+    return true;
+  }
+  if (walkTo === 'station') {
+    ped.state = 'boarding_transit';
+    ped.buildingEntryProgress = 0;
+    ped.doorX = ped.journey?.boardX ?? ped.destX;
+    ped.doorY = ped.journey?.boardY ?? ped.destY;
+    ped.walkOffset = 0;
+    return true;
+  }
+  handleArrivalAtDestination(ped, grid, gridSize, weather);
+  return true;
+}
+
+/**
+ * 从门口走出来：buildingEntryProgress 由 1 → 0（透明度 0 → 1），
+ * 走到门口外后回到 walking 状态，沿出门前就规划好的步行路径继续走。
+ */
+function updateExitingDoorState(
+  ped: Pedestrian,
+  delta: number,
+  speedMultiplier: number,
+  weather: Weather
+): boolean {
+  ped.walkOffset += delta * 6;
+  ped.buildingEntryProgress = Math.max(
+    0,
+    ped.buildingEntryProgress -
+      delta * speedMultiplier * pedestrianWeatherSpeedFactor(weather) / PEDESTRIAN_BUILDING_ENTER_TIME
+  );
+  if (ped.buildingEntryProgress <= 0) {
+    ped.buildingEntryProgress = 0;
+    if (ped.path.length === 0) return false;
+    ped.tileX = ped.path[0].x;
+    ped.tileY = ped.path[0].y;
+    ped.pathIndex = 0;
+    ped.progress = 0;
+    if (ped.path.length > 1) {
+      const dir = getDirectionToTile(ped.path[0].x, ped.path[0].y, ped.path[1].x, ped.path[1].y);
+      if (dir) ped.direction = dir;
+    }
+    ped.state = 'walking';
+  }
+  return true;
 }
 
 /**
@@ -450,14 +668,36 @@ function updateWalkingState(
   speedMultiplier: number,
   grid: Tile[][],
   gridSize: number,
-  allPedestrians: Pedestrian[]
+  allPedestrians: Pedestrian[],
+  weather: Weather
 ): boolean {
+  // 行人可能直接生成在路径终点，那里已经没有下一段可走。
+  if (ped.pathIndex >= ped.path.length - 1) {
+    return handleWalkPathEnd(ped, grid, gridSize, weather);
+  }
+
+  // 天气突变：正要去露天公园/海滩的行人半路折返（能进楼避雨的目的地除外）
+  if (!ped.returningHome) {
+    const destTile = grid[ped.destY]?.[ped.destX];
+    const destAllowsShelter = destTile ? canPedestrianEnterBuilding(destTile.building.type) : false;
+    if (shouldAbandonOutdoorTrip(ped.destType, weather, destAllowsShelter)) {
+      sendPedestrianHome(ped, grid, gridSize, ped.tileX, ped.tileY, true);
+      return true;
+    }
+    // 到点收工：超过 maxAge 立刻改道回家（而不是在路中间凭空消失）
+    if (ped.age > ped.maxAge) {
+      sendPedestrianHome(ped, grid, gridSize, ped.tileX, ped.tileY, true);
+      return true;
+    }
+  }
+
   // Update walk animation
   ped.walkOffset += delta * 8;
   
   // Only check social/idle occasionally (based on pedestrian ID for distribution)
   // This spreads the checks across frames instead of all at once
-  const checkFrame = (ped.id + Math.floor(ped.age * 10)) % 60 === 0;
+  // 雨雪天没人站在路边闲聊或发呆，只有好天气才触发
+  const checkFrame = !isWetWeather(weather) && (ped.id + Math.floor(ped.age * 10)) % 60 === 0;
   
   if (checkFrame) {
     // Check if we should stop to socialize (very rare)
@@ -497,11 +737,13 @@ function updateWalkingState(
   
   // Check if on road (skip if we recently checked - once per tile is enough)
   if (ped.progress < 0.1 && !isRoadTile(grid, gridSize, ped.tileX, ped.tileY)) {
-    return false;
+    // 脚下道路被拆/改铺：先就近换到 3 格内的人行道继续走，实在没有路再回收
+    const relocated = relocateToNearbyWalkable(ped, grid, gridSize, 3);
+    if (!relocated) return false;
   }
   
-  // Move along path
-  ped.progress += ped.speed * delta * speedMultiplier;
+  // Move along path（雨雪天加快脚步，热浪天放慢）
+  ped.progress += ped.speed * delta * speedMultiplier * pedestrianWeatherSpeedFactor(weather);
   
   // Handle path progression
   while (ped.progress >= 1 && ped.pathIndex < ped.path.length - 1) {
@@ -519,14 +761,7 @@ function updateWalkingState(
     
     // Check if reached end of path
     if (ped.pathIndex >= ped.path.length - 1) {
-      if (!ped.returningHome) {
-        // Arrived at destination
-        handleArrivalAtDestination(ped, grid, gridSize);
-        return true;
-      } else {
-        // Arrived home
-        return false;
-      }
+      return handleWalkPathEnd(ped, grid, gridSize, weather);
     }
     
     // Update direction
@@ -537,34 +772,71 @@ function updateWalkingState(
     }
   }
   
-  // Handle reaching end of path
-  if (ped.progress >= 1 && ped.pathIndex >= ped.path.length - 1) {
-    if (!ped.returningHome) {
-      handleArrivalAtDestination(ped, grid, gridSize);
-    } else {
-      return false;
-    }
-  }
-  
   return true;
 }
 
 /**
- * Update approaching shop state - pedestrian walks from road to shop entrance
+ * 脚下人行道消失时就近改走别的路：在 radius 格内找最近的可步行格，重新规划去原目的地/回家的路。
  */
-function updateApproachingShopState(
+function relocateToNearbyWalkable(
+  ped: Pedestrian,
+  grid: Tile[][],
+  gridSize: number,
+  radius: number
+): boolean {
+  for (let r = 1; r <= radius; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        const nx = ped.tileX + dx;
+        const ny = ped.tileY + dy;
+        if (!isRoadTile(grid, gridSize, nx, ny)) continue;
+        ped.tileX = nx;
+        ped.tileY = ny;
+        ped.progress = 0;
+        if (ped.returningHome) {
+          sendPedestrianHome(ped, grid, gridSize, nx, ny);
+        } else {
+          const path = findPathOnRoads(grid, gridSize, nx, ny, ped.destX, ped.destY);
+          if (path && path.length > 0) {
+            ped.path = path;
+            ped.pathIndex = 0;
+            if (path.length > 1) {
+              const dir = getDirectionToTile(path[0].x, path[0].y, path[1].x, path[1].y);
+              if (dir) ped.direction = dir;
+            }
+          } else {
+            sendPedestrianHome(ped, grid, gridSize, nx, ny);
+          }
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Walk between the sidewalk and shop door in either direction.
+ */
+function updateShopWalk(
   ped: Pedestrian,
   delta: number,
-  speedMultiplier: number
+  speedMultiplier: number,
+  weather: Weather
 ): boolean {
   // Animate walking motion
   ped.walkOffset += delta * 6; // Walking animation speed
   
-  ped.buildingEntryProgress += delta * speedMultiplier / PEDESTRIAN_APPROACH_TIME;
+  ped.buildingEntryProgress += delta * speedMultiplier * pedestrianWeatherSpeedFactor(weather) / PEDESTRIAN_APPROACH_TIME;
   
   if (ped.buildingEntryProgress >= 1) {
-    // Arrived at shop entrance, now enter the building
-    ped.state = 'entering_building';
+    if (ped.state === 'leaving_shop') {
+      ped.activity = 'none';
+      ped.state = 'walking';
+    } else {
+      ped.state = 'entering_building';
+    }
     ped.buildingEntryProgress = 0;
   }
   
@@ -579,9 +851,12 @@ function updateEnteringBuildingState(
   delta: number,
   speedMultiplier: number
 ): boolean {
+  if (ped.activity === 'shopping') ped.walkOffset += delta * 6;
   ped.buildingEntryProgress += delta * speedMultiplier / PEDESTRIAN_BUILDING_ENTER_TIME;
   
   if (ped.buildingEntryProgress >= 1) {
+    // 回家进门：此时已完全淡出（透明度 0），直接回收，不在门口凭空消失
+    if (ped.returningHome) return false;
     ped.state = 'inside_building';
     ped.buildingEntryProgress = 1;
     ped.activityProgress = 0;
@@ -600,9 +875,16 @@ function updateInsideBuildingState(
   grid: Tile[][],
   gridSize: number
 ): boolean {
-  ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
+  // 到点收工：立刻结束室内活动，出门回家
+  if (ped.age > ped.maxAge) {
+    ped.activityProgress = 1;
+  } else {
+    ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
+  }
   
   if (ped.activityProgress >= 1) {
+    // 非步行出行（开车/公交/轨道）：活动结束由调度器安排返程，行人留在门内（已不可见）直接回收
+    if (ped.journey?.pocketed) return false;
     // Time to leave the building
     ped.state = 'exiting_building';
     ped.buildingEntryProgress = 1;
@@ -624,13 +906,14 @@ function updateExitingBuildingState(
   delta: number,
   speedMultiplier: number,
   grid: Tile[][],
-  gridSize: number
+  gridSize: number,
+  weather: Weather
 ): boolean {
-  ped.buildingEntryProgress -= delta * speedMultiplier / PEDESTRIAN_BUILDING_ENTER_TIME;
+  if (ped.activity === 'shopping') ped.walkOffset += delta * 6;
+  ped.buildingEntryProgress -= delta * speedMultiplier * pedestrianWeatherSpeedFactor(weather) / PEDESTRIAN_BUILDING_ENTER_TIME;
   
   if (ped.buildingEntryProgress <= 0) {
     ped.buildingEntryProgress = 0;
-    ped.activity = 'none';
     
     // Start heading home
     const returnPath = findPathOnRoads(grid, gridSize, ped.destX, ped.destY, ped.homeX, ped.homeY);
@@ -640,7 +923,9 @@ function updateExitingBuildingState(
       ped.progress = 0;
       ped.tileX = returnPath[0].x;
       ped.tileY = returnPath[0].y;
-      ped.state = 'walking';
+      // 先从店门走到返程路径的起点，再沿人行道回家。
+      ped.state = ped.activity === 'shopping' ? 'leaving_shop' : 'walking';
+      if (ped.state === 'walking') ped.activity = 'none';
       ped.returningHome = true;
       
       if (returnPath.length > 1) {
@@ -664,26 +949,31 @@ function updateRecreationState(
   delta: number,
   speedMultiplier: number,
   grid: Tile[][],
-  gridSize: number
+  gridSize: number,
+  weather: Weather
 ): boolean {
+  // 天气突变：正在进行的户外活动已不合适（下雨/下雪/热浪），提前收工回家；
+  // 校门口逗留的学生也会在雨雪天直接回家，而不是继续站在操场上。
+  // 到点收工（age > maxAge）同理：收拾东西回家。
+  if (ped.age > ped.maxAge ||
+      !activityAllowedInWeather(ped.activity, weather) ||
+      (ped.activity === 'studying' && isWetWeather(weather))) {
+    sendPedestrianHome(ped, grid, gridSize, ped.destX, ped.destY);
+    return true;
+  }
+
   ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
   
-  // Animate based on activity
+  // 活动轨迹与朝向由绘制层根据同一个 activityAnimTimer 计算。
   if (ped.activity === 'jogging') {
-    // Joggers move around within the area
     ped.walkOffset += delta * 10;
-    const jogRadius = 15;
-    ped.activityOffsetX = Math.sin(ped.activityAnimTimer * 0.5) * jogRadius;
-    ped.activityOffsetY = Math.cos(ped.activityAnimTimer * 0.3) * jogRadius * 0.6;
   } else if (ped.activity === 'walking_dog') {
-    // Dog walkers move slowly
     ped.walkOffset += delta * 4;
-    const walkRadius = 10;
-    ped.activityOffsetX = Math.sin(ped.activityAnimTimer * 0.2) * walkRadius;
-    ped.activityOffsetY = Math.cos(ped.activityAnimTimer * 0.15) * walkRadius * 0.6;
   }
   
   if (ped.activityProgress >= 1) {
+    // 非步行出行（开车/公交/轨道…）到户外休闲地：活动结束由调度器安排返程，不步行回家
+    if (ped.journey?.pocketed) return false;
     // Done with activity, head home
     ped.hasBall = false;
     ped.activity = 'none';
@@ -719,8 +1009,15 @@ function updateBeachState(
   delta: number,
   speedMultiplier: number,
   grid: Tile[][],
-  gridSize: number
+  gridSize: number,
+  weather: Weather
 ): boolean {
+  // 变天（下雨/暴雨/下雪）：泳客和日光浴的人立刻收拾东西回家；到点收工同理
+  if (ped.age > ped.maxAge || !activityAllowedInWeather(ped.activity, weather)) {
+    sendPedestrianHome(ped, grid, gridSize, ped.destX, ped.destY);
+    return true;
+  }
+
   ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
   
   // Animate based on activity
@@ -777,9 +1074,15 @@ function updateBeachState(
 function updateIdleState(
   ped: Pedestrian,
   delta: number,
-  speedMultiplier: number
+  speedMultiplier: number,
+  weather: Weather
 ): boolean {
-  ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
+  // 下雨下雪没人站在路边发呆，立刻继续赶路；到点收工也不再逗留
+  if (isWetWeather(weather) || ped.age > ped.maxAge) {
+    ped.activityProgress = 1;
+  } else {
+    ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
+  }
   
   if (ped.activityProgress >= 1) {
     ped.state = 'walking';
@@ -796,9 +1099,15 @@ function updateSocializingState(
   ped: Pedestrian,
   delta: number,
   speedMultiplier: number,
-  allPedestrians: Pedestrian[]
+  allPedestrians: Pedestrian[],
+  weather: Weather
 ): boolean {
-  ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
+  // 雨雪天不站在路边聊天：立刻散场（会走下面的正常收尾分支，顺便通知同伴）；到点收工同理
+  if (isWetWeather(weather) || ped.age > ped.maxAge) {
+    ped.activityProgress = 1;
+  } else {
+    ped.activityProgress += delta * speedMultiplier / ped.activityDuration;
+  }
   
   // Check if partner is still socializing
   if (ped.socialTarget !== null) {
@@ -1055,10 +1364,15 @@ export function spawnPedestrianAtRecreation(
   grid: Tile[][],
   gridSize: number,
   homeX: number,
-  homeY: number
+  homeY: number,
+  weather: Weather = 'clear'
 ): Pedestrian | null {
   const tile = grid[areaY]?.[areaX];
   if (!tile) return null;
+
+  // 当前天气下这个场地没有能进行的活动（雨天的公园、雨天的球场…），不生成
+  const activity = getWeatherSuitableActivity(tile.building.type, weather);
+  if (!activity) return null;
   
   // Find a road near the recreation area for eventual path home
   const roadTile = findNearestRoadToBuilding(grid, gridSize, areaX, areaY);
@@ -1081,7 +1395,6 @@ export function spawnPedestrianAtRecreation(
   );
   
   // Start already at recreation
-  const activity = getActivityForBuilding(tile.building.type);
   ped.state = 'at_recreation';
   ped.activity = activity;
   ped.activityProgress = Math.random() * 0.5; // Already partway through
@@ -1107,7 +1420,7 @@ export function spawnPedestrianAtRecreation(
  * Get visible pedestrians (filter out ones inside buildings)
  */
 export function getVisiblePedestrians(pedestrians: Pedestrian[]): Pedestrian[] {
-  return pedestrians.filter(ped => ped.state !== 'inside_building');
+  return pedestrians.filter(ped => ped.state !== 'inside_building' && ped.state !== 'inside_transit');
 }
 
 /**
@@ -1115,17 +1428,30 @@ export function getVisiblePedestrians(pedestrians: Pedestrian[]): Pedestrian[] {
  * Shoppers stay visible at shop entrance (no fade), others fade in/out
  */
 export function getPedestrianOpacity(ped: Pedestrian): number {
+  // 城市生活出行：出门淡入 / 上车进站淡出 / 到站下车淡入
+  switch (ped.state) {
+    case 'exiting_door':
+      return Math.max(0, Math.min(1, 1 - ped.buildingEntryProgress));
+    case 'boarding_transit':
+      return Math.max(0, Math.min(1, 1 - ped.buildingEntryProgress));
+    case 'alighting_transit':
+      return Math.max(0, Math.min(1, ped.buildingEntryProgress));
+    case 'inside_transit':
+      return 0;
+    case 'waiting_transit':
+      return 1;
+    default:
+      break;
+  }
   // Shoppers stay visible at entrances - only fade when actually going inside
   if (ped.activity === 'shopping') {
     switch (ped.state) {
       case 'approaching_shop':
         return 1; // Fully visible while approaching
       case 'entering_building':
-        // Only start fading at 50% progress (walk into door first)
-        return ped.buildingEntryProgress < 0.5 ? 1 : 1 - (ped.buildingEntryProgress - 0.5) * 2;
       case 'exiting_building':
-        // Fade in quickly at the start
-        return ped.buildingEntryProgress > 0.5 ? 1 : ped.buildingEntryProgress * 2;
+        // 进出共用门内深度，走到门外时完全可见。
+        return Math.min(1, (1 - ped.buildingEntryProgress) * 2);
       case 'inside_building':
         return 0;
       default:
@@ -1231,8 +1557,12 @@ export function spawnPedestrianAtBeach(
   grid: Tile[][],
   gridSize: number,
   homeX: number,
-  homeY: number
+  homeY: number,
+  weather: Weather = 'clear'
 ): Pedestrian | null {
+  // 雨雪天海滩关闭，不生成新的泳客/日光浴游客
+  if (!beachAllowedInWeather(weather)) return null;
+
   // Find a road near the land tile adjacent to beach for path home
   const roadTile = findNearestRoadToBuilding(grid, gridSize, beachInfo.landX, beachInfo.landY);
   if (!roadTile) return null;

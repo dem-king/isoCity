@@ -118,6 +118,10 @@ const ROAD_COLORS: Partial<Record<BuildingType, string>> = {
   cobblestone_road: '#b3a394',
   pedestrian_path: '#f5d78e',
   bike_lane: '#5eead4',
+  community_road: '#a3b1a0',
+  community_path: '#dfb99e',
+  fire_lane: '#facc15',
+  garage_ramp: '#94a3b8',
   rail: '#a78bfa',
 };
 

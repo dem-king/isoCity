@@ -8,6 +8,8 @@ import type { DecorOrientation } from './orientation';
 
 export type BuildingType =
   | 'empty' | 'grass' | 'water' | 'road' | 'road_oneway' | 'pedestrian_path' | 'bike_lane' | 'highway' | 'avenue' | 'cobblestone_road' | 'dirt_road' | 'road_ramp' | 'bridge' | 'rail' | 'tree'
+  // 小区内部道路
+  | 'community_road' | 'community_path' | 'fire_lane' | 'garage_ramp'
   // Residential
   | 'house_small' | 'house_medium' | 'mansion' | 'apartment_low' | 'apartment_high'
   // Commercial
@@ -119,6 +121,10 @@ export const BUILDING_STATS: Record<BuildingType, { maxPop: number; maxJobs: num
   cobblestone_road: { maxPop: 0, maxJobs: 0, pollution: -1, landValue: 6 },
   dirt_road: { maxPop: 0, maxJobs: 0, pollution: 3, landValue: -2 },
   road_ramp: { maxPop: 0, maxJobs: 0, pollution: 4, landValue: -1 },
+  community_road: { maxPop: 0, maxJobs: 0, pollution: 0, landValue: 4 },
+  community_path: { maxPop: 0, maxJobs: 0, pollution: -3, landValue: 8 },
+  fire_lane: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 1 },
+  garage_ramp: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 0 },
   bridge: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: 5 },
   rail: { maxPop: 0, maxJobs: 0, pollution: 1, landValue: -2 },
   tree: { maxPop: 0, maxJobs: 0, pollution: -5, landValue: 2 },

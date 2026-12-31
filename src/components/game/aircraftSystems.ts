@@ -1,3 +1,4 @@
+import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { Airplane, Helicopter, WorldRenderState, TILE_WIDTH, TILE_HEIGHT, PlaneType } from './types';
 import {
@@ -104,10 +105,10 @@ export function useAircraftSystems(
     const maxAirplanes = Math.min(80, Math.max(25, Math.floor(totalPopulation / 2000) * 3));
     
     // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 1.5 : 2;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // Spawn timer
-    airplaneSpawnTimerRef.current -= delta;
+    airplaneSpawnTimerRef.current -= delta * speedMultiplier;
     if (airplanesRef.current.length < maxAirplanes && airplaneSpawnTimerRef.current <= 0) {
       // Pick a random airport
       const airport = airports[Math.floor(Math.random() * airports.length)];
@@ -197,9 +198,7 @@ export function useAircraftSystems(
     }
 
     // Update existing airplanes
-    const updatedAirplanes: Airplane[] = [];
-    
-    for (const plane of airplanesRef.current) {
+    airplanesRef.current = airplanesRef.current.filter((plane) => {
       // Update contrail particles - shorter duration on mobile for performance
       const contrailMaxAge = isMobile ? 0.8 : CONTRAIL_MAX_AGE;
       const contrailSpawnInterval = isMobile ? 0.06 : CONTRAIL_SPAWN_INTERVAL;
@@ -252,7 +251,7 @@ export function useAircraftSystems(
             plane.angle = Math.atan2(airportCenterY - plane.y, airportCenterX - plane.x);
           } else if (plane.lifeTime <= 0) {
             // Despawn if too far from airport and out of time
-            continue;
+            return false;
           }
           break;
         }
@@ -275,20 +274,18 @@ export function useAircraftSystems(
           const distToAirport = Math.hypot(plane.x - airportCenterX, plane.y - airportCenterY);
           if (distToAirport < 50 || plane.altitude <= 0) {
             // Landed - remove plane
-            continue;
+            return false;
           }
           break;
         }
         
         case 'taxiing':
           // Not implemented - planes just land and disappear
-          continue;
+          return false;
       }
       
-      updatedAirplanes.push(plane);
-    }
-    
-    airplanesRef.current = updatedAirplanes;
+      return true;
+    });
   }, [worldStateRef, gridVersionRef, cachedPopulationRef, airplanesRef, airplaneIdRef, airplaneSpawnTimerRef, findAirportsCallback, isMobile]);
 
   // Update helicopters - spawn, move between hospitals/airports, and manage lifecycle
@@ -337,10 +334,10 @@ export function useAircraftSystems(
     const maxHelicopters = Math.min(60, Math.max(6, Math.min(populationBased, heliportBased)));
     
     // Speed multiplier based on game speed
-    const speedMultiplier = currentSpeed === 1 ? 1 : currentSpeed === 2 ? 1.5 : 2;
+    const speedMultiplier = speedMultiplierFor(currentSpeed);
 
     // Spawn timer
-    helicopterSpawnTimerRef.current -= delta;
+    helicopterSpawnTimerRef.current -= delta * speedMultiplier;
     if (helicoptersRef.current.length < maxHelicopters && helicopterSpawnTimerRef.current <= 0) {
       // Pick a random origin heliport
       const originIndex = Math.floor(Math.random() * heliports.length);
@@ -401,9 +398,7 @@ export function useAircraftSystems(
     }
 
     // Update existing helicopters
-    const updatedHelicopters: Helicopter[] = [];
-    
-    for (const heli of helicoptersRef.current) {
+    helicoptersRef.current = helicoptersRef.current.filter((heli) => {
       // Update rotor animation
       heli.rotorAngle += delta * 25; // Fast rotor spin
       
@@ -490,7 +485,7 @@ export function useAircraftSystems(
           
           // Landed - remove helicopter
           if (heli.altitude <= 0 && distToDest < 20) {
-            continue;
+            return false;
           }
           break;
         }
@@ -500,10 +495,8 @@ export function useAircraftSystems(
           break;
       }
       
-      updatedHelicopters.push(heli);
-    }
-    
-    helicoptersRef.current = updatedHelicopters;
+      return true;
+    });
   }, [worldStateRef, gridVersionRef, cachedPopulationRef, helicoptersRef, helicopterIdRef, helicopterSpawnTimerRef, findHeliportsCallback, isMobile]);
 
   return {

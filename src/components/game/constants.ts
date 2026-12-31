@@ -374,7 +374,7 @@ export const FIREWORK_MIN_ZOOM = 0.3;             // Minimum zoom to show firewo
 
 // PERF: Pre-computed building type sets for O(1) lookups during lighting calculations
 // These are module-level constants to avoid allocating on every render frame
-export const NON_LIT_BUILDING_TYPES = new Set(['grass', 'empty', 'water', 'road', 'road_oneway', 'pedestrian_path', 'bike_lane', 'highway', 'avenue', 'cobblestone_road', 'dirt_road', 'road_ramp', 'tree', 'park', 'park_large', 'tennis']);
+export const NON_LIT_BUILDING_TYPES = new Set(['grass', 'empty', 'water', 'road', 'road_oneway', 'pedestrian_path', 'bike_lane', 'highway', 'avenue', 'cobblestone_road', 'dirt_road', 'road_ramp', 'community_road', 'community_path', 'fire_lane', 'garage_ramp', 'tree', 'park', 'park_large', 'tennis']);
 export const RESIDENTIAL_BUILDING_TYPES = new Set(['house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high']);
 export const COMMERCIAL_BUILDING_TYPES = new Set(['shop_small', 'shop_medium', 'office_low', 'office_high', 'mall']);
 

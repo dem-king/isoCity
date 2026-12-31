@@ -1091,6 +1091,63 @@ export function getSpriteRenderInfo(
   };
 }
 
+/** 已解析的建筑精灵绘制指令：可复用于建筑层与行人遮挡擦除。 */
+export interface BuildingSpriteDrawOp {
+  image: CanvasImageSource;
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  drawX: number;
+  drawY: number;
+  destWidth: number;
+  destHeight: number;
+  /** 非空时以该 x 为轴水平镜像 */
+  flipCenterX: number | null;
+}
+
+/** 解析建筑当前应绘制的精灵及其位置（不含实际绘制）。 */
+export function getBuildingSpriteDrawOp(
+  building: SpriteBuilding,
+  world: { x: number; y: number },
+  screenX: number,
+  screenY: number,
+  pack: SpritePack,
+  viewRotation: ViewRotation,
+  road?: { hasAdjacentRoad: boolean; shouldFlipForRoad: boolean } | null,
+): BuildingSpriteDrawOp | null {
+  const source = selectSpriteSource(building.type, building, world.x, world.y, pack);
+  const sheet = getOrLoadSprite(source.source);
+  if (!sheet) return null;
+  const info = getSpriteRenderInfo(
+    building.type, building, world.x, world.y, screenX, screenY,
+    sheet.width, sheet.height,
+    { source, viewRotation, hasAdjacentRoad: road?.hasAdjacentRoad, shouldFlipForRoad: road?.shouldFlipForRoad },
+    pack
+  );
+  if (!info) return null;
+
+  const { sx, sy, sw, sh } = info.coords;
+  const { drawX, drawY, destWidth, destHeight, centerX } = info.positioning;
+  return {
+    image: sheet,
+    sx, sy, sw, sh,
+    drawX, drawY, destWidth, destHeight,
+    flipCenterX: info.shouldFlip ? centerX : null,
+  };
+}
+
+/** 按已解析的绘制指令把建筑精灵画到目标上下文。 */
+export function drawSpriteOp(ctx: CanvasRenderingContext2D, op: BuildingSpriteDrawOp): void {
+  if (op.flipCenterX !== null) {
+    ctx.save();
+    ctx.translate(2 * op.flipCenterX, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(op.image, op.sx, op.sy, op.sw, op.sh, op.drawX, op.drawY, op.destWidth, op.destHeight);
+  if (op.flipCenterX !== null) ctx.restore();
+}
+
 /** 正式绘制和放置预览共用世界坐标选图、占地定位及镜像。 */
 export function drawBuildingSprite(
   ctx: CanvasRenderingContext2D,
@@ -1102,25 +1159,8 @@ export function drawBuildingSprite(
   viewRotation: ViewRotation,
   road?: { hasAdjacentRoad: boolean; shouldFlipForRoad: boolean } | null,
 ): boolean {
-  const source = selectSpriteSource(building.type, building, world.x, world.y, pack);
-  const sheet = getOrLoadSprite(source.source);
-  if (!sheet) return false;
-  const info = getSpriteRenderInfo(
-    building.type, building, world.x, world.y, screenX, screenY,
-    sheet.width, sheet.height,
-    { source, viewRotation, hasAdjacentRoad: road?.hasAdjacentRoad, shouldFlipForRoad: road?.shouldFlipForRoad },
-    pack
-  );
-  if (!info) return false;
-
-  const { sx, sy, sw, sh } = info.coords;
-  const { drawX, drawY, destWidth, destHeight, centerX } = info.positioning;
-  if (info.shouldFlip) {
-    ctx.save();
-    ctx.translate(2 * centerX, 0);
-    ctx.scale(-1, 1);
-  }
-  ctx.drawImage(sheet, sx, sy, sw, sh, drawX, drawY, destWidth, destHeight);
-  if (info.shouldFlip) ctx.restore();
+  const op = getBuildingSpriteDrawOp(building, world, screenX, screenY, pack, viewRotation, road);
+  if (!op) return false;
+  drawSpriteOp(ctx, op);
   return true;
 }

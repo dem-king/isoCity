@@ -221,8 +221,9 @@ const BASE_CONFIG: RealismConfig = {
   speedIntervalMs: { 1: 2000, 2: 1000, 3: 500 },
 
   tripAggregationDivisor: 110,
-  maxActiveTrips: 260,
-  maxNewTripsPerTick: 28,
+  // 出行链闭环（去程+返程）后活跃行程约为原来的 2 倍，上限相应放宽
+  maxActiveTrips: 420,
+  maxNewTripsPerTick: 32,
   carOccupancy: 1.3,
   modeChoice: {
     beta: { walk: 1.0, bike: 1.0, transit: 1.0, car: 1.0 },
@@ -269,6 +270,10 @@ const BASE_CONFIG: RealismConfig = {
     cobblestone_road: 6,
     pedestrian_path: 4,
     bike_lane: 4,
+    community_road: 9,
+    community_path: 2,
+    fire_lane: 11,
+    garage_ramp: 14,
     factory_small: 26,
     factory_medium: 36,
     factory_large: 50,
@@ -411,7 +416,7 @@ const PRESET_OVERRIDES: Record<
       heatwave: 0.94,
     },
     landValueLerp: 0.45,
-    maxActiveTrips: 180,
+    maxActiveTrips: 300,
     heatwavePowerFactor: 1.1,
   },
   realistic: {},
@@ -449,7 +454,7 @@ const PRESET_OVERRIDES: Record<
       heatwave: 0.82,
     },
     landValueLerp: 0.28,
-    maxActiveTrips: 320,
+    maxActiveTrips: 520,
     heatwavePowerFactor: 1.25,
   },
 };

@@ -7,7 +7,7 @@ import { Tool, TOOL_INFO } from '@/types/game';
 import { SpritePack } from '@/lib/renderConfig';
 import { ToolThumb } from '@/components/game/ToolThumb';
 import { StylePicker } from '@/components/game/StylePicker';
-import { ROAD_TOOL_ORDER } from '@/lib/roadTypes';
+import { COMMUNITY_ROAD_TOOL_ORDER, ROAD_TOOL_ORDER } from '@/lib/roadTypes';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 import { AGRICULTURE_KEYWORDS, getLandmarkToolsByCategory } from '@/games/isocity/types/landmarks';
 import { useRecentTools } from '@/lib/recentTools';
@@ -35,6 +35,7 @@ const CATEGORY_LABELS: Record<string, unknown> = {
   recent: msg('最近使用'),
   favorites: msg('收藏'),
   roads: msg('道路与轨道'),
+  communityRoads: msg('小区道路'),
   parks: msg('Parks'),
   sports: msg('Sports'),
   waterfront: msg('Waterfront'),
@@ -397,6 +398,12 @@ export const Sidebar = React.memo(function Sidebar({
     []
   );
 
+  // 小区内部道路：与小区大门、围墙、小区设施配套
+  const communityRoadTools = useMemo(
+    () => [...COMMUNITY_ROAD_TOOL_ORDER] as Tool[],
+    []
+  );
+
   // Zoning submenu (shown under ZONES section, before BUILDINGS)
   const zoningSubmenu = useMemo(() => ({
     key: 'zoning',
@@ -555,9 +562,11 @@ export const Sidebar = React.memo(function Sidebar({
       const tools = category?.tools
         ?? (openCategory === 'roads'
           ? roadTools
-          : openCategory === 'zoning'
-            ? zoningSubmenu.tools
-            : undefined);
+          : openCategory === 'communityRoads'
+            ? communityRoadTools
+            : openCategory === 'zoning'
+              ? zoningSubmenu.tools
+              : undefined);
       const tool = tools?.[Number(e.key) - 1];
       if (!tool) return;
       e.preventDefault();
@@ -568,7 +577,7 @@ export const Sidebar = React.memo(function Sidebar({
     };
     window.addEventListener('keydown', handleNumberKey, true);
     return () => window.removeEventListener('keydown', handleNumberKey, true);
-  }, [openCategory, submenuCategories, roadTools, zoningSubmenu, stats.money, setTool]);
+  }, [openCategory, submenuCategories, roadTools, communityRoadTools, zoningSubmenu, stats.money, setTool]);
 
   // 搜索结果：直接平铺，不再依赖展开分类
   const searchResults = useMemo(() => {
@@ -576,6 +585,20 @@ export const Sidebar = React.memo(function Sidebar({
     if (!query) return [];
     const seen = new Set<Tool>();
     const results: Tool[] = [];
+    // 小区道路也能在搜索框直接命中（如输入「小区」「消防」「地库」）
+    for (const tool of communityRoadTools) {
+      if (seen.has(tool)) continue;
+      const info = TOOL_INFO[tool];
+      if (!info) continue;
+      if (
+        tool.toLowerCase().includes(query) ||
+        String(m(info.name)).toLowerCase().includes(query) ||
+        String(m(info.description)).toLowerCase().includes(query)
+      ) {
+        seen.add(tool);
+        results.push(tool);
+      }
+    }
     for (const category of submenuCategories) {
       const categoryLabel = String(m(category.label as Parameters<typeof m>[0])).toLowerCase();
       const categoryMatch = categoryLabel.includes(query) ||
@@ -595,7 +618,7 @@ export const Sidebar = React.memo(function Sidebar({
       }
     }
     return results;
-  }, [submenuCategories, toolSearch, m]);
+  }, [submenuCategories, communityRoadTools, toolSearch, m]);
 
   const isSearching = toolSearch.trim().length > 0;
 
@@ -828,6 +851,27 @@ export const Sidebar = React.memo(function Sidebar({
                 >
                   <BuildingCardGrid
                     tools={roadTools}
+                    selectedTool={selectedTool}
+                    money={stats.money}
+                    pack={currentStyle}
+                    onSelectTool={setTool}
+                    favorites={favorites}
+                    onToggleFavorite={toggleFavoriteTool}
+                  />
+                </AccordionSection>
+              )}
+
+              {/* 小区道路 accordion - 与道路与轨道相邻，方便围合小区后铺设内部路网 */}
+              {category === 'TOOLS' && (
+                <AccordionSection
+                  id="communityRoads"
+                  label={CATEGORY_LABELS.communityRoads}
+                  count={communityRoadTools.length}
+                  isOpen={openCategory === 'communityRoads'}
+                  onToggle={toggleCategory}
+                >
+                  <BuildingCardGrid
+                    tools={communityRoadTools}
                     selectedTool={selectedTool}
                     money={stats.money}
                     pack={currentStyle}

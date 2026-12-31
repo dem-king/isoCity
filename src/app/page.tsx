@@ -7,14 +7,19 @@ import {
   ArrowUpRight,
   Building2,
   FerrisWheel,
+  Lock,
+  X,
   type LucideIcon,
 } from 'lucide-react';
+import { saveGet } from '@/lib/saveStorage';
+import { AccountMenu } from '@/components/auth/AccountMenu';
 
 type WorldId = 'city' | 'coaster';
 
 type World = {
   id: WorldId;
   href: string;
+  comingSoon?: boolean;
   index: string;
   kicker: string;
   overline: string;
@@ -75,15 +80,14 @@ const WORLDS: World[] = [
     tags: ['轨道设计', '乐园经营', '合作模式'],
     image: '/hub-coaster.webp',
     icon: FerrisWheel,
-    cta: '进入乐园',
-    ctaSaved: '继续经营',
-    accentText: 'text-emerald-200/85',
-    accentLine: 'bg-emerald-300/60',
+    cta: '设计中，暂未开放',
+    ctaSaved: '设计中，暂未开放',
+    comingSoon: true,
+    accentText: 'text-emerald-200/60',
+    accentLine: 'bg-emerald-300/35',
     marker: 'border-emerald-200/30 bg-emerald-200/10 text-emerald-100/90',
-    cardHover:
-      'hover:border-emerald-300/45 hover:shadow-[0_28px_90px_-36px_rgba(52,211,153,0.45)]',
-    arrowHover:
-      'group-hover:border-emerald-300/60 group-hover:bg-emerald-300/15 group-hover:text-emerald-100',
+    cardHover: 'cursor-not-allowed opacity-75',
+    arrowHover: '',
     tint: 'bg-[linear-gradient(135deg,rgba(4,30,24,0.42)_0%,rgba(5,20,16,0.03)_45%,rgba(3,46,34,0.45)_100%)]',
   },
 ];
@@ -96,14 +100,8 @@ const SAVE_KEYS: Record<WorldId, string> = {
 
 function detectSaves(): Record<WorldId, boolean> {
   if (typeof window === 'undefined') return { city: false, coaster: false };
-  const has = (key: string) => {
-    try {
-      return Boolean(window.localStorage.getItem(key));
-    } catch {
-      return false;
-    }
-  };
-  return { city: has(SAVE_KEYS.city), coaster: has(SAVE_KEYS.coaster) };
+  // 通过存档层读取：登录状态下会映射到当前账号的存档缓存，游客则读取本机存档
+  return { city: Boolean(saveGet(SAVE_KEYS.city)), coaster: Boolean(saveGet(SAVE_KEYS.coaster)) };
 }
 
 function BrandMark() {
@@ -138,19 +136,25 @@ function BrandMark() {
   );
 }
 
-function WorldCard({ world, saved }: { world: World; saved: boolean }) {
+function WorldCard({
+  world,
+  saved,
+  onLocked,
+}: {
+  world: World;
+  saved: boolean;
+  onLocked: (world: World) => void;
+}) {
   const Icon = world.icon;
-  return (
-    <Link
-      href={world.href}
-      prefetch={false}
-      aria-label={`${world.title} — ${saved ? world.ctaSaved : world.cta}`}
-      className={`group relative flex min-h-[380px] flex-col justify-between overflow-hidden rounded-sm border border-white/10 bg-[#0a1018] p-6 outline-none transition-all duration-500 focus-visible:ring-2 focus-visible:ring-white/30 sm:min-h-[430px] sm:p-8 lg:min-h-[520px] ${world.cardHover}`}
-    >
+  const locked = Boolean(world.comingSoon);
+  const cardClass = `group relative flex min-h-[380px] w-full flex-col justify-between overflow-hidden rounded-sm border border-white/10 bg-[#0a1018] p-6 text-left outline-none transition-all duration-500 focus-visible:ring-2 focus-visible:ring-white/30 sm:min-h-[430px] sm:p-8 lg:min-h-[520px] ${world.cardHover}`;
+
+  const content = (
+    <>
       {/* Cover image + overlays */}
       <div className="absolute inset-0" aria-hidden="true">
         <div
-          className="absolute inset-0 scale-[1.02] bg-cover bg-center transition-transform duration-[1400ms] ease-out group-hover:scale-[1.08]"
+          className={`absolute inset-0 scale-[1.02] bg-cover bg-center transition-transform duration-[1400ms] ease-out ${locked ? '' : 'group-hover:scale-[1.08]'}`}
           style={{ backgroundImage: `url(${world.image})` }}
         />
         <div className={`absolute inset-0 ${world.tint}`} />
@@ -166,9 +170,13 @@ function WorldCard({ world, saved }: { world: World; saved: boolean }) {
           <span>{world.kicker}</span>
         </div>
         <span
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.04] text-white/70 backdrop-blur-md transition-all duration-500 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 ${world.arrowHover}`}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.04] text-white/70 backdrop-blur-md transition-all duration-500 ${locked ? '' : `group-hover:-translate-y-0.5 group-hover:translate-x-0.5 ${world.arrowHover}`}`}
         >
-          <ArrowUpRight className="h-4 w-4" />
+          {locked ? (
+            <Lock className="h-4 w-4" />
+          ) : (
+            <ArrowUpRight className="h-4 w-4" />
+          )}
         </span>
       </div>
 
@@ -179,13 +187,19 @@ function WorldCard({ world, saved }: { world: World; saved: boolean }) {
         >
           <Icon className="h-3.5 w-3.5 shrink-0" />
           <span>{world.overline}</span>
-          {saved && (
-            <span
-              className={`ml-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9px] tracking-[0.16em] ${world.marker}`}
-            >
-              <span className="h-1 w-1 animate-pulse rounded-full bg-current" />
-              存档已就绪
+          {locked ? (
+            <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[9px] tracking-[0.16em] text-white/55">
+              设计中
             </span>
+          ) : (
+            saved && (
+              <span
+                className={`ml-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9px] tracking-[0.16em] ${world.marker}`}
+              >
+                <span className="h-1 w-1 animate-pulse rounded-full bg-current" />
+                存档已就绪
+              </span>
+            )
           )}
         </div>
 
@@ -209,13 +223,41 @@ function WorldCard({ world, saved }: { world: World; saved: boolean }) {
             ))}
           </div>
           <span
-            className={`flex shrink-0 items-center gap-2 text-[12px] font-medium tracking-[0.18em] transition-transform duration-300 group-hover:translate-x-0.5 ${world.accentText}`}
+            className={`flex shrink-0 items-center gap-2 text-[12px] font-medium tracking-[0.18em] ${locked ? '' : 'transition-transform duration-300 group-hover:translate-x-0.5'} ${world.accentText}`}
           >
-            {saved ? world.ctaSaved : world.cta}
-            <ArrowRight className="h-3.5 w-3.5" />
+            {locked ? world.cta : saved ? world.ctaSaved : world.cta}
+            {locked ? (
+              <Lock className="h-3.5 w-3.5" />
+            ) : (
+              <ArrowRight className="h-3.5 w-3.5" />
+            )}
           </span>
         </div>
       </div>
+    </>
+  );
+
+  if (locked) {
+    return (
+      <button
+        type="button"
+        onClick={() => onLocked(world)}
+        aria-label={`${world.title} — 设计中，暂未开放`}
+        className={cardClass}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <Link
+      href={world.href}
+      prefetch={false}
+      aria-label={`${world.title} — ${saved ? world.ctaSaved : world.cta}`}
+      className={cardClass}
+    >
+      {content}
     </Link>
   );
 }
@@ -225,6 +267,7 @@ export default function HubPage() {
     city: false,
     coaster: false,
   });
+  const [lockedWorld, setLockedWorld] = useState<World | null>(null);
 
   const refreshSaves = useCallback(() => {
     setSaves(detectSaves());
@@ -249,6 +292,15 @@ export default function HubPage() {
     };
   }, [refreshSaves]);
 
+  useEffect(() => {
+    if (!lockedWorld) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLockedWorld(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lockedWorld]);
+
   return (
     <main className="relative h-[100dvh] w-full overflow-x-hidden overflow-y-auto bg-[#05080d] text-[#eef2f7]">
       {/* Ambient backdrop */}
@@ -272,10 +324,13 @@ export default function HubPage() {
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-3 text-[10px] tracking-[0.28em] text-white/30">
-            <span className="hidden sm:inline">SELECT A WORLD</span>
-            <span className="hidden h-3 w-px bg-white/15 sm:inline" aria-hidden="true" />
-            <span>v2.0</span>
+          <div className="flex items-center gap-3 sm:gap-5">
+            <AccountMenu />
+            <div className="hidden items-center gap-3 text-[10px] tracking-[0.28em] text-white/30 sm:flex">
+              <span>SELECT A WORLD</span>
+              <span className="h-3 w-px bg-white/15" aria-hidden="true" />
+              <span>v2.0</span>
+            </div>
           </div>
         </header>
 
@@ -286,13 +341,18 @@ export default function HubPage() {
               选择你的世界
             </h1>
             <span className="text-[10px] tracking-[0.2em] text-white/25">
-              两款等距作品 · 一个入口
+              一款已开放 · 一款设计中
             </span>
           </div>
 
           <div className="grid flex-1 gap-4 lg:grid-cols-2 lg:gap-5">
             {WORLDS.map((world) => (
-              <WorldCard key={world.id} world={world} saved={saves[world.id]} />
+              <WorldCard
+                key={world.id}
+                world={world}
+                saved={saves[world.id]}
+                onLocked={setLockedWorld}
+              />
             ))}
           </div>
         </section>
@@ -302,6 +362,56 @@ export default function HubPage() {
           <span className="hidden sm:inline">PLAN · BUILD · RIDE</span>
         </footer>
       </div>
+
+      {lockedWorld && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-5 backdrop-blur-sm"
+          onClick={() => setLockedWorld(null)}
+          role="presentation"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="coming-soon-title"
+            onClick={(event) => event.stopPropagation()}
+            className="relative w-full max-w-sm rounded-sm border border-white/15 bg-[#0b111a]/95 p-8 text-center shadow-[0_32px_90px_-24px_rgba(0,0,0,0.8)] sm:p-10"
+          >
+            <button
+              type="button"
+              onClick={() => setLockedWorld(null)}
+              aria-label="关闭提示"
+              className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/10 hover:text-white/80"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-emerald-300/25 bg-emerald-300/10 text-emerald-200/85">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div className="mt-5 text-[10px] tracking-[0.3em] text-emerald-200/60">
+              {lockedWorld.kicker}
+            </div>
+            <h2
+              id="coming-soon-title"
+              className="mt-2.5 font-display text-2xl font-light tracking-[0.06em] text-white/95"
+            >
+              设计中，暂未开放
+            </h2>
+            <p className="mt-3.5 text-[13px] leading-relaxed text-white/55">
+              {lockedWorld.title}正在设计中，暂未开放体验。
+              <br />
+              先去大帅哥城市里逛逛，开放时再来坐第一班车吧～
+            </p>
+            <button
+              type="button"
+              onClick={() => setLockedWorld(null)}
+              className="mt-7 inline-flex items-center justify-center rounded-sm border border-white/15 bg-white/[0.06] px-7 py-2.5 text-[12px] font-medium tracking-[0.2em] text-white/85 transition-colors hover:border-emerald-300/45 hover:bg-emerald-300/10 hover:text-emerald-100"
+            >
+              知道了
+            </button>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

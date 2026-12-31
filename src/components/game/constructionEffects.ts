@@ -17,6 +17,7 @@
  * driven both by the game loop and by standalone preview harnesses.
  */
 
+import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { BuildingType, Tile } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
@@ -1038,7 +1039,7 @@ export function useConstructionEffects(
           scanForConstructionSites(grid, gridSize, sitesRef.current);
         }
       }
-      const speedMultiplier = speed === 0 ? 0 : speed === 1 ? 1 : speed === 2 ? 1.8 : 2.6;
+      const speedMultiplier = speedMultiplierFor(speed);
       if (speedMultiplier > 0) {
         animTimeRef.current += delta * speedMultiplier;
       }

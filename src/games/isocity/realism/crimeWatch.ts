@@ -93,6 +93,32 @@ export function crimeTimeOfDayFactor(hour: number): number {
   return 1.0; // 17:00-18:00
 }
 
+/**
+ * 地块当前「人流活动度」对发案概率的修正系数（1 = 中性）。
+ * 犯罪跟着人和机会走：住宅深夜高危、商业营业时段（9-21）高危、
+ * 办公/工业区白天高危；深夜空无一人的商场写字楼几乎不发案。
+ * 与 crimeTimeOfDayFactor 相乘使用：前者管「什么时候总体多发」，
+ * 本函数管「此刻哪里有人、哪里有机会」。
+ */
+export function crimeActivityBias(
+  population: number,
+  jobs: number,
+  isCommercial: boolean,
+  hour: number
+): number {
+  const h = ((hour % 24) + 24) % 24;
+  const residentialBias = population > 0
+    ? (h >= 22 || h < 6 ? 1.5 : h >= 18 ? 1.1 : h >= 9 ? 0.5 : 0.9)
+    : 0;
+  const workBias = jobs > 0
+    ? (isCommercial
+        ? (h >= 9 && h < 21 ? 1.6 : h >= 21 && h < 23 ? 0.7 : 0.25)
+        : (h >= 8 && h < 18 ? 1.15 : 0.2))
+    : 0;
+  const bias = Math.max(residentialBias, workBias);
+  return bias > 0 ? bias : 0.15; // 无人在场的建筑仍保留极低的基础发案可能
+}
+
 /** 已建成、未废弃且通电的警察局才能接警出车 */
 export function isPoliceStationOperational(building: Tile['building'] | undefined): boolean {
   if (!building || building.abandoned) return false;
