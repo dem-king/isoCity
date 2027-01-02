@@ -1,8 +1,18 @@
 // 离线验证建造与框选，尤其是撤销栈保留的旧地图及未改动区域的引用。
+import {depthOf} from '@/games/isocity/types/sports';
 import assert from 'node:assert/strict';
+import { commitFreeRoad } from '@/games/isocity/roadNet';
+import { renameRoad, roadNameChoices } from '@/games/isocity/roadNames';
+import { BUILDING_STATS, TOOL_INFO, type BuildingType } from '@/types/game';
 import {
-  createInitialGameState, getServiceUpgradeInfo, placeBuilding, placeSubway, placeZoneArea, removeSubway, simulateTick, upgradeServiceBuilding,
+  createInitialGameState, getBuildingSize, getServiceUpgradeInfo, placeBuilding, placeSubway, placeZoneArea, removeSubway, simulateTick, upgradeServiceBuilding,
 } from '@/lib/simulation';
+
+for (const [type, info] of Object.entries(TOOL_INFO)) {
+  if (!Object.hasOwn(BUILDING_STATS, type) || info.size === undefined) continue;
+  assert.deepEqual(getBuildingSize(type as BuildingType), { width: info.size, height: depthOf(type,info.size) }, type);
+}
+console.log('✓ 建造工具标注的尺寸与实际建筑占地一致');
 
 const city = createInitialGameState(32);
 city.disastersEnabled = false;
@@ -52,6 +62,23 @@ assert.equal(limited.grid[4][2].zone, 'commercial', '与原来一致，按 x 再
 assert.equal(limited.grid[5][2].zone, 'none');
 assert.equal(limited.stats.money, 0);
 console.log('✓ 反向框选、有效地块、重复操作和资金限制正确');
+
+// 道路允许带分区标记。取消分区时，格内的路面、车流和路名都要保留。
+const withoutZone = placeZoneArea(zoned, start, end, 'none');
+assert.deepEqual(withoutZone.grid[4][2], mixed.grid[4][2]);
+const curve = commitFreeRoad(city, { ax: 4, ay: 12, cx: 10, cy: 4, bx: 16, by: 12, kind: 'avenue' });
+assert.ok(curve.ok);
+const target = roadNameChoices(curve.state, 10, 8)[0].target;
+const named = renameRoad(curve.state, target, '海棠大道');
+const a = { x: 7, y: 7 }, b = { x: 13, y: 10 };
+const along = placeZoneArea(named, a, b, 'commercial');
+assert.equal(along.grid[8][10].zone, 'commercial');
+const restored = placeZoneArea(along, b, a, 'none');
+assert.deepEqual(restored.grid[8][10], named.grid[8][10]);
+assert.equal(roadNameChoices(restored, 10, 8)[0].name, '海棠大道');
+assert.equal(placeBuilding(restored, 10, 8, 'shop_small', null), restored);
+assert.equal(placeBuilding(restored, 10, 7, 'shop_small', null).grid[7][10].building.type, 'shop_small');
+console.log('✓ 跨路取消分区保留网格路和已命名弯道，路侧能建商店，路面不能被覆盖');
 
 const housing = structuredClone(apartment);
 for (let y = 4; y <= 5; y++) {
@@ -163,14 +190,25 @@ assert.equal(sites.grid[2][2].building.constructionProgress, 0);
 assert.equal(buildingCity.day, sites.day);
 console.log('✓ 水塔、电厂按占地推进，警局通水通电后开工，完工当步提供岗位');
 
-let largeSites = placeBuilding(buildingCity, 6, 2, 'stadium', null);
-largeSites = placeBuilding(largeSites, 6, 6, 'airport', null);
-for (let step = 1; step <= 16; step++) {
-  largeSites = simulateTick(largeSites);
-  assert.equal(largeSites.grid[2][6].building.constructionProgress === 100, step >= 12);
-  assert.equal(largeSites.grid[6][6].building.constructionProgress === 100, step === 16);
+let museumSite = placeBuilding(buildingCity, 6, 2, 'museum', null);
+assert.equal(museumSite.grid[2][6].building.type, 'museum');
+for (let step = 1; step <= 12; step++) {
+  museumSite = simulateTick(museumSite);
+  assert.equal(museumSite.grid[2][6].building.constructionProgress === 100, step === 12);
 }
-console.log('✓ 3×3 体育场和 4×4 机场分别用 12、16 步完工');
+console.log('✓ 3×3 博物馆用 12 步完工');
+
+let largeSites = placeBuilding(buildingCity, 6, 2, 'stadium', null);
+assert.equal(largeSites.grid[2][6].building.type, 'stadium');
+assert.equal(placeBuilding(largeSites, 6, 6, 'roller_coaster_small', null), largeSites);
+largeSites = placeBuilding(largeSites, 2, 7, 'roller_coaster_small', null);
+assert.equal(largeSites.grid[7][2].building.type, 'roller_coaster_small');
+for (let step = 1; step <= 24; step++) {
+  largeSites = simulateTick(largeSites);
+  assert.equal(largeSites.grid[2][6].building.constructionProgress === 100, step === 24);
+  assert.equal(largeSites.grid[7][2].building.constructionProgress === 100, step >= 16);
+}
+console.log('✓ 6×6 体育场和 4×4 过山车拒绝重叠，分别用 24、16 步完工');
 
 const zonedSite = placeBuilding(buildingCity, 3, 6, 'house_small', null);
 zonedSite.grid[6][3].zone = 'residential';

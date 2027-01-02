@@ -33,7 +33,6 @@
   "13b2402c6c023ebc": "Ana Sayfaya Git",
   "13fcc02124829d6c": "Oda oluşturulamadı",
   "146b7a76457cbdc5": "Ortak Şehir Oluştur",
-  "153aa8e9d1ddfa9d": "Co-op Parka Katılınıyor",
   "1681a6233ff22e03": [
     "Oda kodu: ",
     {
@@ -72,7 +71,6 @@
     "i": 1,
     "t": "div"
   },
-  "1a15d36ef2a49924": "Parka Katılamadı",
   "1b1481a79d72b160": "Yük",
   "1d322b583a4b0247": "Ticari talebi artırır (3x3)",
   "1e5fcd19bdbca49e": "Yürüyüş Parkuru Başlangıcı (3x3)",
@@ -93,7 +91,6 @@
     }
   ],
   "265faf7d02352750": "Bu oda mevcut değil veya süresi dolmuş olabilir.",
-  "26830a19552c9fa6": "Gerçek zamanlı olarak birlikte bir tema parkı inşa edin",
   "26c08edf08a8fd43": "Şehri Genişlet (+30x30)",
   "277949eda13391e5": "Ticari",
   "27b33d5e7ca06b25": "Stadyum",
@@ -102,7 +99,6 @@
   "2cfd6433e4b2a26a": "Rastgele yangınları ve felaketleri etkinleştir",
   "2e46736f6530763d": "Küçük Park",
   "2ee85b5d8a92b88c": "Şehre Katıl",
-  "311b940a57c89ab6": "Parka Katıl",
   "311dc7890d2b1d67": {
     "c": "Oyun durumu bekleniyor",
     "i": 1,
@@ -125,7 +121,6 @@
   "3ce15d2f4c961d10": "Yeterli veri yok. Geçmiş eğilimleri görmek için oynamaya devam et.",
   "3d7ab4b2285527d1": "Hazineniz bir anda ağırlaştı. 1.000.000 $ aldınız!",
   "3e3047cbe8ba9923": "Her kenardan 15 karo kaldır; kenarlardaki binalar silinecek.",
-  "3ec5d33df4d2ded1": "Co-op parkını kur",
   "3fed752c6b827eb4": "Kaykay Parkı",
   "40bad8960b093d63": "Mutluluk, sağlık, eğitim, güvenlik ve çevreye göre belirlenir",
   "421db366df78606f": "Oynamaya Devam Et",
@@ -177,8 +172,6 @@
   "4b6098b15618c700": "Metro",
   "4c059835fa726e47": "Oyun durumunu paylaşmak veya yedeklemek için kopyala",
   "4ca435219460c2ac": "Adrenalin oyuncağı (2x2)",
-  "4e0be86689616403": "Park Oluştur",
-  "4f39d404387890b1": "Yeni Park Oluştur",
   "4f7921f3fd81b8b8": "Binaların inşa edilebilmesi için yol, elektrik ve suya ihtiyaç vardır.",
   "50e2a364d74d785c": "Haftalık Net Kâr",
   "5151b5e97cd737af": "Toplum Merkezi",
@@ -265,7 +258,6 @@
   "8b5e8de8f4c85850": "Yükseköğrenim (3x3)",
   "8b9192b9f5e25ab9": "Binaların görsel stilini seç",
   "8cfe5cbc808ec9b6": "Bölge talebini takip et. Talebin eksiye düşmesi binaların terk edilmesine yol açabilir.",
-  "8de7ba6ed1fcb79c": "Bu park odası mevcut değil veya süresi dolmuş olabilir.",
   "8e1b26faa1066903": [
     {
       "i": 1,
@@ -356,13 +348,11 @@
   "b7cc80c6e92b9484": "Birden fazla şehir kaydet ve aralarında geçiş yap",
   "b821113430f5f0af": "Demiryolu",
   "b8ffa77d868a668b": "Şehir Adı",
-  "b9b4a7ace7016881": "Co-op Park'a Katıl",
   "bad59346a21883a3": "Havalimanı",
   "bc1312ca9875c6db": "Farklı Odaya Katıl",
   "bc57a3573b2d731a": "Şehir Danışmanları",
   "bcfcdb828fb6febe": "Endüstriyel",
   "bd81be63d5902150": "Co-op Şehrine Katılma",
-  "bec33fd7ba69166e": "Co-op parkım",
   "bf03c9d6ae13442a": "Şehir daha fazla uzaklaştırılamaz — en küçük görünüme ulaşıldı.",
   "c1118dc21f1a3a70": "Futbol Sahası",
   "c374929bd865ac52": "Doğa kaçamak evi (2x2)",
@@ -407,7 +397,6 @@
   "d8f8e96fe087aec3": "Beyzbol Stadyumu",
   "d960080f10b5a21e": "Tüm talep türlerini artırır (2x2)",
   "da49b8271b9dffa0": "Sil",
-  "dd0edb8f248b398e": "Park Menüsüne Git",
   "dd6807c3c88471d5": "Her kenara 15 karo ekler. Kara kenarları karaya, su kenarları suya doğru genişletilir.",
   "de19414adf212a36": "ABCDE",
   "ded883367c8ddcb0": "Sprite Test Görünümünü Aç",
@@ -453,14 +442,12 @@
   "e9574dcabfdab036": "Kaydetmeden Çık",
   "e9f3a9337aab62c6": "Haftalık",
   "eaa9e68396589c20": "Demiryolu hattı inşa et",
-  "eb953578bc301d65": "Park Adı",
   "ec8a07c2ad1276af": {
     "c": "Bağlanıyor...",
     "i": 1,
     "t": "p"
   },
   "edb23f2758bbe9f9": "Okul",
-  "ede053d2c6c7789b": "Kooperatif Park Oluştur",
   "eeca902329b200e6": "Dağ Evi",
   "efd9775f35548e44": "Kopyalandı!",
   "f037be5184516560": "Çocuk Oyun Parkı",
@@ -476,11 +463,6 @@
   "f704e9e58929074b": "Şehir Bilgisi",
   "f8107da5171f54fc": "İtfaiye",
   "f86d1b3defd75cea": "Yok",
-  "f92a9c50b06c1e0a": {
-    "c": "Parka katılıyor...",
-    "i": 1,
-    "t": "p"
-  },
   "fa51c4a3c559da90": "Kenarlara 15 karo ekle",
   "fb373c7e167e81f2": "Genel Şehir Puanı",
   "fb6c8a01b4a60b2b": "Şehir kaydedildi!",

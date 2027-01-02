@@ -1,13 +1,13 @@
-// npm run test:city-loading — simulate concurrent canvas and toolbar consumers.
+// npm run test:city-loading — verify artwork used by the build catalogue and style picker.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import sharp from 'sharp';
-import { checkAircraftSprites } from './test-aircraft';
 import { calculateSpriteCoords, selectSpriteSource } from '@/components/game/buildingSprite';
-import { clearImageCache, getCachedImage, getOrLoadSprite, loadImage, loadSpriteImage, onImageLoaded, preloadMapSheets } from '@/components/game/imageLoader';
+import { loadSpriteImage } from '@/components/game/imageLoader';
+import { thumbnailBounds } from '@/components/game/thumbnailBounds';
 import { BUILDING_STYLE_IDS, getBuildingStylePack, SPRITE_PACKS } from '@/lib/renderConfig';
 import { removeRedBackdrop } from '@/components/game/spriteFilter';
 import type { BuildingType } from '@/types/game';
-import './test-visible-tiles';
 
 const requests: string[] = [];
 let filters = 0;
@@ -58,15 +58,37 @@ async function checkBuildingStyles() {
   for (const pack of SPRITE_PACKS) {
     const ids = pack.extraSheets?.map(sheet => sheet.id) ?? [];
     assert.equal(new Set(ids).size, ids.length, `duplicate sheet in ${pack.id}`);
+    const sources = [
+      pack.src, pack.denseSrc, pack.modernSrc, pack.parksSrc, pack.farmsSrc, pack.shopsSrc,
+      pack.stationsSrc, pack.servicesSrc, pack.infrastructureSrc, pack.mansionsSrc,
+      ...(pack.extraSheets ?? []).map(sheet => sheet.src),
+    ];
+    for (const src of sources) {
+      if (!src) continue;
+      const path = 'public' + src;
+      assert.ok(existsSync(path) || existsSync(path.replace(/\.png$/, '.webp')), `${pack.id} missing ${src}`);
+    }
   }
   const hd = getBuildingStylePack('hd-buildings');
   const future = getBuildingStylePack('future-city');
   const base = SPRITE_PACKS[0];
   for (const pack of [hd, future]) {
-    const { width, height, hasAlpha } = await sharp(`public${pack.src}`).metadata();
-    const webp = await sharp(`public${pack.src.replace(/\.png$/, '.webp')}`).metadata();
-    assert.deepEqual([webp.width, webp.height, webp.hasAlpha], [width, height, hasAlpha]);
-    if (pack === hd) assert.ok(hasAlpha, 'HD buildings must retain their transparent background');
+    // 发布包只保留 WebP 时，仍用实际图集检查透明度和每种建筑的裁剪范围。
+    const original = `public${pack.src}`;
+    const webp = sharp(original.replace(/\.png$/, '.webp'));
+    const { width, height, hasAlpha, format } = await webp.metadata();
+    assert.equal(format, 'webp', pack.id);
+    if (existsSync(original)) {
+      const png = await sharp(original).metadata();
+      assert.equal(png.format, 'png', pack.id);
+      assert.deepEqual([width, height, hasAlpha], [png.width, png.height, png.hasAlpha], pack.id);
+    }
+    const { channels } = await webp.stats();
+    assert.ok(channels.slice(0, 3).some(c => c.max > c.min), `${pack.id} is blank`);
+    if (pack === hd) {
+      const alpha = channels[3];
+      assert.ok(hasAlpha && alpha?.min === 0 && alpha.max === 255, 'HD buildings need transparent sky and opaque artwork');
+    }
     for (const type of Object.keys(pack.buildingToSprite) as BuildingType[]) {
       if (type === 'water') continue;
       const building = { type, level: 1, constructionProgress: 100, abandoned: false };
@@ -87,7 +109,7 @@ async function checkBuildingStyles() {
   const before = filters;
   const sheet = await loadSpriteImage(hd.src);
   assert.equal(filters, before, 'preserve red details in the transparent HD sheet');
-  assert.equal(getOrLoadSprite(hd.src), sheet);
+  assert.equal(await loadSpriteImage(hd.src), sheet);
   await loadSpriteImage(base.farmsSrc!);
   assert.deepEqual([pixels[3], pixels[7], pixels[11]], [0, 128, 128], 'preserve red crops on the farm sheet');
   const crop = new Uint8ClampedArray([255, 0, 0, 255, 219, 104, 32, 255, 219, 104, 32, 255]);
@@ -104,46 +126,43 @@ async function checkBuildingStyles() {
 async function main() {
   const src = '/city.png';
   const sheets = await Promise.all(Array.from({ length: 8 }, () => loadSpriteImage(src)));
-  assert.equal(filters, 1, 'one filter pass per sheet even when the sidebar and map mount together');
+  assert.equal(filters, 1, 'one filter pass for concurrent icons');
   assert.equal(new Set(sheets).size, 1);
-  assert.equal(getCachedImage(src, true), sheets[0]);
+  assert.equal(await loadSpriteImage(src), sheets[0]);
   assert.equal(requests.filter(url => url.startsWith('data:image/webp')).length, 1);
   assert.deepEqual(requests.filter(url => !url.startsWith('data:image/webp')), ['/city.webp']);
   assert.deepEqual([pixels[3], pixels[7], pixels[11]], [0, 0, 128]);
-  assert.notEqual(await loadImage(src), sheets[0]);
-  assert.equal(requests.length, 2);
+  const nature = '/assets/isocity-packs/nature-thumbs.webp';
+  assert.ok(existsSync('public' + nature));
+  await loadSpriteImage(nature, false);
+  assert.equal(filters, 1, 'pre-rendered nature icons keep their alpha channel');
 
   await loadSpriteImage('/fallback.png');
   assert.deepEqual(requests.slice(-2), ['/fallback.webp', '/fallback.png']);
   fail = true;
   await assert.rejects(loadSpriteImage('/retry.png'));
   fail = false;
-  assert.equal(getCachedImage('/retry.png', true), undefined);
   const retried = await loadSpriteImage('/retry.png');
-  assert.equal(getCachedImage('/retry.png', true), retried);
+  assert.equal(await loadSpriteImage('/retry.png'), retried);
   await checkBuildingStyles();
-  await checkAircraftSprites();
-  clearImageCache();
-  assert.equal(getCachedImage(src, true), undefined);
-  assert.equal(getCachedImage(src), undefined);
-  let redraws = 0;
-  const unsubscribe = onImageLoaded((_, filtered) => { if (filtered) redraws++; });
-  await loadSpriteImage('/thumbnail.png');
-  assert.equal(redraws, 0, 'unrelated style icons do not invalidate the map');
-  const pending = loadSpriteImage('/pan.png');
-  assert.equal(getOrLoadSprite('/pan.png'), undefined);
-  const drawn = await pending;
-  assert.equal(getOrLoadSprite('/pan.png'), drawn);
-  assert.equal(redraws, 1, 'a visible sheet redraws the map once, even when a thumbnail started the load');
-  unsubscribe();
-  fail = true;
-  const before = requests.length;
-  await preloadMapSheets(['/missing.png']);
-  await preloadMapSheets(['/missing.png']);
-  for (let i = 0; i < 10; i++) getOrLoadSprite('/missing.png');
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(requests.slice(before), ['/missing.webp', '/missing.png'], 'menu, map and redraws share retry delay');
-  console.log('Sprite loading, filtering, fallback and retry checks passed');
+
+  const width = 32, height = 28;
+  const cell = new Uint8ClampedArray(width * height * 4);
+  const fill = (left: number, top: number, w: number, h: number) => {
+    for (let y = top; y < top + h; y++) {
+      for (let x = left; x < left + w; x++) cell[(y * width + x) * 4 + 3] = 255;
+    }
+  };
+  assert.equal(thumbnailBounds(cell, width, height), null);
+  fill(8, 10, 12, 12);
+  fill(10, 3, 8, 5);
+  fill(25, 0, 7, 7);
+  fill(7, 26, 2, 1);
+  assert.deepEqual(thumbnailBounds(cell, width, height),
+    { minX: 8, maxX: 19, minY: 3, maxY: 21 }, 'include a detached roof and exclude adjacent artwork');
+  fill(0, 0, width, height);
+  assert.equal(thumbnailBounds(cell, width, height), null, 'opaque sheets use the full cell');
+  console.log('✓ 缩略图轮廓、并发加载、透明背景、格式回退与重试通过');
 }
 
 void main();

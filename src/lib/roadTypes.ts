@@ -6,7 +6,7 @@
  */
 
 import type { BuildingType } from '@/games/isocity/types/buildings';
-import type { Tool } from '@/games/isocity/types/game';
+import type { Tile, Tool } from '@/games/isocity/types/game';
 import { getGateAxis, isPedestrianGateType, isVehicleGateType, type DecorOrientation } from '@/games/isocity/types/orientation';
 
 export type RoadBuildingType =
@@ -328,6 +328,28 @@ export function isRoadBridgeTrack(trackType: string | null | undefined): boolean
 /** 是否允许机动车通行 / 作为车行道路接入 */
 export function isCarRoadType(type: BuildingType | string | null | undefined): boolean {
   return isRoadType(type) && ROAD_TYPE_META[type].motor;
+}
+
+/** 单行道沿相邻网格道路延伸；只有两端都没有网格道路时，才用自由路的占格推断走向。 */
+export function getOneWayAxis(
+  grid: Tile[][], size: number, x: number, y: number, includeGates = false
+): 'ns' | 'ew' | null {
+  const direction = grid[y]?.[x]?.building.roadDirection;
+  if (direction) return direction === 'south' || direction === 'north' ? 'ns' : 'ew';
+  const priority = (gx: number, gy: number): number => {
+    if (gx < 0 || gy < 0 || gx >= size || gy >= size) return 0;
+    const tile = grid[gy]?.[gx];
+    if (!tile) return 0;
+    const { type, bridgeTrackType } = tile.building;
+    if (type === 'bridge') return isRoadBridgeTrack(bridgeTrackType) ? 2 : 0;
+    if (includeGates && isVehicleGateType(type)) return 2;
+    if (!isCarRoadType(type)) return 0;
+    return tile.roadEdgeId ? 1 : 2;
+  };
+  const ns = Math.max(priority(x - 1, y), priority(x + 1, y));
+  const ew = Math.max(priority(x, y - 1), priority(x, y + 1));
+  if (!ns && !ew) return null;
+  return ew > ns ? 'ew' : 'ns';
 }
 
 /** 是否为道路绘制工具（用于拖动铺路逻辑） */

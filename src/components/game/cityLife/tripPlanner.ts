@@ -8,17 +8,27 @@
  * 只做决策，不碰画布；随机数可注入，便于测试。
  */
 
+import { isParcel } from '@/games/isocity/types/sports';
 import type { Weather } from '@/games/isocity/types/realism';
 import type { JourneyMode, JourneyPurpose } from '../types';
 import {
   nearestBusStop,
-  nearestStation,
   type CityBusStop,
   type CityIndex,
   type CitySite,
   type StationKind,
 } from './cityIndex';
 import { isEnterableBuilding } from '../gridFinders';
+import { entranceKind } from '../entrances';
+import { isStation } from '../roam/assetPacks/streets/residents';
+import { isVilla } from '../villaParking';
+
+/** 公交接驳段：先乘这条公交线路从 boardStop 到 alightStop（轨道站旁的站牌） */
+export interface FeederBusLeg {
+  lineId: number;
+  boardStop: CityBusStop;
+  alightStop: CityBusStop;
+}
 
 export interface ModeChoice {
   mode: JourneyMode;
@@ -29,6 +39,8 @@ export interface ModeChoice {
   /** 轨道/机场枢纽：出发站与到达站 */
   boardStation?: CitySite;
   alightStation?: CitySite;
+  /** 公交接驳轨道：先乘公交到 track 站旁，再换乘轨道（mode/lineId/boardStation/alightStation 为轨道段） */
+  feeder?: FeederBusLeg;
 }
 
 export interface PlannedTrip {
@@ -47,7 +59,7 @@ export interface TripContext {
 }
 
 const INDOOR_LEISURE = new Set([
-  'museum', 'community_center', 'mountain_lodge', 'greenhouse_garden', 'amphitheater', 'city_hall', 'library',
+  'museum', 'community_center', 'mountain_lodge', 'greenhouse_garden', 'amphitheater', 'city_hall', 'public_library', 'youth_center', 'mill_arts_center',
 ]);
 
 /** 各方式接驳半径与广义成本参数（单位：分钟当量） */
@@ -145,6 +157,7 @@ export function pickPurpose(index: CityIndex, ctx: TripContext, rng: () => numbe
   const pools: Array<[JourneyPurpose, number, boolean]> = [
     ['work', w.work, index.jobs.length > 0],
     ['school', w.school, index.schools.length > 0],
+    ['medical', ctx.hour >= 7 && ctx.hour < 19 ? .045 : .006, index.hospitals.length > 0],
     ['shop', w.shop, index.shops.length > 0],
     ['leisure', w.leisure, index.leisure.length > 0],
     ['travel', w.travel, index.airports.length > 0],
@@ -167,6 +180,7 @@ export function pickPurpose(index: CityIndex, ctx: TripContext, rng: () => numbe
 const PURPOSE_MAX_DIST: Record<JourneyPurpose, number> = {
   work: 72,
   school: 40,
+  medical: 56,
   shop: 44,
   leisure: 36,
   travel: 90,
@@ -178,10 +192,16 @@ const PURPOSE_MAX_DIST: Record<JourneyPurpose, number> = {
 export function destinationPool(index: CityIndex, purpose: JourneyPurpose, weather: Weather): CitySite[] {
   switch (purpose) {
     case 'work':
-      // 只去可进楼的岗位（工厂/写字楼/商场/医院/学校等）；露天设施没有行人进楼的落点
-      return index.jobs.filter((s) => isEnterableBuilding(s.type));
+      // 露天柜台另有实际工作位，和室内岗位一样需要可达的步行入口。
+      return index.jobs.filter(s => {
+        const kind = entranceKind(s.type);
+        if (isStation(s.type) || kind === 'workshop' || kind === 'civic') return !!s.door;
+        return isEnterableBuilding(s.type) || kind === 'office';
+      });
     case 'school':
       return index.schools;
+    case 'medical':
+      return index.hospitals;
     case 'shop':
       return index.shops;
     case 'leisure': {
@@ -228,7 +248,7 @@ export function pickDestination(
       weights[i] = 0;
       continue;
     }
-    const dist = Math.abs(site.x - origin.x) + Math.abs(site.y - origin.y);
+    const dist = tripDistance(origin, site);
     if (dist > maxDist) {
       weights[i] = 0;
       continue;
@@ -260,6 +280,15 @@ function stationListFor(index: CityIndex, kind: StationKind): CitySite[] {
   }
 }
 
+// A large venue's origin is the north-west corner, up to 100 m from its
+// frontage. Score short trips in both directions from the actual access tiles.
+function tripDistance(origin: CitySite, dest: CitySite): number {
+  const venue = isParcel(origin.type) || isParcel(dest.type);
+  const a = venue ? accessTiles(origin) ?? origin : origin;
+  const b = venue ? accessTiles(dest) ?? dest : dest;
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
 function accessTiles(site: CitySite): { x: number; y: number } | null {
   if (site.door) return site.door;
   if (site.curb) return site.curb;
@@ -269,9 +298,171 @@ function accessTiles(site: CitySite): { x: number; y: number } | null {
 export interface ModeChoiceOptions {
   /** 出行家庭是否有车（无车家庭只能步行/骑行/公交） */
   carAvailable: boolean;
+  /** 走路或乘公交到达的市民没有自行车停在目的地。 */
+  bikeAvailable?: boolean;
   isMobile?: boolean;
   /** 注入随机噪声（默认 Math.random） */
   rng?: () => number;
+}
+
+type RailModeKind = 'metro' | 'rail' | 'high_speed';
+
+interface RailOption {
+  choice: ModeChoice;
+  cost: number;
+}
+
+/**
+ * 轨道交通方式可用性 + 广义成本：
+ * 遍历同制式所有已规划线路，只有当「上车站」和「下车站」都在同一条线路的停靠站序列里
+ * （即线路连通）且都在接驳半径内时，该方式才可用；在多条可行线路中取成本最低者。
+ */
+function findRailOption(
+  index: CityIndex,
+  kind: RailModeKind,
+  stations: CitySite[],
+  originAcc: { x: number; y: number },
+  destAcc: { x: number; y: number },
+  dist: number,
+  params: { rate: number; wait: number; transfer: number; access: number; accessRate: number }
+): RailOption | null {
+  const stationByKey = new Map<string, CitySite>();
+  for (const site of stations) {
+    if (site.door) stationByKey.set(`${site.x},${site.y}`, site);
+  }
+  let best: RailOption | null = null;
+  for (const line of index.railLines) {
+    if (line.kind !== kind) continue;
+    let board: CitySite | null = null;
+    let alight: CitySite | null = null;
+    let boardDist = Infinity;
+    let alightDist = Infinity;
+    for (const stop of line.stops) {
+      const site = stationByKey.get(`${stop.stationX},${stop.stationY}`);
+      if (!site?.door) continue;
+      const dO = Math.abs(site.door.x - originAcc.x) + Math.abs(site.door.y - originAcc.y);
+      const dD = Math.abs(site.door.x - destAcc.x) + Math.abs(site.door.y - destAcc.y);
+      if (dO <= params.access && dO < boardDist) {
+        boardDist = dO;
+        board = site;
+      }
+      if (dD <= params.access && dD < alightDist) {
+        alightDist = dD;
+        alight = site;
+      }
+    }
+    if (!board || !alight) continue;
+    if (board.x === alight.x && board.y === alight.y) continue;
+    const accessWalk = (boardDist + alightDist) * params.accessRate;
+    const cost = dist * params.rate + params.wait + params.transfer + accessWalk;
+    if (!best || cost < best.cost) {
+      best = {
+        choice: { mode: kind, lineId: line.id, boardStation: board, alightStation: alight },
+        cost,
+      };
+    }
+  }
+  return best;
+}
+
+/** 接驳公交站牌距轨道站门口的最大步距（格）：站牌紧邻站房才算「接驳站」 */
+const FEEDER_BUS_STATION_ACCESS = 3;
+
+/**
+ * 公交接驳轨道（接驳公交 → 地铁/铁路/高铁）：出发地不在轨道站直接步行接驳圈内时，
+ * 先乘公交到轨道站旁的站牌，步行进站换乘同一条轨道线路到目的地附近的车站。
+ * 仅当存在「同一条公交线路」连通出发点与轨道站旁站牌、且轨道线路连通换乘站与目的站时可用。
+ */
+function findFeederRailOption(
+  index: CityIndex,
+  kind: RailModeKind,
+  stations: CitySite[],
+  originAcc: { x: number; y: number },
+  destAcc: { x: number; y: number },
+  dist: number,
+  params: { rate: number; wait: number; transfer: number; access: number; accessRate: number }
+): RailOption | null {
+  const busParams = MODE_PARAMS.bus;
+  if (index.busStops.length === 0 || index.busLines.length === 0) return null;
+  const stationByKey = new Map<string, CitySite>();
+  for (const site of stations) {
+    if (site.door) stationByKey.set(`${site.x},${site.y}`, site);
+  }
+  // 出发地接驳圈内的公交上车站牌
+  const boardCandidates = index.busStops.filter(
+    (bs) => Math.abs(bs.roadX - originAcc.x) + Math.abs(bs.roadY - originAcc.y) <= busParams.access
+  );
+  if (boardCandidates.length === 0) return null;
+
+  let best: RailOption | null = null;
+  for (const line of index.railLines) {
+    if (line.kind !== kind) continue;
+    // 目的地附近的下车站（接驳半径内最近）
+    let alight: CitySite | null = null;
+    let alightDist = Infinity;
+    for (const stop of line.stops) {
+      const site = stationByKey.get(`${stop.stationX},${stop.stationY}`);
+      if (!site?.door) continue;
+      const dD = Math.abs(site.door.x - destAcc.x) + Math.abs(site.door.y - destAcc.y);
+      if (dD <= params.access && dD < alightDist) {
+        alightDist = dD;
+        alight = site;
+      }
+    }
+    if (!alight) continue;
+    // 换乘上车站：同一线路上的其他站，且不在出发地直接步行接驳圈内（否则直达更省事）
+    for (const stop of line.stops) {
+      const station = stationByKey.get(`${stop.stationX},${stop.stationY}`);
+      if (!station?.door) continue;
+      if (station.x === alight.x && station.y === alight.y) continue;
+      const dO = Math.abs(station.door.x - originAcc.x) + Math.abs(station.door.y - originAcc.y);
+      if (dO <= params.access) continue;
+      // 轨道站门口附近的公交站牌（接驳站）
+      for (const alightStop of index.busStops) {
+        const dStop = Math.abs(alightStop.roadX - station.door.x) + Math.abs(alightStop.roadY - station.door.y);
+        if (dStop > FEEDER_BUS_STATION_ACCESS) continue;
+        for (const feederLineId of alightStop.lineIds) {
+          // 同一条公交线路上离出发点最近的站牌作为上车站
+          let board: CityBusStop | null = null;
+          let boardDist = Infinity;
+          for (const bs of boardCandidates) {
+            if (!bs.lineIds.includes(feederLineId)) continue;
+            if (bs.roadX === alightStop.roadX && bs.roadY === alightStop.roadY) continue;
+            const d = Math.abs(bs.roadX - originAcc.x) + Math.abs(bs.roadY - originAcc.y);
+            if (d < boardDist) {
+              boardDist = d;
+              board = bs;
+            }
+          }
+          if (!board) continue;
+          const busRide = Math.abs(alightStop.roadX - board.roadX) + Math.abs(alightStop.roadY - board.roadY);
+          const walkToStation = dStop * busParams.accessRate;
+          const cost =
+            boardDist * busParams.accessRate +
+            busParams.wait +
+            busRide * busParams.rate +
+            walkToStation +
+            params.wait +
+            params.transfer +
+            dist * params.rate +
+            alightDist * params.accessRate;
+          if (!best || cost < best.cost) {
+            best = {
+              choice: {
+                mode: kind,
+                lineId: line.id,
+                boardStation: station,
+                alightStation: alight,
+                feeder: { lineId: feederLineId, boardStop: board, alightStop },
+              },
+              cost,
+            };
+          }
+        }
+      }
+    }
+  }
+  return best;
 }
 
 /**
@@ -291,7 +482,7 @@ export function chooseMode(
   const originAcc = accessTiles(origin);
   const destAcc = accessTiles(dest);
   if (!originAcc || !destAcc) return null;
-  const dist = Math.abs(dest.x - origin.x) + Math.abs(dest.y - origin.y);
+  const dist = tripDistance(origin, dest);
   const weather = ctx.weather;
 
   // 天气对步行/骑行/开车的成本惩罚（雨雪天骑车的人大批转向公交地铁）
@@ -310,12 +501,12 @@ export function chooseMode(
     push({ mode: 'walk' }, dist * MODE_PARAMS.walk.rate * walkW, MODE_PARAMS.walk.alpha);
   }
   // 自行车 / 电动车
-  if (dist > 0 && dist <= MODE_PARAMS.bike.maxTiles && origin.bikeCurb && dest.bikeCurb) {
+  if (opts.bikeAvailable !== false && dist > 0 && dist <= MODE_PARAMS.bike.maxTiles && origin.bikeCurb && dest.bikeCurb) {
     const cost = (dist * MODE_PARAMS.bike.rate + MODE_PARAMS.bike.overhead) * bikeW;
     push({ mode: 'bike' }, cost, MODE_PARAMS.bike.alpha);
   }
-  // 自驾：需要家里有车、两头都能接机动车道
-  if (opts.carAvailable && origin.curb && dest.curb) {
+  // 去机场乘机是单程出行，别墅住户把私家车留在家里。
+  if (opts.carAvailable && origin.curb && dest.curb && !(purpose === 'travel' && isVilla(origin.type))) {
     push({ mode: 'car' }, dist * MODE_PARAMS.car.rate * carW + MODE_PARAMS.car.parking, MODE_PARAMS.car.alpha);
   }
   // 公交：起终点附近要有「同一条线路」的站牌
@@ -333,7 +524,7 @@ export function chooseMode(
       }
     }
   }
-  // 地铁 / 铁路 / 高铁：起终点附近都有同制式车站（且不是同一站）
+  // 地铁 / 铁路 / 高铁：起终点必须能经由「同一条已规划线路」的站序连通（不是只看两座站存在）
   const railKinds: Array<{ kind: 'metro' | 'rail' | 'high_speed'; mode: JourneyMode }> = [
     { kind: 'metro', mode: 'metro' },
     { kind: 'rail', mode: 'rail' },
@@ -342,15 +533,12 @@ export function chooseMode(
   for (const { kind, mode } of railKinds) {
     const params = MODE_PARAMS[kind];
     const stations = stationListFor(index, kind);
-    if (stations.length === 0) continue;
-    const board = nearestStation(stations, originAcc, params.access);
-    const alight = nearestStation(stations, destAcc, params.access);
-    if (!board || !alight || !board.door || !alight.door) continue;
-    if (board.x === alight.x && board.y === alight.y) continue;
-    const accessWalk = (Math.abs(board.door.x - originAcc.x) + Math.abs(board.door.y - originAcc.y) +
-      Math.abs(alight.door.x - destAcc.x) + Math.abs(alight.door.y - destAcc.y)) * params.accessRate;
-    const cost = dist * params.rate + params.wait + params.transfer + accessWalk;
-    push({ mode, boardStation: board, alightStation: alight }, cost, params.alpha);
+    if (stations.length === 0 || index.railLines.length === 0) continue;
+    const option = findRailOption(index, kind, stations, originAcc, destAcc, dist, params);
+    if (option) push(option.choice, option.cost, params.alpha);
+    // 接驳公交：先乘公交到轨道站旁再换乘轨道（换乘比直达略多一层不便，效用略低）
+    const feeder = findFeederRailOption(index, kind, stations, originAcc, destAcc, dist, params);
+    if (feeder) push(feeder.choice, feeder.cost, params.alpha - 0.5);
   }
 
   if (options.length === 0) return null;
@@ -359,20 +547,32 @@ export function chooseMode(
     const walk = options.find((o) => o.choice.mode === 'walk');
     if (walk) return walk.choice;
   }
-  let best = options[0];
-  for (let i = 1; i < options.length; i++) {
-    if (options[i].utility > best.utility) best = options[i];
+  // 出发时会规划到第一站的步行路径。其余步行段也必须可达，避免乘车后才发现无路可走。
+  // 先尝试效用最高的方式，接驳断开时再尝试下一种，普通步行和自驾不产生额外寻路。
+  options.sort((a, b) => b.utility - a.utility);
+  for (const { choice } of options) {
+    const { alightStop, alightStation, boardStation, feeder } = choice;
+    if (alightStop) {
+      if (!dest.door || !index.canWalkFromStop({ x: alightStop.roadX, y: alightStop.roadY }, dest.door)) continue;
+    }
+    if (alightStation) {
+      if (!origin.door || !dest.door || !alightStation.door || !boardStation?.door) continue;
+      if (!index.canWalkFromStop(alightStation.door, dest.door)) continue;
+      if (feeder && !index.canWalkFromStop({
+        x: feeder.alightStop.roadX, y: feeder.alightStop.roadY,
+      }, boardStation.door)) continue;
+    }
+    return choice;
   }
-  // 雨雪天长途步行/骑行兜底：若只有步行可选且明显超出身强力壮范围，仍允许（现实里也得走）
-  return best.choice;
+  return null;
 }
 
 /** 住宅类型对应的家庭拥车率（决定该户能否自驾） */
 export function homeCarShare(home: CitySite): number {
+  if (isVilla(home.type)) return 1;
   switch (home.type) {
     case 'house_small': return 0.8;
     case 'house_medium': return 0.85;
-    case 'mansion': return 0.95;
     case 'apartment_low': return 0.55;
     case 'apartment_high': return 0.4;
     default: return 0.55;
@@ -389,6 +589,7 @@ export interface PlanTripInput {
   homeSite?: CitySite;
   /** 由调用方决定的拥车状态（同一户同一天内保持一致） */
   carAvailable?: boolean;
+  bikeAvailable?: boolean;
   ctx: TripContext;
   rng?: () => number;
 }
@@ -405,6 +606,7 @@ export function planTrip(index: CityIndex, input: PlanTripInput): PlannedTrip | 
   const carAvailable = input.carAvailable ?? (rng() < homeCarShare(home));
   const choice = chooseMode(index, origin, dest, purpose, ctx, {
     carAvailable,
+    bikeAvailable: input.bikeAvailable,
     isMobile: ctx.isMobile,
     rng,
   });

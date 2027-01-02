@@ -1,27 +1,14 @@
-# IsoCity & IsoCoaster
+# IsoCity
 
-Open-source isometric city and theme park builder built with NextJS, TypeScript, and HTML5 Canvas.
+IsoCity is a 3D city builder made with Next.js, TypeScript and Three.js. Plan a street network, manage neighborhoods and follow residents as they travel through your city.
 
-<table>
-<tr>
-<td width="50%" align="center"><strong>IsoCity</strong></td>
-<td width="50%" align="center"><strong>IsoCoaster</strong></td>
-</tr>
-<tr>
-<td><img src="public/readme-image.png" width="100%"></td>
-<td><img src="public/readme-coaster.png" width="100%"></td>
-</tr>
-<tr>
-<td align="center">City builder with trains, planes, cars, and pedestrians<br><a href="https://iso-city.com">iso-city.com</a></td>
-<td align="center">Theme park builder with roller coasters, rides, and guests<br><a href="https://iso-coaster.com">iso-coaster.com</a></td>
-</tr>
-</table>
+![IsoCity waterfront](src/app/opengraph-image.png)
 
 Made with [Cursor](https://cursor.com).
 
 ## Features
 
--   **Isometric Rendering Engine**: Rendering with HTML5 Canvas (`CanvasIsometricGrid`) capable of handling complex depth sorting, layer management, and both image and canvas sprites.
+-   **3D city building** — Build in the city scene, switch to an aerial view, or follow a resident or vehicle. The minimap tracks the camera.
 -   **Dynamic Simulation**:
     -   **Traffic System**: Autonomous vehicles including cars, trains, planes, buses, and seaplanes.
     -   **Trains, bridges, buses, barges, and more**: Vehicles will navigate throughout your city and respect traffic lights.
@@ -35,15 +22,16 @@ Made with [Cursor](https://cursor.com).
 
 -   **Framework**: [Next.js 16](https://nextjs.org/)
 -   **Language**: [TypeScript](https://www.typescriptlang.org/)
--   **Graphics**: HTML5 Canvas (No external game engine libraries; pure native implementation).
+-   **Graphics** — Three.js and WebGL 2 for IsoCity. HTML5 Canvas for the minimap and terrain previews.
 -   **Icons**: Lucide React icons.
 
 ## Getting Started
 
 ### Prerequisites
 
--   Node.js (v18 or higher)
+-   Node.js (v20.9 or higher)
 -   npm
+-   A browser with WebGL 2 enabled to play IsoCity
 
 ### Installation
 
@@ -64,9 +52,7 @@ Made with [Cursor](https://cursor.com).
     ```
 
 4.  **Open the game**
-    Visit [http://localhost:3000](http://localhost:3000) for the game hub (ISO WORLD) and choose a world:
-    - [http://localhost:3000/city](http://localhost:3000/city) — IsoCity (city builder)
-    - [http://localhost:3000/coaster](http://localhost:3000/coaster) — IsoCoaster (theme park builder)
+    Visit [localhost:3000](http://localhost:3000) or [localhost:3000/city](http://localhost:3000/city) to start a new city, continue a save or join a co-op room.
 
 ## Contributing
 

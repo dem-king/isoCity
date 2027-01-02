@@ -6,6 +6,7 @@ import { useGame } from '@/context/GameContext';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { CitizenFeedButton } from '@/components/game/panels/CitizenFeedPanel';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -105,15 +106,32 @@ interface DemandIndicatorProps {
   label: string;
   demand: number;
   color: string;
+  showValue?: boolean;
 }
 
-export function DemandIndicator({ label, demand, color }: DemandIndicatorProps) {
-  const height = Math.abs(demand) / 2;
+/** 需求数值的带符号显示：+26 / -8 / 0 */
+export function formatDemandValue(demand: number): string {
+  const rounded = Math.round(demand);
+  return rounded > 0 ? `+${rounded}` : `${rounded}`;
+}
+
+/** 需求解读：正值=有需求可继续划区，负值=供过于求 */
+export function describeDemand(name: string, demand: number): string {
+  const rounded = Math.round(demand);
+  if (rounded > 10) return `${name}需求 +${rounded}：需求旺盛，可以继续划${name}区`;
+  if (rounded > 0) return `${name}需求 +${rounded}：需求一般，少量补充即可`;
+  if (rounded === 0) return `${name}需求 0：供需基本平衡`;
+  if (rounded > -20) return `${name}需求 ${rounded}：需求不足，暂时不用再划${name}区`;
+  return `${name}需求 ${rounded}：供过于求，新建建筑容易空心化`;
+}
+
+export function DemandIndicator({ label, demand, color, showValue = false }: DemandIndicatorProps) {
+  const height = Math.min(50, Math.abs(demand) / 2);
   const isPositive = demand >= 0;
 
   return (
     <div className="flex flex-col items-center gap-1">
-      <span className={`text-[10px] font-bold ${color}`}>{label}</span>
+      <span className={`text-[10px] font-semibold leading-none whitespace-nowrap ${color}`}>{label}</span>
       <div className="w-3 h-8 bg-secondary relative rounded-sm overflow-hidden">
         <div className="absolute left-0 right-0 top-1/2 h-px bg-border" />
         <div
@@ -124,9 +142,21 @@ export function DemandIndicator({ label, demand, color }: DemandIndicatorProps) 
           }}
         />
       </div>
+      {showValue && (
+        <span className="text-[10px] font-mono tabular-nums leading-none text-muted-foreground">
+          {formatDemandValue(demand)}
+        </span>
+      )}
     </div>
   );
 }
+
+// 顶栏三项需求的统一定义：中文简称 + 对应颜色 + 数据键
+const DEMAND_ITEMS = [
+  { key: 'residential', label: '住宅', color: 'text-green-500' },
+  { key: 'commercial', label: '商业', color: 'text-blue-500' },
+  { key: 'industrial', label: '工业', color: 'text-amber-500' },
+] as const;
 
 // ============================================================================
 // MINI STAT (for StatsPanel / 更多菜单)
@@ -335,15 +365,25 @@ export const TopBar = React.memo(function TopBar() {
           <button
             type="button"
             onClick={() => setRciOpen(v => !v)}
-            title="需求与税率"
+            title="分区需求与税率"
             aria-expanded={rciOpen}
+            aria-label={`分区需求：${DEMAND_ITEMS.map(item => `${item.label} ${formatDemandValue(stats.demand[item.key])}`).join('，')}`}
             className={`flex items-center gap-1.5 rounded-md px-2 py-1 transition-colors ${
               rciOpen ? 'bg-secondary' : 'hover:bg-secondary/70'
             }`}
           >
-            <DemandIndicator label="R" demand={stats.demand.residential} color="text-green-500" />
-            <DemandIndicator label="C" demand={stats.demand.commercial} color="text-blue-500" />
-            <DemandIndicator label="I" demand={stats.demand.industrial} color="text-amber-500" />
+            {DEMAND_ITEMS.map(item => (
+              <Tooltip key={item.key}>
+                <TooltipTrigger asChild>
+                  <span className="cursor-help">
+                    <DemandIndicator label={item.label} demand={stats.demand[item.key]} color={item.color} />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <p>{describeDemand(item.label, stats.demand[item.key])}</p>
+                </TooltipContent>
+              </Tooltip>
+            ))}
           </button>
 
           {rciOpen && (
@@ -351,13 +391,22 @@ export const TopBar = React.memo(function TopBar() {
               <div className="fixed inset-0 z-40" onClick={() => setRciOpen(false)} aria-hidden="true" />
               <div className="absolute right-0 top-full mt-2 z-50 w-64 rounded-xl border border-border/70 bg-card/95 backdrop-blur-md p-3 shadow-2xl">
                 <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                  城市需求
+                  分区需求（RCI）
                 </div>
-                <div className="mb-3 flex justify-around">
-                  <DemandIndicator label="R 住宅" demand={stats.demand.residential} color="text-green-500" />
-                  <DemandIndicator label="C 商业" demand={stats.demand.commercial} color="text-blue-500" />
-                  <DemandIndicator label="I 工业" demand={stats.demand.industrial} color="text-amber-500" />
+                <div className="mb-2 flex justify-around">
+                  {DEMAND_ITEMS.map(item => (
+                    <DemandIndicator
+                      key={item.key}
+                      label={item.label}
+                      demand={stats.demand[item.key]}
+                      color={item.color}
+                      showValue
+                    />
+                  ))}
                 </div>
+                <p className="mb-3 text-[10px] leading-relaxed text-muted-foreground/80">
+                  向上（正值）说明还有需求，可以继续划对应分区；向下（负值）说明供过于求，新建建筑容易空心化。
+                </p>
                 <div className="border-t border-border/50 pt-2.5">
                   <div className="mb-1.5 flex items-center justify-between text-xs">
                     <span className="text-muted-foreground">{m(UI_LABELS.tax)}</span>
@@ -380,6 +429,9 @@ export const TopBar = React.memo(function TopBar() {
             </>
           )}
         </div>
+
+        {/* 市民广场：未读红点入口 */}
+        <CitizenFeedButton />
 
         {/* 更多：低频功能 + 城市状况 */}
         <DropdownMenu>

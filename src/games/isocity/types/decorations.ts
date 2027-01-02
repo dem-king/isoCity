@@ -4,7 +4,7 @@
  * 所有小型景观/街道家具/特色树木/摊位都集中在这里定义，
  * 供类型联合、属性表、工具表、渲染精灵映射、侧边栏分类和搜索菜单统一读取。
  *
- * 精灵素材复用 public/assets/coaster/ 下的等距精灵图（5x6 / 6x6 网格，红底抠图）。
+ * 精灵素材复用 public/assets/city/ 下的等距精灵图（5x6 / 6x6 网格，红底抠图）。
  */
 
 import { msg } from 'gt-next';
@@ -13,6 +13,16 @@ import { EXTRA_DECOR_DEFINITIONS } from './extraDecorations';
 export { EXTRA_DECOR_DEFINITIONS };
 
 export type DecorCategory = 'water' | 'waterfront' | 'street' | 'nature' | 'vendor' | 'community' | 'fence';
+
+/** 格内围栏折线，各点相对格心，以格为单位。 */
+export type FencePaths = { x: number; y: number }[][];
+
+export function validFencePaths(value: unknown): value is FencePaths {
+  // 端点可恰好落在格边，留出浮点计算误差。
+  const local = (n: unknown) => typeof n === 'number' && Math.abs(n) <= 0.50001;
+  return Array.isArray(value) && value.length > 0 && value.every(path =>
+    Array.isArray(path) && path.length >= 2 && path.every(p => local(p?.x) && local(p?.y)));
+}
 
 export type DecorSheetId = 'fountains' | 'waterfront' | 'furniture' | 'trees' | 'food' | 'shops' | 'community' | 'community_gate' | 'community_entry';
 
@@ -27,15 +37,15 @@ export interface DecorSheetConfig {
 }
 
 export const DECOR_SHEETS: Record<DecorSheetId, DecorSheetConfig> = {
-  fountains: { id: 'fountains', src: '/assets/coaster/fountains.png', cols: 5, rows: 6 },
-  waterfront: { id: 'waterfront', src: '/assets/coaster/waterfront.png', cols: 5, rows: 3 },
-  furniture: { id: 'furniture', src: '/assets/coaster/path_furniture.png', cols: 5, rows: 6, insetRatio: 0.015 },
-  trees: { id: 'trees', src: '/assets/coaster/trees.png', cols: 6, rows: 6 },
-  food: { id: 'food', src: '/assets/coaster/food.png', cols: 5, rows: 6, insetRatio: 0.01 },
-  shops: { id: 'shops', src: '/assets/coaster/shops.png', cols: 5, rows: 6 },
-  community: { id: 'community', src: '/assets/coaster/community.png', cols: 5, rows: 4 },
-  community_gate: { id: 'community_gate', src: '/assets/coaster/community_gate.png', cols: 1, rows: 1 },
-  community_entry: { id: 'community_entry', src: '/assets/coaster/community_entry.png', cols: 3, rows: 1 },
+  fountains: { id: 'fountains', src: '/assets/city/fountains.png', cols: 5, rows: 6 },
+  waterfront: { id: 'waterfront', src: '/assets/city/waterfront.png', cols: 5, rows: 3 },
+  furniture: { id: 'furniture', src: '/assets/city/path_furniture.png', cols: 5, rows: 6, insetRatio: 0.015 },
+  trees: { id: 'trees', src: '/assets/city/trees.png', cols: 6, rows: 6 },
+  food: { id: 'food', src: '/assets/city/food.png', cols: 5, rows: 6, insetRatio: 0.01 },
+  shops: { id: 'shops', src: '/assets/city/shops.png', cols: 5, rows: 6 },
+  community: { id: 'community', src: '/assets/city/community.png', cols: 5, rows: 4 },
+  community_gate: { id: 'community_gate', src: '/assets/city/community_gate.png', cols: 1, rows: 1 },
+  community_entry: { id: 'community_entry', src: '/assets/city/community_entry.png', cols: 3, rows: 1 },
 };
 
 export interface DecorDefinition {
@@ -931,7 +941,7 @@ export const BASE_DECOR_DEFINITIONS = [
     type: 'community_fence',
     name: msg('小区围墙'),
     cost: 180,
-    description: msg('砖基铁艺围栏配修剪绿篱，围合住宅组团'),
+    description: msg('砖基铁艺围栏配修剪绿篱，可沿直线或曲线围合住宅'),
     category: 'community',
     sheet: 'community',
     row: 0,
@@ -1208,13 +1218,12 @@ export const BASE_DECOR_DEFINITIONS = [
 
   // ===== 围栏与围墙 =====
   // 追加在末尾，保持 DECOR_BUILDING_TYPES 下标稳定，避免旧分享码错位。
-  // 这些素材由 fenceDrawing.ts 程序化绘制（无精灵表）：四邻有围栏或门道时自动伸臂拼接，
-  // 直段、转角、丁字口、十字口、端头与独立柱都按连接关系生成，拖动可拉出直线围合区域。
+  // 围栏由 3D 场景按路径生成，建造菜单使用 FenceThumb 的独立缩略图。
   {
     type: 'fence_iron',
     name: msg('铁艺围栏'),
     cost: 80,
-    description: msg('砖柱配黑色铁艺矛尖栏杆，小区与公园常用；拖动拉直线，相邻围栏自动拼接成转角'),
+    description: msg('砖柱配黑色铁艺矛尖栏杆，可自由拖动、画曲线或沿网格拼接'),
     category: 'fence',
     size: 1,
     pollution: -1,
@@ -1329,6 +1338,7 @@ export const BASE_DECOR_DEFINITIONS = [
 export const DECOR_DEFINITIONS = [...BASE_DECOR_DEFINITIONS, ...EXTRA_DECOR_DEFINITIONS] as const;
 
 export type DecorBuildingType = (typeof DECOR_DEFINITIONS)[number]['type'];
+export type WallTool = 'community_fence' | Extract<(typeof DECOR_DEFINITIONS)[number], { category: 'fence' }>['type'];
 
 /** 带完整类型标注的装饰定义列表，便于其他模块访问可选字段 */
 export const DECOR_DEFINITION_LIST: readonly DecorDefinition[] = DECOR_DEFINITIONS;

@@ -1,0 +1,64 @@
+import { mkdtempSync,writeFileSync,readFileSync,rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+const temp=mkdtempSync(join(tmpdir(),'streets-ui-'));
+const chrome=process.env.CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+try {
+  const page=readFileSync('public/assets/isocity-packs/streets/index.html','utf8');
+  const html=join(temp,'manual.html');
+  writeFileSync(html,page.replace('<body>','<body><script>window.requestAnimationFrame=f=>window.next=f;</script>').replace('</body>',`<script>
+    let time=0;
+    const run=n=>{while(n-->0)window.next(time+=91)};
+    const get=id=>document.getElementById(id);
+    const tap=id=>get(id).click();
+    const check=(b,msg)=>{if(!b)throw Error(msg)};
+    function change(id){
+      get('stall').value=id;
+      get('stall').dispatchEvent(new Event('change'));
+    }
+    check(get('stall').length===20,'station count');
+    check(document.body.scrollWidth<=window.innerWidth,'viewport width');
+    check(get('cameras').children.length===6,'camera count');
+    get('cameras').children[4].click();run(1);
+    get('cameras').children[0].click();
+    tap('sound');
+    check(get('sound').getAttribute('aria-pressed')==='true','enable ambience');
+    tap('auto');
+    run(21);
+    check(get('first').textContent.includes('收款'),'payment');
+    tap('pin');tap('pin');
+    run(20);
+    tap('second');
+    check(get('note').textContent.includes('不符'),'wrong item');
+    tap('first');run(2);
+    check(get('first').textContent==='启动萃取'&&get('note').textContent.includes('0 / 30 mL'),'dosing');
+    tap('pin');run(18);tap('first');
+    const fill=get('note').textContent;
+    check(get('first').textContent==='继续萃取'&&fill.includes('已停泵'),'pump stop');
+    run(6);
+    check(get('note').textContent===fill,'no flow');
+    tap('first');tap('pause');run(3);
+    check(get('state').textContent==='暂停中','pause');
+    tap('pause');
+    get('cameras').children[1].click();
+    run(28);
+    check(get('first').textContent.includes('交给顾客'),'ready');
+    get('cameras').children[5].click();
+    tap('first');run(47);
+    tap('sound');
+    check(get('sound').getAttribute('aria-pressed')==='false','disable ambience');
+    check(get('total').textContent.includes('1 单')&&get('total').textContent.includes('¥12'),'account');
+    change('kiosk_ticket');run(1);
+    check(get('total').textContent.includes('0 单'),'station ledger');
+    change('food_coffee');run(1);
+    check(get('total').textContent.includes('1 单'),'restore ledger');
+    tap('again');tap('night');tap('auto');run(1);
+    check(get('total').textContent.includes('0 单')&&get('state').textContent==='自动营业','restart');
+    document.body.dataset.test='passed';
+  </script></body>`));
+  const result=spawnSync(chrome,['--headless','--mute-audio','--autoplay-policy=no-user-gesture-required','--disable-background-networking','--no-first-run','--disable-extensions','--window-size=390,816','--user-data-dir='+join(temp,'user'),'--use-angle=swiftshader','--enable-unsafe-swiftshader','--dump-dom',pathToFileURL(html).href],{encoding:'utf8',timeout:280000,maxBuffer:12000000});
+  if(!result.stdout.includes('data-test="passed"'))throw Error(result.stderr.slice(-1400));
+  console.log('390×816 browser: manual sale, retry, pause, cameras, sound, resuming, switch, return, reset, auto OK');
+} finally {rmSync(temp,{recursive:true,force:true});}

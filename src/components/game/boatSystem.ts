@@ -1,22 +1,19 @@
+import { cruisePlan, disembark, sail } from './roam/assetPacks/transport/cruise';
 import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
-import { Boat, TourWaypoint, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
+import { Boat, Pedestrian, TourWaypoint, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
   BOAT_COLORS,
-  BOAT_MIN_ZOOM,
-  WAKE_MIN_ZOOM_MOBILE,
   BOATS_PER_DOCK,
   BOATS_PER_DOCK_MOBILE,
   MAX_BOATS,
   MAX_BOATS_MOBILE,
-  WAKE_MAX_AGE,
-  WAKE_SPAWN_INTERVAL,
-  BOAT_MIN_ZOOM_FAR,
 } from './constants';
 import { gridToScreen } from './utils';
-import { getWaterFeatures, findAdjacentWaterTile, isOverWater, generateTourWaypoints } from './gridFinders';
+import { getWaterFeatures, findAdjacentWaterTile, findAdjacentWaterTileForMarina, isOverWater, generateTourWaypoints } from './gridFinders';
 
 export interface BoatSystemRefs {
+  pedestriansRef?: React.MutableRefObject<Pedestrian[]>;
   boatsRef: React.MutableRefObject<Boat[]>;
   boatIdRef: React.MutableRefObject<number>;
   boatSpawnTimerRef: React.MutableRefObject<number>;
@@ -25,15 +22,14 @@ export interface BoatSystemRefs {
 export interface BoatSystemState {
   worldStateRef: React.MutableRefObject<WorldRenderState>;
   isMobile: boolean;
-  visualHour: number;
 }
 
 export function useBoatSystem(
   refs: BoatSystemRefs,
   systemState: BoatSystemState
 ) {
-  const { boatsRef, boatIdRef, boatSpawnTimerRef } = refs;
-  const { worldStateRef, isMobile, visualHour } = systemState;
+  const { boatsRef, boatIdRef, boatSpawnTimerRef, pedestriansRef } = refs;
+  const { worldStateRef, isMobile } = systemState;
 
   // Find marinas and piers callback
   const findMarinasAndPiersCallback = useCallback(() => {
@@ -43,7 +39,9 @@ export function useBoatSystem(
   // Find adjacent water tile callback
   const findAdjacentWaterTileCallback = useCallback((dockX: number, dockY: number) => {
     const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findAdjacentWaterTile(currentGrid, currentGridSize, dockX, dockY);
+    const adjacent = currentGrid[dockY]?.[dockX]?.building.type === 'marina_docks_small'
+      ? findAdjacentWaterTileForMarina : findAdjacentWaterTile;
+    return adjacent(currentGrid, currentGridSize, dockX, dockY);
   }, [worldStateRef]);
 
   // Check if screen position is over water callback
@@ -60,17 +58,15 @@ export function useBoatSystem(
 
   // Update boats - spawn, move, and manage lifecycle
   const updateBoats = useCallback((delta: number) => {
-    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) {
       return;
     }
 
-    // Clear boats if zoomed out too far (use far threshold for large map support)
-    const effectiveMinZoom = Math.max(BOAT_MIN_ZOOM, BOAT_MIN_ZOOM_FAR);
-    if (currentZoom < effectiveMinZoom) {
-      boatsRef.current = [];
-      return;
+    const pedestrians = pedestriansRef?.current ?? [];
+    for (const p of pedestrians) {
+      if (p.cruise && !boatsRef.current.some(b => b.id === p.cruise?.boatId && b.cruise?.rider === p.id)) disembark(p);
     }
 
     // Find marinas and piers
@@ -78,6 +74,7 @@ export function useBoatSystem(
     
     // No boats if no docks
     if (docks.length === 0) {
+      for (const p of pedestrians) if (p.cruise) disembark(p);
       boatsRef.current = [];
       return;
     }
@@ -90,11 +87,18 @@ export function useBoatSystem(
     // Speed multiplier based on game speed
     const speedMultiplier = speedMultiplierFor(currentSpeed);
 
+    const occupied = new Set<string>();
+    for (const boat of boatsRef.current) if (boat.cruise) occupied.add(boat.cruise.key);
+    const queue = pedestrians.filter(p => p.state === 'at_recreation' && !p.cruise && !p.sailed &&
+      p.activityProgress >= .32 && p.activityProgress < .67 &&
+      ['marina_docks_small', 'pier_large'].includes(currentGrid[p.destY]?.[p.destX]?.building.type));
     // Spawn timer
     boatSpawnTimerRef.current -= delta * speedMultiplier;
     if (boatsRef.current.length < maxBoats && boatSpawnTimerRef.current <= 0) {
       // Pick a random dock as home base
-      const homeDock = docks[Math.floor(Math.random() * docks.length)];
+      const waiting = queue.find(p => !occupied.has(p.destX + ',' + p.destY));
+      const homeDock = (waiting && docks.find(d => d.x === waiting.destX && d.y === waiting.destY)) ??
+        docks[Math.floor(Math.random() * docks.length)];
       
       // Find adjacent water tile for positioning
       const waterTile = findAdjacentWaterTileCallback(homeDock.x, homeDock.y);
@@ -134,8 +138,6 @@ export function useBoatSystem(
           destScreenY: firstDestScreenY,
           age: 0,
           color: BOAT_COLORS[Math.floor(Math.random() * BOAT_COLORS.length)],
-          wake: [],
-          wakeSpawnProgress: 0,
           sizeVariant: Math.random() < 0.7 ? 0 : 1, // 70% small boats, 30% medium
           tourWaypoints: tourWaypoints,
           tourWaypointIndex: 0,
@@ -149,13 +151,19 @@ export function useBoatSystem(
 
     // Update existing boats
     boatsRef.current = boatsRef.current.filter((boat) => {
+      if (!boat.cruise && (boat.age === 0 || boat.state === 'docked') && queue.length) {
+        const key = boat.originX + ',' + boat.originY;
+        const passenger = !occupied.has(key) && queue.find(p => p.destX === boat.originX && p.destY === boat.originY);
+        if (passenger) {
+          boat.cruise = cruisePlan(currentGrid, boat.originX, boat.originY, passenger.id);
+          if (boat.cruise) occupied.add(key);
+        }
+      }
+      if (boat.cruise) {
+        const rider = pedestrians.find(p => p.id === boat.cruise?.rider);
+        return !!rider && sail(boat, currentGrid, rider, delta * speedMultiplier);
+      }
       boat.age += delta;
-      
-      // Update wake particles (similar to contrails) - shorter on mobile
-      const wakeMaxAge = isMobile ? 0.6 : WAKE_MAX_AGE;
-      boat.wake = boat.wake
-        .map(p => ({ ...p, age: p.age + delta, opacity: Math.max(0, 1 - p.age / wakeMaxAge) }))
-        .filter(p => p.age < wakeMaxAge);
       
       // Distance to destination
       const distToDest = Math.hypot(boat.x - boat.destScreenX, boat.y - boat.destScreenY);
@@ -276,7 +284,6 @@ export function useBoatSystem(
           if (distToDest < 15) {
             boat.state = 'docked';
             boat.age = 0; // Reset age for dock timer
-            boat.wake = []; // Clear wake when docked
           }
           break;
         }
@@ -324,203 +331,11 @@ export function useBoatSystem(
         // Update position
         boat.x = nextX;
         boat.y = nextY;
-        
-        // Add wake particles when moving (simpler on mobile)
-        const wakeSpawnInterval = isMobile ? 0.08 : WAKE_SPAWN_INTERVAL;
-        boat.wakeSpawnProgress += delta;
-        if (boat.wakeSpawnProgress >= wakeSpawnInterval) {
-          boat.wakeSpawnProgress -= wakeSpawnInterval;
-
-          // Add single wake particle behind the boat
-          const behindBoat = -6; // Position behind the boat
-          boat.wake.push({
-            x: boat.x + Math.cos(boat.angle) * behindBoat,
-            y: boat.y + Math.sin(boat.angle) * behindBoat,
-            age: 0,
-            opacity: 1
-          });
-        }
       }
       
       return true;
     });
-  }, [worldStateRef, boatsRef, boatIdRef, boatSpawnTimerRef, findMarinasAndPiersCallback, findAdjacentWaterTileCallback, isOverWaterCallback, generateTourWaypointsCallback, isMobile]);
+  }, [worldStateRef, pedestriansRef, boatsRef, boatIdRef, boatSpawnTimerRef, findMarinasAndPiersCallback, findAdjacentWaterTileCallback, isOverWaterCallback, generateTourWaypointsCallback, isMobile]);
 
-  // Draw boats with wakes
-  const drawBoats = useCallback((ctx: CanvasRenderingContext2D) => {
-    const { offset: currentOffset, zoom: currentZoom, grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    const canvas = ctx.canvas;
-    const dpr = window.devicePixelRatio || 1;
-    
-    // Don't draw boats if zoomed out
-    if (currentZoom < BOAT_MIN_ZOOM) {
-      return;
-    }
-    
-    // Early exit if no boats
-    if (!currentGrid || currentGridSize <= 0 || boatsRef.current.length === 0) {
-      return;
-    }
-    
-    ctx.save();
-    ctx.scale(dpr * currentZoom, dpr * currentZoom);
-    ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
-    
-    const viewWidth = canvas.width / (dpr * currentZoom);
-    const viewHeight = canvas.height / (dpr * currentZoom);
-    const viewLeft = -currentOffset.x / currentZoom - 100;
-    const viewTop = -currentOffset.y / currentZoom - 100;
-    const viewRight = viewWidth - currentOffset.x / currentZoom + 100;
-    const viewBottom = viewHeight - currentOffset.y / currentZoom + 100;
-    
-    // Hide wakes on mobile when zoomed out (similar to streetlights/traffic lights threshold)
-    const showWakes = !isMobile || currentZoom >= WAKE_MIN_ZOOM_MOBILE;
-    
-    for (const boat of boatsRef.current) {
-      // Draw wake particles first (behind boat) - similar to plane contrails
-      if (showWakes && boat.wake.length > 0) {
-        for (const particle of boat.wake) {
-          // Skip if outside viewport
-          if (particle.x < viewLeft || particle.x > viewRight || particle.y < viewTop || particle.y > viewBottom) {
-            continue;
-          }
-          
-          // Wake particles expand and fade over time
-          const size = 1.2 + particle.age * 2;
-          const opacity = particle.opacity * 0.5;
-          
-          ctx.fillStyle = `rgba(200, 220, 255, ${opacity})`;
-          ctx.beginPath();
-          ctx.arc(particle.x, particle.y, size, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      
-      // Skip boat rendering if outside viewport
-      if (boat.x < viewLeft || boat.x > viewRight || boat.y < viewTop || boat.y > viewBottom) {
-        continue;
-      }
-      
-      ctx.save();
-      ctx.translate(boat.x, boat.y);
-      ctx.rotate(boat.angle);
-      
-      const scale = boat.sizeVariant === 0 ? 0.5 : 0.65;
-      ctx.scale(scale, scale);
-      
-      // Draw small foam/splash at stern when moving
-      if (boat.state !== 'docked') {
-        const foamOpacity = Math.min(0.5, boat.speed / 30);
-        ctx.fillStyle = `rgba(255, 255, 255, ${foamOpacity})`;
-        ctx.beginPath();
-        ctx.ellipse(-7, 0, 3, 2, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      
-      // Draw boat hull (simple sailboat/motorboat shape)
-      ctx.fillStyle = boat.color;
-      ctx.beginPath();
-      // Hull - pointed bow, flat stern
-      ctx.moveTo(10, 0); // Bow
-      ctx.quadraticCurveTo(8, -4, 0, -4); // Starboard side
-      ctx.lineTo(-8, -3); // Stern starboard
-      ctx.lineTo(-8, 3); // Stern port
-      ctx.lineTo(0, 4); // Port side
-      ctx.quadraticCurveTo(8, 4, 10, 0); // Back to bow
-      ctx.closePath();
-      ctx.fill();
-      
-      // Hull outline
-      ctx.strokeStyle = '#1a1a1a';
-      ctx.lineWidth = 0.5;
-      ctx.stroke();
-      
-      // Deck (lighter color)
-      const hullHSL = boat.color === '#ffffff' ? 'hsl(0, 0%, 95%)' : 
-                      boat.color === '#1e3a5f' ? 'hsl(210, 52%, 35%)' :
-                      boat.color === '#8b4513' ? 'hsl(30, 75%, 40%)' :
-                      boat.color === '#2f4f4f' ? 'hsl(180, 25%, 35%)' :
-                      boat.color === '#c41e3a' ? 'hsl(350, 75%, 50%)' :
-                      'hsl(210, 80%, 50%)';
-      ctx.fillStyle = hullHSL;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 5, 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      
-      // Cabin/cockpit
-      ctx.fillStyle = '#f5f5f5';
-      ctx.fillRect(-3, -1.5, 4, 3);
-      ctx.strokeStyle = '#333';
-      ctx.lineWidth = 0.3;
-      ctx.strokeRect(-3, -1.5, 4, 3);
-      
-      // Mast or antenna
-      ctx.strokeStyle = '#666';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(2, 0);
-      ctx.lineTo(2, -8);
-      ctx.stroke();
-      
-      // Flag or light at top
-      ctx.fillStyle = '#ff4444';
-      ctx.beginPath();
-      ctx.moveTo(2, -8);
-      ctx.lineTo(5, -7);
-      ctx.lineTo(2, -6);
-      ctx.closePath();
-      ctx.fill();
-      
-      // Navigation lights at night (visualHour >= 20 || visualHour < 6)
-      const isNight = visualHour >= 20 || visualHour < 6;
-      if (isNight) {
-        // White masthead light at top of mast (always on)
-        ctx.fillStyle = '#ffffff';
-        // PERF: Skip shadowBlur on mobile - very expensive
-        if (!isMobile) {
-          ctx.shadowColor = '#ffffcc';
-          ctx.shadowBlur = 12;
-        }
-        ctx.beginPath();
-        ctx.arc(2, -9, isMobile ? 1.2 : 0.8, 0, Math.PI * 2);
-        ctx.fill();
-        
-        // Red port light (left side)
-        ctx.fillStyle = '#ff3333';
-        if (!isMobile) {
-          ctx.shadowColor = '#ff0000';
-          ctx.shadowBlur = 8;
-        }
-        ctx.beginPath();
-        ctx.arc(-6, 2, isMobile ? 1 : 0.6, 0, Math.PI * 2);
-        ctx.fill();
-        
-        // Green starboard light (right side)
-        ctx.fillStyle = '#33ff33';
-        if (!isMobile) {
-          ctx.shadowColor = '#00ff00';
-          ctx.shadowBlur = 8;
-        }
-        ctx.beginPath();
-        ctx.arc(-6, -2, isMobile ? 1 : 0.6, 0, Math.PI * 2);
-        ctx.fill();
-        
-        ctx.shadowBlur = 0;
-      }
-      
-      ctx.restore();
-    }
-    
-    ctx.restore();
-  }, [worldStateRef, boatsRef, visualHour, isMobile]);
-
-  return {
-    updateBoats,
-    drawBoats,
-    findMarinasAndPiersCallback,
-    findAdjacentWaterTileCallback,
-    isOverWaterCallback,
-    generateTourWaypointsCallback,
-  };
+  return { updateBoats };
 }
-

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Image from 'next/image';
 import { useSearchParams } from 'next/navigation';
 
 interface OGData {
@@ -16,9 +17,12 @@ function TwitterCard({ og }: { og: OGData }) {
     <div className="max-w-[504px] rounded-2xl overflow-hidden border border-gray-700 bg-black">
       {og.image && (
         <div className="relative aspect-[1.91/1] bg-gray-900">
-          <img 
-            src={og.image} 
-            alt="" 
+          <Image
+            unoptimized
+            width={1200}
+            height={630}
+            src={og.image}
+            alt=""
             className="w-full h-full object-cover"
           />
         </div>
@@ -37,9 +41,12 @@ function IMessageCard({ og }: { og: OGData }) {
     <div className="max-w-[300px] rounded-2xl overflow-hidden bg-[#1c1c1e] border border-[#38383a]">
       {og.image && (
         <div className="relative aspect-[1.91/1] bg-gray-900">
-          <img 
-            src={og.image} 
-            alt="" 
+          <Image
+            unoptimized
+            width={1200}
+            height={630}
+            src={og.image}
+            alt=""
             className="w-full h-full object-cover"
           />
         </div>
@@ -60,9 +67,12 @@ function SlackCard({ og }: { og: OGData }) {
       <div className="text-[#616061] text-sm mt-1 line-clamp-2">{og.description}</div>
       {og.image && (
         <div className="mt-2 rounded overflow-hidden max-w-[360px]">
-          <img 
-            src={og.image} 
-            alt="" 
+          <Image
+            unoptimized
+            width={1200}
+            height={630}
+            src={og.image}
+            alt=""
             className="max-h-[200px] object-cover"
           />
         </div>
@@ -81,9 +91,12 @@ function DiscordCard({ og }: { og: OGData }) {
       </div>
       {og.image && (
         <div className="px-4 pb-4">
-          <img 
-            src={og.image} 
-            alt="" 
+          <Image
+            unoptimized
+            width={1200}
+            height={630}
+            src={og.image}
+            alt=""
             className="rounded max-w-full max-h-[300px] object-cover"
           />
         </div>
@@ -152,7 +165,6 @@ export default function ThumbnailPreview() {
   const quickLinks = [
     { label: 'Game Hub', path: '/' },
     { label: 'City', path: '/city' },
-    { label: 'Coaster', path: '/coaster' },
     { label: 'Co-op ABC12', path: '/coop/ABC12' },
     { label: 'Co-op XYZ99', path: '/coop/XYZ99' },
   ];

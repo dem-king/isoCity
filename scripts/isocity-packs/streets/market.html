@@ -1,0 +1,98 @@
+<style>
+/* Street vendor console, with a paper order strip and a clear centre for the simulation. */
+body.inMarket{display:block;color:#193e35;background:#153e33;font:15px "Avenir Next","PingFang SC","Noto Sans SC",sans-serif}
+.inMarket>header,.inMarket>main,.inMarket>footer{display:none}
+#market:not([hidden]){display:grid;height:100dvh;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden}
+#market *{font-variant-numeric:tabular-nums}
+#market button,#market select,#market a{font:600 14px "Avenir Next","PingFang SC",sans-serif;line-height:1.35;text-decoration:none;transition:background .15s;border:0;border-radius:6px;min-height:39px;padding:8px 14px;cursor:pointer}
+#market button:focus-visible,#market a:focus-visible,#market select:focus-visible{outline:3px solid #e8ad42;outline-offset:1px}
+#market button:disabled{cursor:default}
+#market .top,#market .cameraBar,#market .bottom,#market #cameras,#market .actions{display:flex;align-items:center}
+#market .top{background:#123d32;color:#fff4d8;gap:12px;padding:11px 22px}
+#market .brand{display:flex;align-items:center;gap:10px;font:700 21px "Songti SC",serif;letter-spacing:1px}
+#market .brand svg{width:33px;height:33px;stroke:#f6cb74;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#market .top a{color:#fbf0d7;background:#ffffff14;display:flex;align-items:center}
+#market #stall{background:#f9f1d9;color:#164435;min-width:170px}
+#market option{color:#183e33}
+#market .register{margin-left:auto;color:#c2d9ca;font-size:13px;white-space:nowrap}
+#market #total{margin-left:11px;color:#ffe1a0;font-weight:700;font-size:16px}
+#market #plaza{position:relative;overflow:hidden;isolation:isolate}
+#market #plaza canvas{position:absolute;inset:0;cursor:grab}
+#market #plaza canvas:active{cursor:grabbing}
+#market .cameraBar{position:absolute;inset:16px 18px auto;pointer-events:none;justify-content:space-between;gap:7px}
+#market .cameraBar>div{pointer-events:auto;background:#143d33e8;padding:3px;border-radius:8px;display:flex;box-shadow:0 2px 6px #24372d26}
+#market .cameraBar button{background:transparent;color:#fff7e2;min-height:34px;padding:7px 12px}
+#market .cameraBar button[aria-pressed=true],#market .cameraBar button:hover,#market .top a:hover{background:#fff4d9;color:#193e35}
+#market #pin{position:absolute;transform:translate(-50%,calc(-100% - 24px));background:#ffd277;color:#243227;min-height:36px;border:2px solid #fff4d0;box-shadow:0 4px 14px #0003}
+#market #pin::after{content:'';position:absolute;left:calc(50% - 7px);bottom:-14px;border:7px solid transparent;border-top-color:#fff4d0}
+#market #pin:hover{background:#fff4d0}
+#market .bottom{position:relative;background:#fcf4df;gap:26px;padding:16px max(3vw,20px) max(env(safe-area-inset-bottom),16px);min-height:110px}
+#market .bottom:before{content:'';position:absolute;inset:0 0 auto;height:4px;background:#dacfb9}
+#market #progress{position:absolute;inset:0 0 auto;height:4px;background:#df843d;transform-origin:left}
+#market .orderBox{border-right:1px dashed #b6ad98;min-width:186px;padding-right:24px}
+#market #order{font:bold 14px "Avenir Next",monospace;color:#846047}
+#market #item{font:bold 23px "Songti SC","STSong",serif;margin-top:3px}
+#market #state{font-size:13px;color:#28765b;font-weight:600;letter-spacing:1px}
+#market #state:before{content:'';display:inline-block;width:8px;height:8px;background:#51a66e;border-radius:50%;margin-right:7px}
+#market #state.manual:before{background:#e68938}
+#market #note{font-size:15px;margin-top:6px;font-weight:600}
+#market #note.warn{color:#b14323}
+#market .actions{margin-left:auto;gap:9px}
+#market .bottom button{white-space:nowrap;min-height:48px;color:#fff9e6;background:#13503e;padding:12px 18px;font-size:15px}
+#market .bottom button:not(:disabled):hover{background:#23745b}
+#market .bottom #auto{background:#f1bf69;color:#3c3420}
+#market .bottom #auto:hover{background:#ffcf80}
+#market .bottom button:disabled{background:#e7deca;color:#696653}
+@media(max-width:900px){
+#market .bottom{display:grid;grid-template-columns:1fr 1.4fr;gap:9px 16px;padding:12px 16px max(12px,env(safe-area-inset-bottom))}
+#market .bottom .actions{margin:0;grid-column:span 2}
+#market .actions button{flex:1}
+#market .orderBox{min-width:0;padding:0 8px 0 0}
+#market .bottom #item{font-size:20px}
+#market .top{gap:9px;padding:9px 12px}
+#market .top .brand{font-size:17px}
+#market #stall{min-width:120px}
+}
+@media(max-width:660px){
+#market .top{display:grid;grid-template-columns:1fr auto;gap:4px 8px}
+#market .top .register{grid-row:1;grid-column:2;display:flex;align-items:center;gap:4px;font-size:11px}
+#market .top #total{font-size:13px;margin:0}
+#market .brand svg{width:23px;height:25px}
+#market .top a{justify-content:center;min-height:36px}
+#market .top #stall{min-height:36px;width:100%}
+#market .cameraBar{inset:9px 8px auto;align-items:start;gap:3px;flex-wrap:wrap}
+#market .cameraBar>div{max-width:100%;flex-wrap:wrap}
+#market .cameraBar button{font-size:12px;padding:7px;min-height:33px}
+#market .bottom #note,#market .bottom #order{font-size:13px}
+#market .bottom .actions{gap:5px}
+#market .bottom .actions button{white-space:normal;line-height:1.25;font-size:13px;padding:7px 5px}
+}
+@media(max-height:520px) and (orientation:landscape){
+#market .top{display:flex;padding:5px 10px}
+#market .bottom{display:flex;min-height:63px;padding:8px 10px;gap:12px}
+#market .bottom .actions{margin-left:auto}
+#market .bottom .actions button{min-height:37px;font-size:13px;padding:6px}
+#market .cameraBar{inset:6px 6px auto}
+#market .bottom #item{font-size:16px}
+}
+</style>
+<section hidden id="market" aria-label="街角小摊营业模拟">
+  <div class="top">
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13v13h24V13M2 9l4-6h20l4 6v2a3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0zM2 9h28M9 10l2-7m5 7V3m7 7-2-7M3 21h26"/><circle cx="8" cy="28" r="2"/><circle cx="24" cy="28" r="2"/></svg>街角小摊</div>
+    <select id="stall" aria-label="选择经营的摊位"></select>
+    <div class="register">本摊营业额<b id="total"></b></div>
+    <a href="?view=models">模型图鉴 ↗</a>
+  </div>
+  <div id="plaza">
+    <div class="cameraBar"><div id="cameras" aria-label="切换视角"></div>
+      <div><button id="sound" aria-pressed="false">开声音</button><button id="night">夜景</button><button id="pause">暂停</button><button id="again" title="清空本摊营业额并重新开始">重开</button></div>
+    </div>
+    <button id="pin" hidden></button>
+  </div>
+  <div class="bottom">
+    <div id="progress"></div>
+    <div class="orderBox"><div id="order"></div><div id="item"></div></div>
+    <div aria-live="polite"><div id="state"></div><div id="note"></div></div>
+    <div class="actions"><button id="first"></button><button hidden id="second"></button><button id="auto"></button></div>
+  </div>
+</section>

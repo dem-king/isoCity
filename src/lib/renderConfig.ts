@@ -1,4 +1,4 @@
-// Rendering configuration
+// Building thumbnails and the atlas cells shared by 3D model selection.
 import { DECOR_DEFINITION_LIST, DECOR_SHEETS, type DecorSheetId } from '@/games/isocity/types/decorations';
 import { LANDMARK_DEFINITION_LIST, LANDMARK_SHEETS, type LandmarkSheetId } from '@/games/isocity/types/landmarks';
 
@@ -6,7 +6,7 @@ import { LANDMARK_DEFINITION_LIST, LANDMARK_SHEETS, type LandmarkSheetId } from 
 // SPRITE PACK TYPE DEFINITION
 // ============================================================================
 // Each sprite pack contains all the configuration needed for a specific
-// sprite sheet image, including layout, offsets, and building mappings.
+// sprite sheet image, including layout and building mappings.
 // ============================================================================
 export interface SpritePack {
   // Unique identifier for this sprite pack
@@ -15,10 +15,6 @@ export interface SpritePack {
   name: string;
   // Path to the sprite sheet image
   src: string;
-  // Path to the construction sprite sheet (same layout, but buildings under construction)
-  constructionSrc?: string;
-  // Path to the abandoned sprite sheet (same layout, but buildings shown as abandoned/derelict)
-  abandonedSrc?: string;
   // Path to the dense variants sprite sheet (alternative sprites for high-density buildings)
   denseSrc?: string;
   // Dense variant definitions: maps building type to available variants in the dense sheet
@@ -31,10 +27,6 @@ export interface SpritePack {
   modernVariants?: Record<string, { row: number; col: number }[]>;
   // Path to the parks sprite sheet (separate sheet for park/recreation buildings)
   parksSrc?: string;
-  // Path to the parks construction sprite sheet (same layout as parks, but under construction)
-  parksConstructionSrc?: string;
-  // Path to the parks abandoned sprite sheet (same layout as parks, but derelict/overgrown)
-  parksAbandonedSrc?: string;
   // Parks layout configuration (columns and rows for the parks sheet)
   parksCols?: number;
   parksRows?: number;
@@ -51,54 +43,8 @@ export interface SpritePack {
   spriteOrder: readonly string[];
   /** 主图逐行纵向像素范围 [起点, 终点)，末行终点为原图高度。 */
   mainRowBounds?: readonly (readonly [number, number])[];
-  /** 按主图精灵名补偿单元格中额外的透明留白。 */
-  mainScales?: Record<string, number>;
   /** 同位置不是对应建筑时，整套渲染逻辑沿用原版。 */
   fallbackTypes?: readonly string[];
-  // Per-sprite vertical offset adjustments (positive = down, negative = up)
-  // Values are multiplied by tile height for consistent scaling
-  verticalOffsets: Record<string, number>;
-  // Per-sprite horizontal offset adjustments (positive = right, negative = left)
-  // Values are multiplied by tile width for consistent scaling
-  horizontalOffsets: Record<string, number>;
-  // Per-building-type vertical offset overrides (takes precedence over sprite-key offsets)
-  // Use this when multiple building types share a sprite but need different positioning
-  buildingVerticalOffsets?: Record<string, number>;
-  // Per-sprite vertical offset adjustments for CONSTRUCTION sprites only
-  // These override verticalOffsets when rendering buildings under construction
-  constructionVerticalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for CONSTRUCTION sprites only
-  // Values are multiplied with the normal scale (e.g., 0.95 = 95% of normal size)
-  constructionScales?: Record<string, number>;
-  // Per-sprite vertical offset adjustments for ABANDONED sprites only
-  // These override verticalOffsets when rendering abandoned buildings
-  abandonedVerticalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for ABANDONED sprites only
-  // Values are multiplied with the normal scale (e.g., 0.7 = 70% of normal size)
-  abandonedScales?: Record<string, number>;
-  // Per-building-type vertical offset adjustments for DENSE variant sprites only
-  // These override verticalOffsets when rendering dense variants
-  denseVerticalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for DENSE variant sprites only
-  // Values are multiplied with the normal scale (e.g., 0.95 = 95% of normal size)
-  denseScales?: Record<string, number>;
-  // Per-building-type vertical offset adjustments for MODERN variant sprites only
-  // These override verticalOffsets when rendering modern variants
-  modernVerticalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for MODERN variant sprites only
-  // Values are multiplied with the normal scale (e.g., 0.95 = 95% of normal size)
-  modernScales?: Record<string, number>;
-  // Per-building-type vertical offset adjustments for PARKS sprite sheet buildings
-  // These are used when rendering parks buildings from the parks sprite sheet
-  parksVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for PARKS sprite sheet buildings
-  parksHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for PARKS sprite sheet buildings
-  // Values are multiplied with the normal scale (e.g., 0.95 = 95% of normal size)
-  parksScales?: Record<string, number>;
-  // Per-building-type vertical offset adjustments for PARKS CONSTRUCTION sprites only
-  // These override parksVerticalOffsets when rendering parks buildings under construction
-  parksConstructionVerticalOffsets?: Record<string, number>;
   // Path to the farms sprite sheet (separate sheet for farm/agricultural buildings)
   farmsSrc?: string;
   // Farms layout configuration (columns and rows for the farms sheet)
@@ -107,12 +53,6 @@ export interface SpritePack {
   // Farms variants: maps building type to available variants in the farms sheet
   // Each variant specifies row and column (0-indexed) in the farms sprite sheet
   farmsVariants?: Record<string, { row: number; col: number }[]>;
-  // Per-building-type vertical offset adjustments for FARMS sprite sheet buildings
-  farmsVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for FARMS sprite sheet buildings
-  farmsHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for FARMS sprite sheet buildings
-  farmsScales?: Record<string, number>;
   // Path to the shops sprite sheet (alternate variants for shop buildings)
   shopsSrc?: string;
   // Shops layout configuration (columns and rows for the shops sheet)
@@ -121,12 +61,6 @@ export interface SpritePack {
   // Shops variants: maps building type to available variants in the shops sheet
   // Each variant specifies row and column (0-indexed) in the shops sprite sheet
   shopsVariants?: Record<string, { row: number; col: number }[]>;
-  // Per-building-type vertical offset adjustments for SHOPS sprite sheet buildings
-  shopsVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for SHOPS sprite sheet buildings
-  shopsHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for SHOPS sprite sheet buildings
-  shopsScales?: Record<string, number>;
   // Path to the stations sprite sheet (rail station variants)
   stationsSrc?: string;
   // Stations layout configuration (columns and rows for the stations sheet)
@@ -135,12 +69,6 @@ export interface SpritePack {
   // Stations variants: maps building type to available variants in the stations sheet
   // Each variant specifies row and column (0-indexed) in the stations sprite sheet
   stationsVariants?: Record<string, { row: number; col: number }[]>;
-  // Per-building-type vertical offset adjustments for STATIONS sprite sheet buildings
-  stationsVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for STATIONS sprite sheet buildings
-  stationsHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for STATIONS sprite sheet buildings
-  stationsScales?: Record<string, number>;
   // Path to the services sprite sheet (for service buildings with level variants)
   servicesSrc?: string;
   // Services layout configuration (columns and rows for the services sheet)
@@ -149,12 +77,6 @@ export interface SpritePack {
   // Services variants: maps building type to available level variants in the services sheet
   // Each variant specifies row and column (0-indexed) in the services sprite sheet
   servicesVariants?: Record<string, { row: number; col: number }[]>;
-  // Per-building-type vertical offset adjustments for SERVICES sprite sheet buildings
-  servicesVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for SERVICES sprite sheet buildings
-  servicesHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for SERVICES sprite sheet buildings
-  servicesScales?: Record<string, number>;
   // Path to the infrastructure sprite sheet (water/power/waste management buildings with level variants)
   infrastructureSrc?: string;
   // Infrastructure layout configuration (columns and rows for the infrastructure sheet)
@@ -163,12 +85,6 @@ export interface SpritePack {
   // Infrastructure variants: maps building type to available level variants in the infrastructure sheet
   // Each variant specifies row and column (0-indexed) in the infrastructure sprite sheet
   infrastructureVariants?: Record<string, { row: number; col: number }[]>;
-  // Per-building-type vertical offset adjustments for INFRASTRUCTURE sprite sheet buildings
-  infrastructureVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for INFRASTRUCTURE sprite sheet buildings
-  infrastructureHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for INFRASTRUCTURE sprite sheet buildings
-  infrastructureScales?: Record<string, number>;
   // Path to the mansions sprite sheet (alternate mansion variants)
   mansionsSrc?: string;
   // Mansions layout configuration (columns and rows for the mansions sheet)
@@ -181,18 +97,10 @@ export interface SpritePack {
   // Mansions variants: maps building type to available variants in the mansions sheet
   // Each variant specifies row and column (0-indexed) in the mansions sprite sheet
   mansionsVariants?: Record<string, { row: number; col: number }[]>;
-  // Per-building-type vertical offset adjustments for MANSIONS sprite sheet buildings
-  mansionsVerticalOffsets?: Record<string, number>;
-  // Per-building-type horizontal offset adjustments for MANSIONS sprite sheet buildings
-  mansionsHorizontalOffsets?: Record<string, number>;
-  // Per-building-type scale adjustments for MANSIONS sprite sheet buildings
-  mansionsScales?: Record<string, number>;
   // Maps building types to sprite keys in spriteOrder
   buildingToSprite: Record<string, string>;
   // 通用附加精灵表（如装饰元素），按建筑类型映射到单元格
   extraSheets?: ExtraSpriteSheet[];
-  // Optional global scale multiplier for all sprites in this pack
-  globalScale?: number;
 }
 
 /** 通用附加精灵表配置：一个单元格对应一种可放置类型 */
@@ -207,11 +115,6 @@ export interface ExtraSpriteSheet {
   buildings: Record<string, { row: number; col: number }>;
   /** 建筑类型 -> 单元格上下裁剪比例（裁掉相邻行溢出的碎片） */
   crops?: Record<string, { top?: number; bottom?: number }>;
-  verticalOffsets?: Record<string, number>;
-  horizontalOffsets?: Record<string, number>;
-  scales?: Record<string, number>;
-  /** 建筑类型 -> 手填落地点锚（单元格归一化坐标 0-1），优先于像素自动校准 */
-  anchors?: Record<string, { x: number; y: number }>;
 }
 
 // 根据装饰目录生成附加精灵表
@@ -224,21 +127,9 @@ function buildDecorExtraSheets(): ExtraSpriteSheet[] {
     );
     const buildings: Record<string, { row: number; col: number }> = {};
     const crops: Record<string, { top?: number; bottom?: number }> = {};
-    const verticalOffsets: Record<string, number> = {};
-    const horizontalOffsets: Record<string, number> = {};
-    const scales: Record<string, number> = {};
-    const anchors: Record<string, { x: number; y: number }> = {};
 
     for (const definition of definitions) {
       buildings[definition.type] = { row: definition.row!, col: definition.col! };
-      verticalOffsets[definition.type] = definition.verticalOffset ?? 0;
-      if (definition.horizontalOffset) {
-        horizontalOffsets[definition.type] = definition.horizontalOffset;
-      }
-      scales[definition.type] = definition.scale ?? 1;
-      if (definition.anchor) {
-        anchors[definition.type] = definition.anchor;
-      }
       if (definition.cropTop !== undefined || definition.cropBottom !== undefined) {
         crops[definition.type] = { top: definition.cropTop, bottom: definition.cropBottom };
       }
@@ -252,10 +143,6 @@ function buildDecorExtraSheets(): ExtraSpriteSheet[] {
       insetRatio: sheet.insetRatio,
       buildings,
       crops,
-      verticalOffsets,
-      horizontalOffsets,
-      scales,
-      anchors,
     };
   });
 }
@@ -268,7 +155,6 @@ function buildLandmarkExtraSheets(): ExtraSpriteSheet[] {
     const sheet = LANDMARK_SHEETS[sheetId];
     const definitions = LANDMARK_DEFINITION_LIST.filter((definition) => definition.sheet === sheetId);
     const buildings: Record<string, { row: number; col: number }> = {};
-    const scales: Record<string, number> = {};
     const crops: Record<string, { top: number; bottom: number }> = {};
 
     for (const definition of definitions) {
@@ -281,9 +167,6 @@ function buildLandmarkExtraSheets(): ExtraSpriteSheet[] {
           bottom: ((row + 1) * cellH - sheet.rowEdges[row + 1]) / cellH,
         };
       }
-      if (definition.scale !== undefined) {
-        scales[definition.type] = definition.scale;
-      }
     }
 
     return {
@@ -293,7 +176,6 @@ function buildLandmarkExtraSheets(): ExtraSpriteSheet[] {
       rows: sheet.rows,
       buildings,
       crops,
-      scales,
     };
   });
 }
@@ -303,10 +185,8 @@ const LANDMARK_EXTRA_SHEETS: ExtraSpriteSheet[] = buildLandmarkExtraSheets();
 /**
  * 公园大门专用图集（单格 1024×1024，已抠好的透明底，不走红底过滤）：
  * 三格宽的整体画作——中间一格是跨路牌坊门洞，左右各一格是花坛/绿篱/景观灯装饰。
- * 落点用锚点把门洞地面中心（两柱脚底中点）吸附到地块中心；图像按每 1 游戏像素 = 10 图集像素
- * 排布，3 格沿 u 轴的水平投影（96px）正好等于画作宽度，左右花坛自然铺到相邻两格上。
  */
-export const PARK_GATE_SPRITE_SRC = '/assets/coaster/park_gate.png';
+export const PARK_GATE_SPRITE_SRC = '/assets/city/park_gate.png';
 
 const PARK_GATE_EXTRA_SHEET: ExtraSpriteSheet = {
   id: 'park-gate',
@@ -314,9 +194,6 @@ const PARK_GATE_EXTRA_SHEET: ExtraSpriteSheet = {
   cols: 1,
   rows: 1,
   buildings: { park_gate: { row: 0, col: 0 } },
-  // 102.4px 显示宽 / (64 × 1.2 × 0.8) = 1.6667
-  scales: { park_gate: 1.666667 },
-  anchors: { park_gate: { x: 0.48064, y: 0.62232 } },
 };
 
 // ============================================================================
@@ -326,8 +203,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
   id: 'sprites4',
   name: '原版',
   src: '/assets/sprites_red_water_new.png',
-  constructionSrc: '/assets/sprites_red_water_new_construction.png',
-  abandonedSrc: '/assets/sprites_red_water_new_abandoned.png',
   denseSrc: LANDMARK_SHEETS.dense.src,
   denseVariants: {
     // Residential high density (apartment_high) - Row 1, columns 2, 3, 4 (0-indexed: 1, 2, 3)
@@ -369,7 +244,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
   cols: 5,
   rows: 6,
   layout: 'row',
-  globalScale: 0.8, // Scale down all buildings by 20%
   spriteOrder: [
     // Row 0 (indices 0-4, 5 columns)
     'residential',
@@ -408,102 +282,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     'museum',
     'amusement_park',
   ] as const,
-  verticalOffsets: {
-    // Move sprites up (negative values) or down (positive values)
-    // Values are multiplied by tile height
-    residential: -0.4,
-    commercial: -0.4,
-    industrial: -0.5, // Shift factories down about half a tile from previous
-    factory_small: -0.25, // Shift factory_small down 1/4 tile (relative to others)
-    factory_medium: -0.3, // Shifted down 0.2 from -0.5
-    factory_large: -1.15, // Shifted up 0.3 from -0.85 (cropped bottom, shifted up)
-    water_tower: -0.5,
-    house_medium: -0.3,
-    mansion: -0.35,
-    house_small: -0.3,
-    shop_medium: -0.15, // Shift down a tiny bit (less up than before)
-    shop_small: -0.3,
-    warehouse: -0.4,
-    airport: -1.5, // Original position
-    water: -0.2,
-    subway_station: -0.4, // Shifted up 0.2 tiles
-    fire_station: -0.3, // Shifted up 0.1 tiles
-    police_station: -0.2, // Shifted up 0.1 tiles
-    hospital: -0.65, // Shift up (reduced from previous), shifted up 0.15 tiles
-    school: -0.35, // Shifted down 0.05 tiles from -0.4
-    power_plant: -0.3, // Shift up
-    park: -0.125, // Adjusted position
-    park_large: -0.77, // Shift up significantly (almost an entire tile)
-    tennis: -0.2, // Shifted up 0.1 tiles from -0.1
-    city_hall: -0.6, // Shift up about 0.2 tiles
-    amusement_park: -1.5, // Shift up about 1 tile
-    space_program: -0.95, // Shifted down 0.05 tiles
-    university: -0.55, // Shift up a tiny bit
-    stadium: -1.2, // Shift up a ton
-    museum: -1.0, // Shift up 1 tile
-    tree: -0.3, // Shift up 0.3 tiles
-  },
-  horizontalOffsets: {
-    university: 0.0, // Shift right a tiny tiny bit more
-    city_hall: 0.1, // Shift right about 0.2 tiles
-  },
-  buildingVerticalOffsets: {
-    // Small houses
-    house_small: -0.2, // Shifted up a bit
-    house_medium: -0.05, // Was -0.3 from verticalOffsets, shifted down 0.25
-    // 2x2 commercial buildings
-    office_low: -0.7, // Shifted up 0.2 from -0.5
-    office_high: -0.7, // Shifted down 0.3 tiles from -1.0
-    // 3x3 mall needs to shift up ~1.5 tiles (non-dense)
-    mall: -1.5,
-    // 2x2 residential apartments need shifting up
-    apartment_low: -0.9,  // shifted up 0.3 from -0.6
-    apartment_high: -0.60, // Shifted down ~0.4 tiles from -1.0
-  },
-  constructionVerticalOffsets: {
-    water_tower: -0.1, // Construction water tower shifted up 0.1 tiles
-    apartment_high: -0.4, // Construction apartment_high shifted up 3 tiles from previous (2.6 - 3.0 = -0.4)
-    apartment_low: -0.5, // Construction apartment_low shifted up 0.5 tiles from previous (0.3 - 0.5 = -0.2), moved up 0.3 tiles
-    mall: -1.0, // Construction mall shifted up 0.8 tiles from previous (-0.2 - 0.8 = -1.0)
-    office_high: -0.5, // Construction office_high shifted up 0.5 tiles from previous (0.3 - 0.5 = -0.2), moved up 0.3 tiles
-    office_low: -0.4, // Construction office_low shifted down 0.1 tiles from previous (-0.5 + 0.1 = -0.4)
-    hospital: -0.7, // Construction hospital shifted up 0.8 tiles
-    tennis: -0.2, // Construction tennis shifted up 0.1 tiles from normal -0.1
-  },
-  constructionScales: {
-    mall: 0.92, // Construction mall scaled down 8%
-    office_high: 0.80, // Construction office_high scaled down 20%
-    apartment_high: 0.65, // Construction apartment_high scaled down 35%
-    apartment_low: 0.80, // Construction apartment_low scaled down 20%
-  },
-  abandonedVerticalOffsets: {
-    // Abandoned apartments need different positioning than normal
-    apartment_low: -0.45, // Normal is -1.0, abandoned shifts down 0.75: -1.0 + 0.75 = -0.25, moved up 0.2 tiles
-    apartment_high: -0.35, // Shifted up 0.3 from previous 0.15, moved up 0.2 tiles
-    house_medium: -0.05, // Normal is -0.05, abandoned matches normal position (moved up 0.5 tiles from 0.35, then down 0.1 tiles)
-    house_small: -0.05, // Normal is -0.2, abandoned shifted up 0.15 tiles to match house_medium adjustment
-    mansion: -0.25, // Normal is -0.35, abandoned shifted down 0.1 tiles (-0.35 + 0.1 = -0.25)
-    office_high: -0.2, // Normal is -0.7, abandoned shifted down 0.5 tiles (-0.7 + 0.5 = -0.2)
-    tree: -0.3, // Abandoned tree moved up 0.3 tiles
-    factory_small: -0.05, // Normal is -0.25, shifted down 0.2 tiles
-  },
-  abandonedScales: {
-    // Abandoned factory_large needs to be scaled down 30%
-    factory_large: 0.7,
-  },
-  denseVerticalOffsets: {
-    // Dense apartment_high shifted up 0.2 tiles from -0.60
-    apartment_high: -0.80, // Shifted up 0.2 tiles from -0.60
-    factory_large: -1.15, // Dense variant shifted up 0.1 tiles from -1.05
-    mall: -1.5, // Dense mall shifted up 0.5 tiles from -1.0
-    office_low: -0.4, // Dense office_low shifted down 0.3 tiles from -0.7
-    office_high: -0.7, // Dense office_high shifted up 0.2 tiles from -0.5
-  },
-  denseScales: {
-    // Dense apartment_high scaled down 10% total (5% more from 0.95)
-    apartment_high: 0.90,
-    office_high: 1.3, // Dense office_high scaled up 30%
-  },
   // Modern sprite sheet configuration (same layout as dense: 5 cols, 6 rows)
   modernSrc: LANDMARK_SHEETS.modern.src,
   modernVariants: {
@@ -520,19 +298,7 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       { row: 3, col: 4 },
     ],
   },
-  modernVerticalOffsets: {
-    // Adjust these as needed for proper positioning
-    apartment_high: -0.80,
-    mall: -1.3, // Shifted down 0.7 tiles from -2.0
-  },
-  modernScales: {
-    // Adjust these as needed for proper sizing
-    apartment_high: 0.90,
-  },
-  // Parks sprite sheet configuration (same offsets/scaling approach as dense)
   parksSrc: LANDMARK_SHEETS.parks.src,
-  parksConstructionSrc: '/assets/sprites_red_water_new_parks_construction.png',
-  parksAbandonedSrc: '/assets/sprites_red_water_new_parks_abandoned.png',
   parksCols: 5,
   parksRows: 6,
   parksBuildings: {
@@ -569,54 +335,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     mountain_lodge: { row: 5, col: 3 },
     mountain_trailhead: { row: 5, col: 4 },
   },
-  parksVerticalOffsets: {
-    // Same approach as denseVerticalOffsets - adjust as needed for proper positioning
-    basketball_courts: -0.25, 
-    playground_small: -0.25,  // shifted up 0.1
-    playground_large: -0.60,  // shifted down 0.05 from -0.65
-    baseball_field_small: -0.55,  // shifted down 0.3 from -0.85
-    soccer_field_small: -0.20,  // shifted up slightly
-    football_field: -0.55,  // shifted down 0.3
-    baseball_stadium: -1.35,  // adjusted for scale, moved up 0.5 tiles, shifted down 0.15 tiles
-    community_center: -0.2,
-    office_building_small: -0.3,
-    swimming_pool: -0.20,  // shifted up slightly
-    skate_park: -0.25,  // shifted up 0.1 tiles
-    mini_golf_course: -0.60,  // shifted up 0.05 tiles from -0.55
-    bleachers_field: -0.2,  // shifted down 0.1 tiles from -0.3
-    go_kart_track: -0.30,  // shifted down 0.1 tiles from -0.40
-    amphitheater: -0.40,  // shifted down 0.05 tiles from -0.45
-    greenhouse_garden: -0.75,  // shifted up 0.2 tiles from -0.55
-    animal_pens_farm: -0.25,  // shifted up 0.1 tiles
-    cabin_house: -0.2,
-    campground: -0.15,
-    marina_docks_small: -0.45,  // 2x2 building, shifted up 0.7 tiles from 0.25
-    pier_large: -0.1,  // 1x1 building, shifted down 0.1 tiles from -0.2
-    roller_coaster_small: -0.50,  // shifted up 0.15 tiles from -0.35
-    community_garden: -0.15,
-    pond_park: -0.15,  // shifted down 0.08 tiles from -0.23
-    mountain_lodge: -0.55,  // shifted down 0.3 from -0.85
-    mountain_trailhead: -1.0,  // 3x3, shifted down 0.5 tiles
-  },
-  parksHorizontalOffsets: {
-    // swimming_pool: centered (no offset)
-  },
-  parksScales: {
-    baseball_stadium: 0.81,  // 10% smaller than 0.90
-    baseball_field_small: 0.855,  // scaled down 10% from 0.95
-    basketball_courts: 0.9,  // scaled down 10%
-    football_field: 0.855,  // scaled down 5% (from 0.9)
-    swimming_pool: 0.90,  // scaled down 10% total (5% more from 0.95)
-    soccer_field_small: 0.95,  // scaled down 5%
-    go_kart_track: 0.92,  // scaled down 8%
-    mini_golf_course: 0.95,  // scaled down 5%
-    amphitheater: 0.90,  // scaled down 10%
-    greenhouse_garden: 0.90,  // scaled down 10%
-  },
-  parksConstructionVerticalOffsets: {
-    baseball_field_small: -0.55,  // shifted down 0.3 from normal -0.85
-    mountain_lodge: -0.55,  // shifted down 0.3 from normal -0.85
-  },
   // Farms sprite sheet configuration (variants for low-density industrial)
   farmsSrc: LANDMARK_SHEETS.farm.src,
   farmsCols: 5,
@@ -633,12 +351,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       { row: 5, col: 0 }, { row: 5, col: 1 }, { row: 5, col: 2 }, { row: 5, col: 3 }, { row: 5, col: 4 },
     ],
   },
-  farmsVerticalOffsets: {
-    // Adjust these as needed for proper positioning
-    factory_small: -0.25,
-  },
-  farmsHorizontalOffsets: {},
-  farmsScales: {},
   // Shops sprite sheet configuration (variants for shop_small and shop_medium)
   shopsSrc: LANDMARK_SHEETS.shops.src,
   shopsCols: 5,
@@ -663,16 +375,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       { row: 5, col: 0 }, { row: 5, col: 2 },
     ],
   },
-  shopsVerticalOffsets: {
-    // Shifted up 0.1 from -0.25
-    shop_small: -0.35,
-    shop_medium: -0.35,
-  },
-  shopsHorizontalOffsets: {},
-  shopsScales: {
-    shop_small: 0.90,  // Scale down 10% total
-    shop_medium: 0.90, // Scale down 10% total
-  },
   // Stations sprite sheet configuration (rail station variants)
   stationsSrc: '/assets/sprites_red_water_new_stations.png',
   stationsCols: 5,
@@ -694,13 +396,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       // Row 5: 尽头式站台/货站
       { row: 5, col: 0 }, { row: 5, col: 1 }, { row: 5, col: 2 }, { row: 5, col: 3 }, { row: 5, col: 4 },
     ],
-  },
-  stationsVerticalOffsets: {
-    rail_station: -0.6, // Shift up to align with 2x2 building footprint
-  },
-  stationsHorizontalOffsets: {},
-  stationsScales: {
-    rail_station: 0.85, // Scale down 15% for better fit
   },
   // Services sprite sheet configuration (service buildings with level progression)
   servicesSrc: '/assets/sprites_red_water_new_services.png',
@@ -757,22 +452,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       { row: 5, col: 4 }, // Level 4
     ],
   },
-  servicesVerticalOffsets: {
-    // Adjust vertical positioning for each service building type
-    police_station: -0.3,
-    fire_station: -0.3,
-    hospital: -0.50,
-    school: -0.30,
-    university: -0.85,
-    power_plant: -0.3,
-  },
-  servicesHorizontalOffsets: {
-    // Adjust horizontal positioning if needed
-  },
-  servicesScales: {
-    // Scale adjustments for better visual fit
-    // Add specific scales if buildings need resizing
-  },
   // Infrastructure sprite sheet configuration (utility buildings with level progression)
   infrastructureSrc: '/assets/sprites_red_water_new_services-2.png',
   infrastructureCols: 5,
@@ -817,76 +496,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
     aircraft_hangar: [{ row: 5, col: 3 }],
     high_tech_complex: [{ row: 5, col: 4 }],
   },
-  // services-2 表中的建筑并没有居中绘制在格子里：每一列都会向左偏一点，
-  // 每一行的底部留白也不同。以下数值按各格「建筑底面顶点在格子内的位置」
-  // 反推，保证底面顶点正好落在占地菱形的底角上。
-  infrastructureVerticalOffsets: {
-    water_tower: -0.18, // services-2 第 0 行水塔，按格内底面顶点对正
-    // Row 1: research / data / energy
-    satellite_station: -0.115,
-    research_lab: -0.19,
-    data_center: -0.19,
-    nuclear_plant: -0.485,
-    future_city: -0.485,
-    // Row 2: recycling / logistics / industry
-    recycling_center: -0.14,
-    logistics_center: -0.14,
-    industrial_complex: -0.375,
-    chemical_plant: -0.375,
-    eco_factory: -0.39,
-    // Row 3: water / environment
-    sewage_treatment: -0.05,
-    water_treatment: -0.05,
-    water_recycling: -0.05,
-    green_energy_plant: -0.05,
-    desalination_plant: -0.05,
-    // Row 4: military / sci-fi
-    military_base: -0.045,
-    army_barracks: -0.045,
-    tank_factory: -0.045,
-    military_airport: -0.045,
-    shield_dome: -0.06,
-    // Row 5: civic / industrial / tech
-    prison: 0.035,
-    heavy_factory: 0.035,
-    construction_site: 0.035,
-    aircraft_hangar: 0.035,
-    high_tech_complex: -0.03,
-  },
-  infrastructureHorizontalOffsets: {
-    water_tower: -0.01,
-    // Row 1
-    satellite_station: -0.05,
-    research_lab: -0.02,
-    data_center: 0.01,
-    nuclear_plant: 0.075,
-    future_city: 0.13,
-    // Row 2
-    recycling_center: -0.05,
-    logistics_center: -0.02,
-    industrial_complex: 0.02,
-    chemical_plant: 0.075,
-    eco_factory: 0.13,
-    // Row 3
-    sewage_treatment: -0.05,
-    water_treatment: -0.025,
-    water_recycling: 0.01,
-    green_energy_plant: 0.04,
-    desalination_plant: 0.07,
-    // Row 4
-    military_base: -0.105,
-    army_barracks: -0.04,
-    tank_factory: 0.02,
-    military_airport: 0.075,
-    shield_dome: 0.14,
-    // Row 5
-    prison: -0.05,
-    heavy_factory: -0.02,
-    construction_site: 0.01,
-    aircraft_hangar: 0.04,
-    high_tech_complex: 0.14,
-  },
-  infrastructureScales: {},
   // Mansions sprite sheet: 30 alternate mansion designs laid out 5 cols × 6 rows
   mansionsSrc: '/assets/mansion_alternates.png',
   mansionsCols: 5,
@@ -911,12 +520,6 @@ const SPRITE_PACK_SPRITES4: SpritePack = {
       { row: 4, col: 0 }, { row: 4, col: 1 }, { row: 4, col: 2 }, { row: 4, col: 3 }, { row: 4, col: 4 },
       { row: 5, col: 0 }, { row: 5, col: 1 }, { row: 5, col: 2 }, { row: 5, col: 3 }, { row: 5, col: 4 },
     ],
-  },
-  mansionsVerticalOffsets: {
-    mansion: -0.65, // Shifted down 0.3 tiles from -0.95
-  },
-  mansionsScales: {
-    mansion: 0.90, // Same as modern apartment_high scale
   },
   buildingToSprite: {
     house_small: 'house_small',
@@ -967,14 +570,6 @@ const SPRITE_PACK_SPRITES4_HARRY: SpritePack = {
   id: 'sprites4-harry',
   name: '魔法学院',
   src: '/assets/sprites_red_water_new_harry.png',
-  denseSrc: '/assets/sprites_red_water_new_harry_dense.png',
-  modernSrc: '/assets/sprites_red_water_new_harry_dense.png',
-  constructionSrc: '/assets/sprites_red_water_new_harry_construction.png',
-  // Note: Uses same construction, abandoned, dense, and parks sheets as the default
-  // If you have Harry Potter themed variants for those, update these paths:
-  // constructionSrc: '/assets/sprites_red_water_new_harry_construction.png',
-  // abandonedSrc: '/assets/sprites_red_water_new_harry_abandoned.png',
-  // denseSrc: '/assets/sprites_red_water_new_harry_dense.png',
 };
 
 // ============================================================================
@@ -986,21 +581,11 @@ const SPRITE_PACK_SPRITES4_CHINA: SpritePack = {
   id: 'sprites4-china',
   name: '中国风',
   src: '/assets/sprites_red_water_new_china.png',
-  // Note: Uses same construction, abandoned, dense, and parks sheets as the default
-  // If you have Chinese themed variants for those, update these paths:
-  // constructionSrc: '/assets/sprites_red_water_new_china_construction.png',
-  // abandonedSrc: '/assets/sprites_red_water_new_china_abandoned.png',
-  // denseSrc: '/assets/sprites_red_water_new_china_dense.png',
 };
 
 // ============================================================================
 // SPRITE PACKS: ERA THEMES
 // ============================================================================
-// The /assets/ages folder ships four complete 5x6 sprite sheets in the exact
-// same layout as the default sheet (verified: modern.png is byte-identical to
-// sprites_red_water_new.png). Each era sheet replaces the main building art;
-// derived sheets (construction / abandoned / dense / parks / shops / services)
-// are shared with the default pack, so no building state stops rendering.
 // The `sprites4-` id prefix keeps the row-overlap crop compensation active.
 // ============================================================================
 const SPRITE_PACK_ERA_CLASSICS: SpritePack = {
@@ -1040,11 +625,6 @@ const SPRITE_PACK_HD: SpritePack = {
   src: HD_BUILDINGS_SRC,
   // 2045×2046 透明底，第四、五行之间有三个孤立的底座碎片。
   mainRowBounds: [[0, 341], [341, 682], [682, 992], [1023, 1350], [1379, 1705], [1705, 2046]],
-  mainScales: {
-    residential: 1.35, commercial: 1.65, fire_station: 1.12, hospital: 1.2, police_station: 1.25,
-    park: 1.25, tennis: 1.2, school: 1.15, university: 1.2, power_plant: 1.2,
-    stadium: 1.25, space_program: 1.2, house_medium: 1.23, mansion: 1.23, house_small: 1.23, warehouse: 1.2,
-  },
 };
 
 const modernRows = LANDMARK_SHEETS.modern.rowEdges;
@@ -1063,7 +643,7 @@ const SPRITE_PACK_FUTURE: SpritePack = {
 // SPRITE PACKS REGISTRY
 // ============================================================================
 // Add new sprite packs here. Each pack can have completely different
-// sprite arrangements, offsets, and scaling.
+// sprite arrangements.
 // ============================================================================
 export const SPRITE_PACKS: SpritePack[] = [
   SPRITE_PACK_SPRITES4,
@@ -1089,7 +669,7 @@ export const DEFAULT_SPRITE_PACK_ID = 'sprites4';
 // BUILDING STYLES (per-building artwork style)
 // ============================================================================
 // 不再用全局主题切换整城美术；每一栋建筑通过 Building.style 记录自己的风格 id。
-// 缺省（undefined）即原版风格。所有风格共用同一套 5x6 主表布局与偏移配置。
+// 缺省（undefined）即原版风格。所有风格共用同一套 5x6 主表布局。
 // ============================================================================
 export const BUILDING_STYLES: SpritePack[] = SPRITE_PACKS;
 export const DEFAULT_BUILDING_STYLE_ID = DEFAULT_SPRITE_PACK_ID;
@@ -1125,96 +705,6 @@ export function getPackForBuilding(building?: { style?: string } | null): Sprite
   return getBuildingStylePack(building?.style);
 }
 
-/** 收集所有风格需要预加载的精灵图表路径（去重） */
-export function getAllBuildingStyleSheetPaths(): string[] {
-  const paths = new Set<string>();
-  for (const pack of SPRITE_PACKS) {
-    const list = [
-      pack.src,
-      pack.constructionSrc,
-      pack.abandonedSrc,
-      pack.denseSrc,
-      pack.modernSrc,
-      pack.parksSrc,
-      pack.parksConstructionSrc,
-      pack.parksAbandonedSrc,
-      pack.farmsSrc,
-      pack.shopsSrc,
-      pack.stationsSrc,
-      pack.servicesSrc,
-      pack.infrastructureSrc,
-      pack.mansionsSrc,
-    ];
-    for (const src of list) {
-      if (src) paths.add(src);
-    }
-    for (const sheet of pack.extraSheets ?? []) {
-      if (sheet.src) paths.add(sheet.src);
-    }
-  }
-  return Array.from(paths);
-}
-
-// Get a sprite pack by ID
-export function getSpritePack(id: string): SpritePack {
-  return SPRITE_PACKS.find(pack => pack.id === id) || SPRITE_PACKS[0];
-}
-
-// ============================================================================
-// BACKWARDS COMPATIBILITY EXPORTS
-// ============================================================================
-// These exports maintain compatibility with existing code that uses the old API.
-// They default to the first sprite pack (RED).
-// ============================================================================
-
-// Get active sprite pack (this will be overridden by the selected pack in context)
-let _activeSpritePack: SpritePack = SPRITE_PACKS[0];
-
-export function setActiveSpritePack(pack: SpritePack) {
-  _activeSpritePack = pack;
-}
-
-export function getActiveSpritePack(): SpritePack {
-  return _activeSpritePack;
-}
-
-// Legacy exports that read from the active sprite pack
-export const SPRITE_SHEET = {
-  get src() { return _activeSpritePack.src; },
-  get cols() { return _activeSpritePack.cols; },
-  get rows() { return _activeSpritePack.rows; },
-  get layout() { return _activeSpritePack.layout; },
-};
-
-export const SPRITE_ORDER = _activeSpritePack.spriteOrder;
-
-export const SPRITE_VERTICAL_OFFSETS = new Proxy({} as Record<string, number>, {
-  get(_, key: string) {
-    return _activeSpritePack.verticalOffsets[key] ?? 0;
-  },
-  has(_, key: string) {
-    return key in _activeSpritePack.verticalOffsets;
-  },
-});
-
-export const SPRITE_HORIZONTAL_OFFSETS = new Proxy({} as Record<string, number>, {
-  get(_, key: string) {
-    return _activeSpritePack.horizontalOffsets[key] ?? 0;
-  },
-  has(_, key: string) {
-    return key in _activeSpritePack.horizontalOffsets;
-  },
-});
-
-export const BUILDING_TO_SPRITE = new Proxy({} as Record<string, string>, {
-  get(_, key: string) {
-    return _activeSpritePack.buildingToSprite[key];
-  },
-  has(_, key: string) {
-    return key in _activeSpritePack.buildingToSprite;
-  },
-});
-
 // Get the sprite sheet coordinates for a building type
 export function getSpriteCoords(
   buildingType: string,
@@ -1222,7 +712,7 @@ export function getSpriteCoords(
   spriteSheetHeight: number,
   pack?: SpritePack
 ): { sx: number; sy: number; sw: number; sh: number } | null {
-  const activePack = resolveBuildingArtPack(pack || _activeSpritePack, buildingType);
+  const activePack = resolveBuildingArtPack(pack ?? getDefaultBuildingStylePack(), buildingType);
   
   // First, map building type to sprite key
   const spriteKey = activePack.buildingToSprite[buildingType];
@@ -1289,19 +779,5 @@ export function getSpriteCoords(
     sy: sy,
     sw: tileWidth,
     sh: sh,
-  };
-}
-
-// Helper to get offsets for a specific pack
-export function getSpriteOffsets(
-  buildingType: string,
-  pack?: SpritePack
-): { vertical: number; horizontal: number } {
-  const activePack = pack || _activeSpritePack;
-  const spriteKey = activePack.buildingToSprite[buildingType];
-  
-  return {
-    vertical: spriteKey ? (activePack.verticalOffsets[spriteKey] ?? 0) : 0,
-    horizontal: spriteKey ? (activePack.horizontalOffsets[spriteKey] ?? 0) : 0,
   };
 }

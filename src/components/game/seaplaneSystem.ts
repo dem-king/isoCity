@@ -1,6 +1,6 @@
 import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
-import { Seaplane, WorldRenderState, TILE_WIDTH, TILE_HEIGHT, WakeParticle } from './types';
+import { Seaplane, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
   SEAPLANE_MIN_POPULATION,
   SEAPLANE_COLORS,
@@ -19,16 +19,10 @@ import {
   SEAPLANE_TAKEOFF_SPEED,
   SEAPLANE_FLIGHT_SPEED_MIN,
   SEAPLANE_FLIGHT_SPEED_MAX,
-  SEAPLANE_MIN_ZOOM,
   SEAPLANE_MAX_FLIGHTS,
-  CONTRAIL_MAX_AGE,
-  CONTRAIL_SPAWN_INTERVAL,
-  WAKE_MAX_AGE,
-  WAKE_SPAWN_INTERVAL,
 } from './constants';
-import { getWaterFeatures, getRandomBayTile, isOverWater, BayInfo, findAdjacentWaterTile, DockInfo } from './gridFinders';
+import { calculateTotalPopulation, getWaterFeatures, getRandomBayTile, isOverWater, BayInfo, findAdjacentWaterTile, DockInfo } from './gridFinders';
 import { gridToScreen } from './utils';
-import { createContrailParticle } from './aircraftGeometry';
 
 export interface SeaplaneSystemRefs {
   seaplanesRef: React.MutableRefObject<Seaplane[]>;
@@ -89,15 +83,9 @@ export function useSeaplaneSystem(
 
   // Update seaplanes - spawn, move, and manage lifecycle
   const updateSeaplanes = useCallback((delta: number) => {
-    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) {
-      return;
-    }
-
-    // Clear seaplanes if zoomed out too far
-    if (currentZoom < SEAPLANE_MIN_ZOOM) {
-      seaplanesRef.current = [];
       return;
     }
 
@@ -107,13 +95,7 @@ export function useSeaplaneSystem(
     if (cachedPopulationRef.current.gridVersion === currentGridVersion) {
       totalPopulation = cachedPopulationRef.current.count;
     } else {
-      // Recalculate and cache
-      totalPopulation = 0;
-      for (let y = 0; y < currentGridSize; y++) {
-        for (let x = 0; x < currentGridSize; x++) {
-          totalPopulation += currentGrid[y][x].building.population || 0;
-        }
-      }
+      totalPopulation = calculateTotalPopulation(currentGrid, currentGridSize);
       cachedPopulationRef.current = { count: totalPopulation, gridVersion: currentGridVersion };
     }
 
@@ -180,10 +162,6 @@ export function useSeaplaneSystem(
         bayTileY: bay.centerY,
         bayScreenX: bay.screenX,
         bayScreenY: bay.screenY,
-        stateProgress: 0,
-        contrail: [],
-        wake: [],
-        wakeSpawnProgress: 0,
         lifeTime: SEAPLANE_FLIGHT_TIME_MIN + Math.random() * (SEAPLANE_FLIGHT_TIME_MAX - SEAPLANE_FLIGHT_TIME_MIN),
         taxiTime: SEAPLANE_TAXI_TIME_MIN + Math.random() * (SEAPLANE_TAXI_TIME_MAX - SEAPLANE_TAXI_TIME_MIN),
         color: SEAPLANE_COLORS[Math.floor(Math.random() * SEAPLANE_COLORS.length)],
@@ -201,28 +179,6 @@ export function useSeaplaneSystem(
 
     // Update existing seaplanes
     seaplanesRef.current = seaplanesRef.current.filter((seaplane) => {
-      // Update contrail particles when at altitude
-      const contrailMaxAge = isMobile ? 0.8 : CONTRAIL_MAX_AGE;
-      const contrailSpawnInterval = isMobile ? 0.06 : CONTRAIL_SPAWN_INTERVAL;
-      seaplane.contrail = seaplane.contrail
-        .map(p => ({ ...p, age: p.age + delta, opacity: Math.max(0, 1 - p.age / contrailMaxAge) }))
-        .filter(p => p.age < contrailMaxAge);
-      
-      // Update wake particles when on water
-      const wakeMaxAge = isMobile ? 0.6 : WAKE_MAX_AGE;
-      seaplane.wake = seaplane.wake
-        .map(p => ({ ...p, age: p.age + delta, opacity: Math.max(0, 1 - p.age / wakeMaxAge) }))
-        .filter(p => p.age < wakeMaxAge);
-
-      // Add contrail particles at high altitude
-      if (seaplane.altitude > 0.7) {
-        seaplane.stateProgress += delta;
-        if (seaplane.stateProgress >= contrailSpawnInterval) {
-          seaplane.stateProgress -= contrailSpawnInterval;
-          seaplane.contrail.push(createContrailParticle(seaplane));
-        }
-      }
-
       // Calculate next position
       let nextX = seaplane.x;
       let nextY = seaplane.y;
@@ -271,25 +227,10 @@ export function useSeaplaneSystem(
             nextY = seaplane.y;
           }
           
-          // Spawn wake particles
-          const wakeSpawnInterval = isMobile ? 0.08 : WAKE_SPAWN_INTERVAL;
-          seaplane.wakeSpawnProgress += delta;
-          if (seaplane.wakeSpawnProgress >= wakeSpawnInterval) {
-            seaplane.wakeSpawnProgress -= wakeSpawnInterval;
-            const behindSeaplane = -8;
-            seaplane.wake.push({
-              x: seaplane.x + Math.cos(seaplane.angle) * behindSeaplane,
-              y: seaplane.y + Math.sin(seaplane.angle) * behindSeaplane,
-              age: 0,
-              opacity: 1
-            });
-          }
-          
           // Transition to docked when close enough
           if (distToDock < 25) {
             seaplane.state = 'docked';
             seaplane.speed = 0;
-            seaplane.wake = []; // Clear wake when docked
             seaplane.dockTime = SEAPLANE_DOCK_TIME_MIN + Math.random() * (SEAPLANE_DOCK_TIME_MAX - SEAPLANE_DOCK_TIME_MIN);
           }
           break;
@@ -421,20 +362,6 @@ export function useSeaplaneSystem(
             nextY = seaplane.y;
           }
           
-          // Spawn wake particles
-          const wakeSpawnInterval = isMobile ? 0.08 : WAKE_SPAWN_INTERVAL;
-          seaplane.wakeSpawnProgress += delta;
-          if (seaplane.wakeSpawnProgress >= wakeSpawnInterval) {
-            seaplane.wakeSpawnProgress -= wakeSpawnInterval;
-            const behindSeaplane = -8;
-            seaplane.wake.push({
-              x: seaplane.x + Math.cos(seaplane.angle) * behindSeaplane,
-              y: seaplane.y + Math.sin(seaplane.angle) * behindSeaplane,
-              age: 0,
-              opacity: 1
-            });
-          }
-          
           // Time to take off - head toward bay center first
           if (seaplane.taxiTime <= 0) {
             seaplane.state = 'taking_off';
@@ -453,22 +380,6 @@ export function useSeaplaneSystem(
           
           nextX = seaplane.x + Math.cos(seaplane.angle) * seaplane.speed * delta * speedMultiplier;
           nextY = seaplane.y + Math.sin(seaplane.angle) * seaplane.speed * delta * speedMultiplier;
-          
-          // Still spawn wake while on water
-          if (seaplane.altitude < 0.3) {
-            const wakeSpawnInterval = isMobile ? 0.04 : WAKE_SPAWN_INTERVAL / 2; // More frequent during takeoff
-            seaplane.wakeSpawnProgress += delta;
-            if (seaplane.wakeSpawnProgress >= wakeSpawnInterval) {
-              seaplane.wakeSpawnProgress -= wakeSpawnInterval;
-              const behindSeaplane = -10;
-              seaplane.wake.push({
-                x: seaplane.x + Math.cos(seaplane.angle) * behindSeaplane,
-                y: seaplane.y + Math.sin(seaplane.angle) * behindSeaplane,
-                age: 0,
-                opacity: 1
-              });
-            }
-          }
           
           // Transition to flying when at altitude
           if (seaplane.altitude >= 1) {
@@ -576,22 +487,6 @@ export function useSeaplaneSystem(
             nextX = seaplane.x;
             nextY = seaplane.y;
             seaplane.speed = 0;
-          }
-          
-          // Spawn wake during splashdown
-          if (seaplane.speed > 5) {
-            const wakeSpawnInterval = isMobile ? 0.04 : WAKE_SPAWN_INTERVAL / 2;
-            seaplane.wakeSpawnProgress += delta;
-            if (seaplane.wakeSpawnProgress >= wakeSpawnInterval) {
-              seaplane.wakeSpawnProgress -= wakeSpawnInterval;
-              const behindSeaplane = -10;
-              seaplane.wake.push({
-                x: seaplane.x + Math.cos(seaplane.angle) * behindSeaplane,
-                y: seaplane.y + Math.sin(seaplane.angle) * behindSeaplane,
-                age: 0,
-                opacity: 1
-              });
-            }
           }
           
           // When stopped, decide next action based on flight count

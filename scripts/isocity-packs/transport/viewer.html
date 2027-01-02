@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IsoCity · 交通与滨水模型室</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#163937;background:#eef1e8;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1360px,100%);margin:auto;padding:2.5vw}
+header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:16px}
+h1{font-size:clamp(20px,2.1vw,30px);margin:0;letter-spacing:-.03em}
+small{font:12px ui-monospace,monospace;text-transform:uppercase;letter-spacing:.08em}
+button,select{font:inherit;border:1px solid #becbbf;border-radius:6px;padding:.52em .9em;background:#fafcf5;color:inherit;cursor:pointer}
+select{max-width:65vw}
+button[aria-pressed=true],button:hover:not(:disabled){background:#174842;color:white;border-color:#174842}
+button:disabled{opacity:.42;cursor:default}
+section{position:relative;background:#d3dedd;border-radius:13px;overflow:hidden}
+#stage{display:block;width:100%;height:clamp(380px,65svh,810px);touch-action:none;cursor:grab}
+#stage:active{cursor:grabbing}
+article{position:absolute;top:17px;left:18px;pointer-events:none;background:#f8faf2df;border:1px solid #ffffff94;border-radius:7px;padding:12px}
+#ref{display:block;width:min(17vw,184px);height:min(14vw,148px);object-fit:contain}
+#info{font-size:12px;letter-spacing:0}
+footer{padding:12px 0;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#stat{font:13px ui-monospace,monospace;line-height:1.75;overflow-wrap:anywhere}
+nav{gap:7px}
+p{font-size:13px;color:#496763;margin-top:3px}
+@media(max-width:680px){main{padding:12px}article{padding:7px;top:7px;left:7px}#ref{width:85px;height:70px}#stage{height:55svh}button{padding:.49em .64em}.row{gap:6px}#info{font-size:10px}header{gap:7px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><small>IsoCity &nbsp; / &nbsp; Transport &nbsp; · &nbsp; 38</small><h1>交通枢纽、停车与滨水设施</h1></div>
+<div class="row"><button id="prev" aria-label="上一款">←</button><select id="models" aria-label="选择模型"></select><button id="next" aria-label="下一款">→</button></div>
+</header>
+<section><canvas id="stage"></canvas><article><img id="ref" alt="游戏原图"><div id="info"></div></article></section>
+<footer><div id="stat">载入独立模型…</div>
+<nav>
+<button id="dark">夜间</button><button id="far">远景</button><button id="mirror">镜像</button>
+<button id="open">开门</button><button id="span" hidden>跨路</button><button id="power">断电</button><button id="low">低视角</button>
+<button id="reset">复位</button>
+</nav></footer>
+<p>拖动旋转，滚轮或双指缩放，按住 Shift 拖动平移。左右方向键切换模型。独立预览使用项目建筑材质，不加载游戏或存档。</p>
+</main>
+<script id="refs" type="application/json">/*DATA*/</script>
+<!-- /*LICENSE*/ -->
+<script>/*APP*/</script>
+</body></html>

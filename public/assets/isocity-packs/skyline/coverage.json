@@ -1,0 +1,1149 @@
+[
+  {
+    "id": "skyline:twisted_tower",
+    "type": "twisted_tower",
+    "label": "流线扭曲高塔",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.35,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-modern",
+      "row": 2,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water_new_modern.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 10832,
+    "far": 1160,
+    "nearBytes": 886688,
+    "farBytes": 93836,
+    "height": 5.245,
+    "detail": "三叶扭转玻璃体、外骨架、收束冠顶"
+  },
+  {
+    "id": "skyline:vertical_garden_tower",
+    "type": "vertical_garden_tower",
+    "label": "垂直花园公寓塔",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.55,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-new1",
+      "row": 0,
+      "col": 0
+    },
+    "file": "/assets/sprites_red_water_new_1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 8948,
+    "far": 1800,
+    "nearBytes": 843120,
+    "farBytes": 148440,
+    "height": 2.314,
+    "detail": "砖柱、角阳台、双层退台、屋顶庭园"
+  },
+  {
+    "id": "skyline:art_deco_tower",
+    "type": "art_deco_tower",
+    "label": "装饰艺术摩天楼",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.6,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-dense",
+      "row": 1,
+      "col": 3
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 7612,
+    "far": 956,
+    "nearBytes": 646330,
+    "farBytes": 79810,
+    "height": 4.248,
+    "detail": "六段石砌退台、竖窗带、尖顶、扇形金饰"
+  },
+  {
+    "id": "skyline:eco_ring_tower",
+    "type": "eco_ring_tower",
+    "label": "环形生态摩天楼",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.7,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-dense",
+      "row": 1,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 12656,
+    "far": 1512,
+    "nearBytes": 1145680,
+    "farBytes": 126140,
+    "height": 2.476,
+    "detail": "曲线中庭、环廊、空中花园"
+  },
+  {
+    "id": "skyline:sky_garden_towers",
+    "type": "sky_garden_towers",
+    "label": "空中花园双塔",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.35,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-dense",
+      "row": 0,
+      "col": 0
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 10784,
+    "far": 1632,
+    "nearBytes": 990000,
+    "farBytes": 136480,
+    "height": 2.883,
+    "detail": "高低双塔、拱底、阶梯花园、连桥"
+  },
+  {
+    "id": "skyline:sky_residence_tower",
+    "type": "sky_residence_tower",
+    "label": "玻璃天际公寓",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.5,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 0,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 7092,
+    "far": 1388,
+    "nearBytes": 613240,
+    "farBytes": 114000,
+    "height": 2.843,
+    "detail": "双面凹槽阳台、玻璃角窗、设备层"
+  },
+  {
+    "id": "skyline:sky_office_tower",
+    "type": "sky_office_tower",
+    "label": "云端中心写字楼",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.6,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 1,
+      "col": 3
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 4660,
+    "far": 812,
+    "nearBytes": 406840,
+    "farBytes": 67920,
+    "height": 3.364,
+    "detail": "竖向石框、凸出玻璃中轴、机电顶层"
+  },
+  {
+    "id": "skyline:grand_hotel_tower",
+    "type": "grand_hotel_tower",
+    "label": "帝都酒店大厦",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-dense",
+      "row": 3,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 4588,
+    "far": 816,
+    "nearBytes": 384800,
+    "farBytes": 66760,
+    "height": 2.648,
+    "detail": "错层双翼、蓝玻璃塔芯、落客雨棚"
+  },
+  {
+    "id": "skyline:vertical_forest_tower",
+    "type": "vertical_forest_tower",
+    "label": "垂直森林塔",
+    "status": "复用",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.425,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-dense",
+      "row": 0,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 12892,
+    "far": 1964,
+    "nearBytes": 1322920,
+    "farBytes": 160080,
+    "height": 2.905,
+    "detail": "同格原图。直接复用 realisticAssets/residences.ts 的 dense:0:1"
+  },
+  {
+    "id": "skyline:clock_tower_hall",
+    "type": "clock_tower_hall",
+    "label": "钟楼会堂",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.35,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 3,
+      "col": 0
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 8737,
+    "far": 1801,
+    "nearBytes": 696333,
+    "farBytes": 139677,
+    "height": 1.813,
+    "detail": "四面钟盘、百叶钟室、四坡屋顶与柱廊"
+  },
+  {
+    "id": "skyline:grand_theater",
+    "type": "grand_theater",
+    "label": "城市大剧院",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.5,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 4,
+      "col": 0
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 10656,
+    "far": 1246,
+    "nearBytes": 890220,
+    "farBytes": 104786,
+    "height": 1.347,
+    "detail": "砖券窗、红铜桶拱、双尖塔、门廊灯带"
+  },
+  {
+    "id": "skyline:city_courthouse",
+    "type": "city_courthouse",
+    "label": "城市法院",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.4,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 3,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 7633,
+    "far": 1337,
+    "nearBytes": 615191,
+    "farBytes": 106183,
+    "height": 0.898,
+    "detail": "凹槽式石柱、三角山花、中央步道"
+  },
+  {
+    "id": "skyline:science_dome",
+    "type": "science_dome",
+    "label": "穹顶科技馆",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.7,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 2,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 6278,
+    "far": 956,
+    "nearBytes": 503276,
+    "farBytes": 76110,
+    "height": 1.152,
+    "detail": "网肋玻璃穹顶、双翼与拱廊"
+  },
+  {
+    "id": "skyline:aquarium_house",
+    "type": "aquarium_house",
+    "label": "海洋水族馆",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.55,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 4,
+      "col": 3
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 5538,
+    "far": 1018,
+    "nearBytes": 513932,
+    "farBytes": 86768,
+    "height": 0.948,
+    "detail": "内凹水幕展窗、鱼群、广场鱼雕水池"
+  },
+  {
+    "id": "skyline:city_zoo",
+    "type": "city_zoo",
+    "label": "城市动物园",
+    "status": "基础",
+    "size": 2,
+    "interior": "outdoor",
+    "portal": {
+      "u": 0,
+      "v": 0.8,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 4,
+      "col": 2
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 8046,
+    "far": 1386,
+    "nearBytes": 715904,
+    "farBytes": 132192,
+    "height": 0.521,
+    "detail": "弧形拱门、双围场、兽舍与简化动物"
+  },
+  {
+    "id": "skyline:office_low",
+    "type": "office_low",
+    "label": "低层写字楼",
+    "status": "精建",
+    "size": 2,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.55,
+      "width": 0.18,
+      "height": 0.16,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "dense",
+      "row": 3,
+      "col": 3
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      1,
+      0
+    ],
+    "near": 6544,
+    "far": 1232,
+    "nearBytes": 576800,
+    "farBytes": 101520,
+    "height": 0.997,
+    "detail": "H 型办公庭院、成对边翼、种植平台"
+  },
+  {
+    "id": "skyline:office_high",
+    "type": "office_high",
+    "label": "高层写字楼",
+    "status": "精建",
+    "size": 2,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.55,
+      "width": 0.18,
+      "height": 0.16,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "normal",
+      "row": 0,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water_new.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 4684,
+    "far": 736,
+    "nearBytes": 395440,
+    "farBytes": 60360,
+    "height": 2.87,
+    "detail": "横向楼层带、中央玻璃凸窗、楼顶停机坪"
+  },
+  {
+    "id": "skyline:glass_office",
+    "type": "glass_office",
+    "label": "玻璃办公楼",
+    "status": "精建",
+    "size": 2,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.55,
+      "width": 0.18,
+      "height": 0.16,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 1,
+      "col": 2
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 3076,
+    "far": 484,
+    "nearBytes": 266800,
+    "farBytes": 40200,
+    "height": 0.973,
+    "detail": "通长窗、悬挑雨棚、屋顶冷却机"
+  },
+  {
+    "id": "skyline:mall",
+    "type": "mall",
+    "label": "购物中心",
+    "status": "精建",
+    "size": 3,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "dense",
+      "row": 3,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      11,
+      0
+    ],
+    "near": 5090,
+    "far": 822,
+    "nearBytes": 440944,
+    "farBytes": 69312,
+    "height": 1.167,
+    "detail": "玻璃拱顶、通高商业中庭、侧翼橱窗"
+  },
+  {
+    "id": "skyline:neighborhood_mall",
+    "type": "neighborhood_mall",
+    "label": "街区购物广场",
+    "status": "精建",
+    "size": 2,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 1,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 3806,
+    "far": 678,
+    "nearBytes": 321944,
+    "farBytes": 56312,
+    "height": 0.917,
+    "detail": "退进双翼、中庭采光顶、门前广场"
+  },
+  {
+    "id": "skyline:satellite_station",
+    "type": "satellite_station",
+    "label": "卫星站",
+    "status": "精建",
+    "size": 1,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "infrastructure",
+      "row": 1,
+      "col": 0
+    },
+    "file": "/assets/sprites_red_water_new_services-2.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 2328,
+    "far": 720,
+    "nearBytes": 188608,
+    "farBytes": 57674,
+    "height": 0.641,
+    "detail": "砖房、倾斜抛物面反射器、馈源支架"
+  },
+  {
+    "id": "skyline:research_lab",
+    "type": "research_lab",
+    "label": "科研中心",
+    "status": "精建",
+    "size": 1,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.15,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "infrastructure",
+      "row": 1,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water_new_services-2.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 3046,
+    "far": 870,
+    "nearBytes": 244716,
+    "farBytes": 71672,
+    "height": 0.896,
+    "detail": "L 形实验楼、双天线、玻璃温室"
+  },
+  {
+    "id": "skyline:data_center",
+    "type": "data_center",
+    "label": "数据中心",
+    "status": "精建",
+    "size": 1,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "infrastructure",
+      "row": 1,
+      "col": 2
+    },
+    "file": "/assets/sprites_red_water_new_services-2.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 2650,
+    "far": 770,
+    "nearBytes": 215256,
+    "farBytes": 62784,
+    "height": 0.935,
+    "detail": "双风机、架空光伏板、拱形天窗"
+  },
+  {
+    "id": "skyline:tech_campus",
+    "type": "tech_campus",
+    "label": "创新研发中心",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.5,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 3,
+      "col": 2
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 8112,
+    "far": 888,
+    "nearBytes": 668200,
+    "farBytes": 72520,
+    "height": 0.94,
+    "detail": "砖砌实验楼、拉杆玻璃中庭、玻璃雨棚"
+  },
+  {
+    "id": "skyline:future_city",
+    "type": "future_city",
+    "label": "未来都市",
+    "status": "基础",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.6,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "infrastructure",
+      "row": 1,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new_services-2.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 4044,
+    "far": 1084,
+    "nearBytes": 333288,
+    "farBytes": 86498,
+    "height": 0.84,
+    "detail": "弧形实验楼、环形反应堆与发光标牌"
+  },
+  {
+    "id": "skyline:high_tech_complex",
+    "type": "high_tech_complex",
+    "label": "高科技园区",
+    "status": "基础",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.8,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "infrastructure",
+      "row": 5,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new_services-2.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 4880,
+    "far": 1620,
+    "nearBytes": 368644,
+    "farBytes": 119462,
+    "height": 1.391,
+    "detail": "反应塔群、玻璃隔栅、雷达机房"
+  },
+  {
+    "id": "skyline:space_program",
+    "type": "space_program",
+    "label": "航天中心",
+    "status": "精建",
+    "size": 3,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.5,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "normal",
+      "row": 2,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 8132,
+    "far": 1672,
+    "nearBytes": 626880,
+    "farBytes": 127988,
+    "height": 2.583,
+    "detail": "多级火箭、助推器、桁架发射塔与高架平台"
+  },
+  {
+    "id": "skyline:space_exhibition",
+    "type": "space_exhibition",
+    "label": "航天展馆",
+    "status": "精建",
+    "size": 2,
+    "interior": "outdoor",
+    "portal": {
+      "u": 0,
+      "v": 0.8150000000000001,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-new1",
+      "row": 2,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new_1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 5132,
+    "far": 1364,
+    "nearBytes": 384364,
+    "farBytes": 102904,
+    "height": 1.554,
+    "detail": "展箭、对向拱棚、装配间与入口票亭"
+  },
+  {
+    "id": "skyline:star_cinema",
+    "type": "star_cinema",
+    "label": "星光影城",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.5,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 4,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 3354,
+    "far": 754,
+    "nearBytes": 267210,
+    "farBytes": 60690,
+    "height": 0.974,
+    "detail": "弧形灯箱、星形浮雕、复古红金竖翼"
+  },
+  {
+    "id": "skyline:grand_department_store",
+    "type": "grand_department_store",
+    "label": "老牌百货公司",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.55,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-water1",
+      "row": 1,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water1.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 3132,
+    "far": 444,
+    "nearBytes": 268616,
+    "farBytes": 37000,
+    "height": 0.734,
+    "detail": "木饰面中轴、橱窗陈列、巨型石材面板"
+  },
+  {
+    "id": "skyline:pool_resort",
+    "type": "pool_resort",
+    "label": "泳池度假酒店",
+    "status": "精建",
+    "size": 2,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-dense",
+      "row": 1,
+      "col": 2
+    },
+    "file": "/assets/sprites_red_water_new_dense.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 5060,
+    "far": 1316,
+    "nearBytes": 420192,
+    "farBytes": 103208,
+    "height": 1.771,
+    "detail": "双阳台翼楼、露天泳池、遮阳休闲区"
+  },
+  {
+    "id": "skyline:retro_cinema",
+    "type": "retro_cinema",
+    "label": "街区电影院",
+    "status": "精建",
+    "size": 1,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.25,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-shops",
+      "row": 2,
+      "col": 0
+    },
+    "file": "/assets/sprites_red_water_new_shops.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 2248,
+    "far": 484,
+    "nearBytes": 178360,
+    "farBytes": 38720,
+    "height": 0.625,
+    "detail": "彩色竖向灯条、凸出字牌、街灯"
+  },
+  {
+    "id": "skyline:surf_shop",
+    "type": "surf_shop",
+    "label": "冲浪用品店",
+    "status": "精建",
+    "size": 1,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-shops",
+      "row": 2,
+      "col": 1
+    },
+    "file": "/assets/sprites_red_water_new_shops.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 2145,
+    "far": 621,
+    "nearBytes": 169047,
+    "farBytes": 47127,
+    "height": 0.494,
+    "detail": "木屋、烟囱、前廊与三色冲浪板"
+  },
+  {
+    "id": "skyline:bubble_cafe",
+    "type": "bubble_cafe",
+    "label": "泡泡咖啡馆",
+    "status": "基础",
+    "size": 1,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-shops",
+      "row": 2,
+      "col": 2
+    },
+    "file": "/assets/sprites_red_water_new_shops.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 3148,
+    "far": 1028,
+    "nearBytes": 235708,
+    "farBytes": 77356,
+    "height": 0.516,
+    "detail": "四瓣粉蓝穹顶、中央甜筒造型"
+  },
+  {
+    "id": "skyline:retro_diner",
+    "type": "retro_diner",
+    "label": "复古快餐厅",
+    "status": "精建",
+    "size": 1,
+    "interior": "standard",
+    "portal": {
+      "u": 0,
+      "v": 0.3,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-shops",
+      "row": 2,
+      "col": 3
+    },
+    "file": "/assets/sprites_red_water_new_shops.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 2628,
+    "far": 1192,
+    "nearBytes": 192480,
+    "farBytes": 86480,
+    "height": 0.331,
+    "detail": "镀铬车厢、圆角窗、红白腰线"
+  },
+  {
+    "id": "skyline:timber_inn",
+    "type": "timber_inn",
+    "label": "木梁客栈",
+    "status": "精建",
+    "size": 1,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.25,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-shops",
+      "row": 2,
+      "col": 4
+    },
+    "file": "/assets/sprites_red_water_new_shops.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 4023,
+    "far": 1579,
+    "nearBytes": 314403,
+    "farBytes": 123915,
+    "height": 0.784,
+    "detail": "交叉坡屋面、外露斜撑与桶箍"
+  },
+  {
+    "id": "skyline:neon_arcade",
+    "type": "neon_arcade",
+    "label": "霓虹街机厅",
+    "status": "基础",
+    "size": 1,
+    "interior": "custom",
+    "portal": {
+      "u": 0,
+      "v": 0.05,
+      "width": 0.125,
+      "height": 0.145,
+      "lift": 0.014
+    },
+    "atlas": {
+      "sheet": "landmark-shops",
+      "row": 3,
+      "col": 3
+    },
+    "file": "/assets/sprites_red_water_new_shops.webp",
+    "spriteSample": [
+      0,
+      0
+    ],
+    "near": 2152,
+    "far": 1092,
+    "nearBytes": 168016,
+    "farBytes": 84400,
+    "height": 0.44,
+    "detail": "大型街机造型、手柄和座椅、霓虹射线"
+  }
+]

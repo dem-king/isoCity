@@ -18,11 +18,14 @@ import type {
   WorldClock,
 } from '../types/realism';
 import type { GameState } from '../types/game';
+import { buildingTiles } from '../freeBuildings';
 import { COMMERCIAL_BUILDINGS } from '../types/buildings';
 import { isCarRoadType } from '@/lib/roadTypes';
+import { terrainBuildError } from '../terrainBuild';
 import type { RealismConfig } from '../config/realism';
 import { planBusLines } from '../transit/busNetwork';
 import { findInterchangeHubs } from '../transit/interchange';
+import { getEducationProfile } from '../types/education';
 
 export interface UrbanLayerResult {
   /** flat 索引 -> 新地价（0..100），用于写回 tile.landValue */
@@ -95,41 +98,42 @@ export function collectAccessibilityAnchors(grid: Tile[][], size: number): Weigh
     servedBusDepots.add(`${line.depot.x},${line.depot.y}`);
     for (const s of line.stops) servedBusStops.add(`${s.x},${s.y}`);
   }
-  for (let y = 0; y < size; y++) {
-    const row = grid[y];
-    if (!row) continue;
-    for (let x = 0; x < size; x++) {
-      const tile = row[x];
-      if (!tile || !isOperational(tile)) continue;
-      const b = tile.building;
-      const type = b.type as BuildingType;
-      if (b.jobs > 0) {
-        anchors.push({ x, y, weight: b.jobs * 0.3, tauScale: 1 });
-        if (COMMERCIAL_SET.has(type)) {
-          anchors.push({ x, y, weight: b.jobs * 0.15, tauScale: 1.15 });
-        }
+  for (const tile of buildingTiles(grid, 0, 0, size, size)) {
+    const x = Math.round(tile.x), y = Math.round(tile.y);
+    if (!isOperational(tile)) continue;
+    const b = tile.building;
+    const type = b.type as BuildingType;
+    if (b.jobs > 0) {
+      anchors.push({ x, y, weight: b.jobs * 0.3, tauScale: 1 });
+      if (COMMERCIAL_SET.has(type)) {
+        anchors.push({ x, y, weight: b.jobs * 0.15, tauScale: 1.15 });
       }
-      if (type === 'school') {
-        anchors.push({ x, y, weight: 14 * Math.max(1, b.level), tauScale: 1.1 });
-      } else if (type === 'university') {
-        anchors.push({ x, y, weight: 28 * Math.max(1, b.level), tauScale: 1.2 });
-      }
-      if (type === 'subway_station') {
-        anchors.push({ x, y, weight: 16, tauScale: 0.9 });
-      } else if (type === 'rail_station') {
-        anchors.push({ x, y, weight: 10, tauScale: 1.0 });
-      } else if (type === 'grand_rail_terminal') {
-        // 高铁站：城市级门户枢纽，显著提升周边可达性
-        anchors.push({ x, y, weight: 20, tauScale: 0.82 });
-      } else if (type === 'bus_terminal' && servedBusDepots.has(`${x},${y}`)) {
-        anchors.push({ x, y, weight: 8, tauScale: 1.05 });
-      } else if (type === 'bus_stop' && servedBusStops.has(`${x},${y}`)) {
-        anchors.push({ x, y, weight: 5, tauScale: 1.15 });
-      }
-      const parkW = PARK_WEIGHTS[type];
-      if (parkW) {
-        anchors.push({ x, y, weight: parkW, tauScale: 1.3 });
-      }
+    }
+    // 教育建筑（学校/大学/幼儿园/中小学/职校/图书馆等）是社区可达性的重要锚点，
+    // 权重与作用半径来自教育档案：大学 > 高中 > 初中 > 小学 > 幼儿园
+    const educationProfile = getEducationProfile(type);
+    if (educationProfile) {
+      anchors.push({
+        x, y,
+        weight: educationProfile.accessWeight * Math.max(1, b.level),
+        tauScale: educationProfile.stage === 'higher' ? 1.2 : 1.1,
+      });
+    }
+    if (type === 'subway_station') {
+      anchors.push({ x, y, weight: 16, tauScale: 0.9 });
+    } else if (type === 'rail_station') {
+      anchors.push({ x, y, weight: 10, tauScale: 1.0 });
+    } else if (type === 'grand_rail_terminal') {
+      // 高铁站：城市级门户枢纽，显著提升周边可达性
+      anchors.push({ x, y, weight: 20, tauScale: 0.82 });
+    } else if (type === 'bus_terminal' && servedBusDepots.has(`${x},${y}`)) {
+      anchors.push({ x, y, weight: 8, tauScale: 1.05 });
+    } else if (type === 'bus_stop' && servedBusStops.has(`${x},${y}`)) {
+      anchors.push({ x, y, weight: 5, tauScale: 1.15 });
+    }
+    const parkW = PARK_WEIGHTS[type];
+    if (parkW) {
+      anchors.push({ x, y, weight: parkW, tauScale: 1.3 });
     }
   }
   // 综合换乘枢纽（公交总站 ↔ 轨道站同台）：作为枢纽级锚点额外提升周边可达性
@@ -137,6 +141,44 @@ export function collectAccessibilityAnchors(grid: Tile[][], size: number): Weigh
     anchors.push({ x: hub.x, y: hub.y, weight: 12, tauScale: 0.9 });
   }
   return anchors;
+}
+
+// Manhattan decay factors into q^|dx| × q^|dy|. For each distinct radius,
+// two sweeps per axis sum every source, including those across water. Keep
+// double precision until the final Float32 values are written to the layer.
+function accessibilityField(anchors: WeightedAnchor[], size: number, tau: number, minutes: number) {
+  const values = new Float64Array(size * size);
+  if (!anchors.length) return values;
+  const byScale = new Map<number, WeightedAnchor[]>();
+  for (const anchor of anchors) {
+    const group = byScale.get(anchor.tauScale);
+    if (group) group.push(anchor);
+    else byScale.set(anchor.tauScale, [anchor]);
+  }
+  const field = new Float64Array(values.length);
+  const prefix = new Float64Array(size);
+  function sweep(start: number, stride: number, q: number) {
+    let carry = 0;
+    for (let i = 0, index = start; i < size; i++, index += stride) {
+      prefix[i] = carry;
+      carry = (carry + field[index]) * q;
+    }
+    carry = 0;
+    for (let i = size - 1, index = start + i * stride; i >= 0; i--, index -= stride) {
+      const current = field[index];
+      field[index] = current + prefix[i] + carry;
+      carry = (carry + current) * q;
+    }
+  }
+  for (const [scale, group] of byScale) {
+    const q = Math.exp(-minutes / (tau * scale));
+    field.fill(0);
+    for (const anchor of group) field[anchor.y * size + anchor.x] += anchor.weight;
+    for (let y = 0; y < size; y++) sweep(y * size, 1, q);
+    for (let x = 0; x < size; x++) sweep(x, size, q);
+    for (let i = 0; i < values.length; i++) values[i] += field[i];
+  }
+  return values;
 }
 
 function floorCapForTile(zone: string, accessibility: number): number {
@@ -169,19 +211,7 @@ export function computeUrbanLayer(
   const floorCaps = new Float32Array(total);
   const tau = Math.max(1, config.accessibilityTau);
   const minPerTile = Math.max(0.1, config.minutesPerTileCar);
-  // 曼哈顿距离是整数，同类锚点共用一张衰减表。保留双精度和原来的累加顺序。
-  const decayByScale = new Map<number, Float64Array>();
-  const anchors = collectAccessibilityAnchors(grid, size).map(anchor => {
-    let decay = decayByScale.get(anchor.tauScale);
-    if (!decay) {
-      decay = new Float64Array(2 * size - 1);
-      for (let d = 0; d < decay.length; d++) {
-        decay[d] = Math.exp(-(d * minPerTile) / (tau * anchor.tauScale));
-      }
-      decayByScale.set(anchor.tauScale, decay);
-    }
-    return { ...anchor, decay };
-  });
+  const access = accessibilityField(collectAccessibilityAnchors(grid, size), size, tau, minPerTile);
 
   for (let y = 0; y < size; y++) {
     const row = grid[y];
@@ -201,15 +231,7 @@ export function computeUrbanLayer(
       }
 
       // ---------- 可达性 A_i ----------
-      let accessibilityRaw = 0;
-      for (let a = 0; a < anchors.length; a++) {
-        const anchor = anchors[a];
-        const dist = Math.abs(anchor.x - x) + Math.abs(anchor.y - y);
-        accessibilityRaw += anchor.weight * anchor.decay[dist];
-        // 所有锚点的贡献均非负，达到上限后其余项不会改变结果。
-        if (accessibilityRaw >= 100) break;
-      }
-      const A = Math.max(0, Math.min(100, accessibilityRaw));
+      const A = Math.max(0, Math.min(100, access[flat]));
       accessibilities[flat] = A;
 
       // ---------- 环境 E_i（0..100，越高环境越好） ----------
@@ -217,7 +239,10 @@ export function computeUrbanLayer(
       const E = Math.max(0, Math.min(100, 100 - pollution * 1.05));
 
       // ---------- 容积率上限 F_i ----------
-      const F = floorCapForTile(tile.zone, A);
+      // 编辑或加载过的分区可能已不满足坡度限制，不给不可开发的空地分配容积率。
+      const terrainBlocked = (tile.building.type === 'grass' || tile.building.type === 'tree') &&
+        tile.zone !== 'none' && terrainBuildError(grid, x, y);
+      const F = terrainBlocked ? 0 : floorCapForTile(tile.zone, A);
       floorCaps[flat] = F;
 
       // ---------- 噪声 N_i ----------
@@ -296,68 +321,63 @@ export function computeSatisfaction(
   const avgEta = etaCount > 0 ? etaSum / etaCount : 0;
   const etaFactor = nodes.length > 0 ? 0.5 + 0.5 * avgEta : 1;
 
-  for (let y = 0; y < size; y++) {
-    const row = grid[y];
-    if (!row) continue;
-    for (let x = 0; x < size; x++) {
-      const tile = row[x];
-      if (!tile) continue;
-      const pop = tile.building.population;
-      if (!(pop > 0) || tile.building.abandoned) continue;
+  for (const tile of buildingTiles(grid, 0, 0, size, size)) {
+    const x = Math.round(tile.x), y = Math.round(tile.y);
+    const pop = tile.building.population;
+    if (!(pop > 0) || tile.building.abandoned) continue;
 
-      const accessibility = tile.sim?.accessibility ?? 50;
-      const commuteMin = Math.max(
-        3,
-        Math.min(120, 8 + (100 - accessibility) * 0.28 + Math.min(1.5, metrics.peakCongestion) * 10)
-      );
+    const accessibility = tile.sim?.accessibility ?? 50;
+    const commuteMin = Math.max(
+      3,
+      Math.min(120, 8 + (100 - accessibility) * 0.28 + Math.min(1.5, metrics.peakCongestion) * 10)
+    );
 
-      const cov = (
-        (services.police[y]?.[x] ?? 0) +
-        (services.fire[y]?.[x] ?? 0) +
-        (services.health[y]?.[x] ?? 0) +
-        (services.education[y]?.[x] ?? 0)
-      ) / 4;
-      const serviceScore = Math.max(0, Math.min(100, cov * etaFactor));
+    const cov = (
+      (services.police[y]?.[x] ?? 0) +
+      (services.fire[y]?.[x] ?? 0) +
+      (services.health[y]?.[x] ?? 0) +
+      (services.education[y]?.[x] ?? 0)
+    ) / 4;
+    const serviceScore = Math.max(0, Math.min(100, cov * etaFactor));
 
-      const pollution = tile.pollution ?? 0;
-      const envScore = Math.max(0, Math.min(100, 100 - pollution * 1.1));
+    const pollution = tile.pollution ?? 0;
+    const envScore = Math.max(0, Math.min(100, 100 - pollution * 1.1));
 
-      const landValue = tile.landValue ?? 50;
-      const housingScore = Math.max(
-        0,
-        Math.min(100, landValue * 0.75 + Math.max(1, tile.building.level) * 5)
-      );
+    const landValue = tile.landValue ?? 50;
+    const housingScore = Math.max(
+      0,
+      Math.min(100, landValue * 0.75 + Math.max(1, tile.building.level) * 5)
+    );
 
-      const noise = tile.sim?.noise ?? 0;
+    const noise = tile.sim?.noise ?? 0;
 
-      // 停车压力：公共车位越不足（违停/巡游寻位越多），居住满意度扣分越多
-      const parkingRate = typeof metrics.parkingSatisfactionRate === 'number'
-        ? Math.max(0, Math.min(1, metrics.parkingSatisfactionRate))
-        : 1;
-      const parkingPenalty = (1 - parkingRate) * (config.parking?.satisfactionPenalty ?? 0);
+    // 停车压力：公共车位越不足（违停/巡游寻位越多），居住满意度扣分越多
+    const parkingRate = typeof metrics.parkingSatisfactionRate === 'number'
+      ? Math.max(0, Math.min(1, metrics.parkingSatisfactionRate))
+      : 1;
+    const parkingPenalty = (1 - parkingRate) * (config.parking?.satisfactionPenalty ?? 0);
 
-      const raw =
-        w.commute * (100 - Math.min(100, commuteMin)) +
-        w.service * serviceScore +
-        w.environment * envScore +
-        w.housing * housingScore -
-        w.noise * noise -
-        parkingPenalty;
-      const score = Math.max(0, Math.min(100, raw));
-      const roundedScore = Math.round(score * 10) / 10;
+    const raw =
+      w.commute * (100 - Math.min(100, commuteMin)) +
+      w.service * serviceScore +
+      w.environment * envScore +
+      w.housing * housingScore -
+      w.noise * noise -
+      parkingPenalty;
+    const score = Math.max(0, Math.min(100, raw));
+    const roundedScore = Math.round(score * 10) / 10;
 
-      list.push({
-        tileKey: `${x},${y}`,
-        population: pop,
-        commuteMin: Math.round(commuteMin * 10) / 10,
-        serviceScore: Math.round(serviceScore * 10) / 10,
-        envScore: Math.round(envScore * 10) / 10,
-        housingScore: Math.round(housingScore * 10) / 10,
-        score: roundedScore,
-      });
-      totalPop += pop;
-      weightedSum += roundedScore * pop;
-    }
+    list.push({
+      tileKey: `${tile.x},${tile.y}`,
+      population: pop,
+      commuteMin: Math.round(commuteMin * 10) / 10,
+      serviceScore: Math.round(serviceScore * 10) / 10,
+      envScore: Math.round(envScore * 10) / 10,
+      housingScore: Math.round(housingScore * 10) / 10,
+      score: roundedScore,
+    });
+    totalPop += pop;
+    weightedSum += roundedScore * pop;
   }
 
   return {

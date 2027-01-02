@@ -1,6 +1,7 @@
 'use client';
 
 import { speedMultiplierFor } from './speedMultiplier';
+import { formatCoordinates } from './formatCoordinates';
 import React, { useEffect, useState } from 'react';
 import { FireIcon, SafetyIcon } from '@/components/ui/Icons';
 import type { Tile } from '@/types/game';
@@ -9,7 +10,6 @@ import {
   getCrimeName,
   getFireDescriptionForTile,
   getFireNameForTile,
-  type CrimeType,
 } from './incidentData';
 import {
   CRIME_SEVERITY_LABEL,
@@ -23,9 +23,6 @@ export interface HoveredIncidentInfo {
   x: number;
   y: number;
   type: 'fire' | 'crime';
-  crimeType?: CrimeType;
-  screenX: number;
-  screenY: number;
 }
 
 interface IncidentTooltipProps {
@@ -160,12 +157,6 @@ export function IncidentTooltip({
     return () => window.clearInterval(timer);
   }, [isCrime, incident.x, incident.y, incidentsRef, vehiclesRef, grid, gridSize]);
 
-  const tooltipWidth = 220;
-  const padding = 16;
-  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1920;
-  const wouldOverflowRight = incident.screenX + padding + tooltipWidth > viewportWidth - padding;
-  const left = wouldOverflowRight ? incident.screenX - tooltipWidth - padding : incident.screenX + padding;
-
   const live = isCrime ? snapshot?.incident ?? null : null;
   // 悬停期间案件被处置/嫌疑人逃脱：案件图标已消失，提示一并收起
   if (isCrime && (!snapshot || !snapshot.found || !live)) return null;
@@ -188,48 +179,46 @@ export function IncidentTooltip({
     : getFireDescriptionForTile(incident.x, incident.y);
 
   return (
-    <div className="fixed pointer-events-none z-[100]" style={{ left, top: incident.screenY - 8 }}>
-      <div className="bg-sidebar border border-sidebar-border rounded-md shadow-lg px-3 py-2 w-[240px]">
-        {/* Header */}
-        <div className="flex gap-2 items-center mb-1">
-          {isCrime ? (
-            <SafetyIcon size={14} className="text-blue-400" />
-          ) : (
-            <FireIcon size={14} className="text-red-400" />
-          )}
-          <span className="text-xs font-semibold text-sidebar-foreground">{title}</span>
-          {live && (
-            <span
-              className={`ml-auto text-[10px] leading-none px-1.5 py-0.5 rounded ${SEVERITY_BADGE[live.severity] ?? SEVERITY_BADGE.medium}`}
-            >
-              {CRIME_SEVERITY_LABEL[live.severity]}
-            </span>
-          )}
-        </div>
-
-        {/* Description */}
-        <p className="text-[11px] text-muted-foreground leading-tight">{description}</p>
-
-        {/* 治安处置状态 */}
-        {status && live && (
-          <div className="mt-2 pt-2 border-t border-sidebar-border/50 space-y-1">
-            <div className={`flex items-center gap-1.5 text-[11px] leading-tight ${status.className}`}>
-              <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-pulse shrink-0" />
-              <span>{status.text}</span>
-            </div>
-            <div className="h-1 w-full rounded-full bg-sidebar-border/60 overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-[width] duration-200 ${status.barClass}`}
-                style={{ width: `${Math.round(Math.min(1, Math.max(0, status.bar)) * 100)}%` }}
-              />
-            </div>
-          </div>
+    <div className="bg-sidebar border border-sidebar-border rounded-md shadow-lg px-3 py-2">
+      {/* Header */}
+      <div className="flex gap-2 items-center mb-1">
+        {isCrime ? (
+          <SafetyIcon size={14} className="text-blue-400" />
+        ) : (
+          <FireIcon size={14} className="text-red-400" />
         )}
+        <span className="text-xs font-semibold text-sidebar-foreground">{title}</span>
+        {live && (
+          <span
+            className={`ml-auto text-[10px] leading-none px-1.5 py-0.5 rounded ${SEVERITY_BADGE[live.severity] ?? SEVERITY_BADGE.medium}`}
+          >
+            {CRIME_SEVERITY_LABEL[live.severity]}
+          </span>
+        )}
+      </div>
 
-        {/* Location */}
-        <div className="mt-1.5 pt-1.5 border-t border-sidebar-border/50 text-[10px] text-muted-foreground/60 font-mono">
-          ({incident.x}, {incident.y})
+      {/* Description */}
+      <p className="text-[11px] text-muted-foreground leading-tight">{description}</p>
+
+      {/* 治安处置状态 */}
+      {status && live && (
+        <div className="mt-2 pt-2 border-t border-sidebar-border/50 space-y-1">
+          <div className={`flex items-center gap-1.5 text-[11px] leading-tight ${status.className}`}>
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-pulse shrink-0" />
+            <span>{status.text}</span>
+          </div>
+          <div className="h-1 w-full rounded-full bg-sidebar-border/60 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-[width] duration-200 ${status.barClass}`}
+              style={{ width: `${Math.round(Math.min(1, Math.max(0, status.bar)) * 100)}%` }}
+            />
+          </div>
         </div>
+      )}
+
+      {/* Location */}
+      <div className="mt-1.5 pt-1.5 border-t border-sidebar-border/50 text-[10px] text-muted-foreground/60 font-mono">
+        ({formatCoordinates(incident)})
       </div>
     </div>
   );

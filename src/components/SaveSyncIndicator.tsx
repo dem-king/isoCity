@@ -5,31 +5,39 @@ import { Check, RefreshCw, CloudOff } from 'lucide-react';
 import { getSaveSyncSnapshot, retrySaveSync, subscribeSaveSync } from '@/lib/saveStorage';
 
 const SYNCED_HINT_DURATION_MS = 2200;
+// 游戏内每几秒就有一次后台自动存档：快速完成的同步不打扰用户，
+// 只有明显耗时较长（网络慢 / 积压重试）时才显示「同步中」。
+const SYNCING_HINT_DELAY_MS = 1200;
 
 /**
- * 账号云存档的同步状态提示：编辑时短暂显示「同步中」，成功后显示「已同步」约 2 秒后自动隐藏；
- * 同步失败时保留提示，点击即可重试。游客模式不显示。
+ * 账号云存档的同步状态提示：
+ * - 「已同步到账号」只在登录后首次载入存档、以及同步失败后恢复成功时短暂出现约 2 秒，
+ *   后台自动存档成功时保持安静，不反复弹提示打断游戏。
+ * - 同步耗时较长时显示「同步中」；同步失败时保留提示，点击即可重试。游客模式不显示。
  */
 export function SaveSyncIndicator() {
   const snapshot = useSyncExternalStore(subscribeSaveSync, getSaveSyncSnapshot, getSaveSyncSnapshot);
-  // 记录已被计时器隐藏的那次同步时间；新的同步会刷新 lastSyncedAt，提示随之重新出现
-  const [dismissedSyncAt, setDismissedSyncAt] = useState<number | null>(null);
+  // 记录已被计时器隐藏的那次提示时间；新的提示（新的 announcedSyncedAt）会再次出现
+  const [dismissedNoticeAt, setDismissedNoticeAt] = useState<number | null>(null);
+  // 已经持续超过阈值的那一次同步编号；仅在计时器回调里更新，避免无意义的状态重置
+  const [slowSyncEpisode, setSlowSyncEpisode] = useState<number | null>(null);
+
+  const noticeAt = snapshot.mode === 'cloud' ? snapshot.announcedSyncedAt : null;
 
   useEffect(() => {
-    if (snapshot.status !== 'synced' || snapshot.mode !== 'cloud') return;
-    const syncedAt = snapshot.lastSyncedAt;
-    const timer = setTimeout(() => setDismissedSyncAt(syncedAt), SYNCED_HINT_DURATION_MS);
+    if (snapshot.status !== 'synced' || noticeAt === null) return;
+    const timer = setTimeout(() => setDismissedNoticeAt(noticeAt), SYNCED_HINT_DURATION_MS);
     return () => clearTimeout(timer);
-  }, [snapshot.status, snapshot.mode, snapshot.lastSyncedAt]);
+  }, [snapshot.status, noticeAt]);
+
+  useEffect(() => {
+    if (snapshot.mode !== 'cloud' || snapshot.status !== 'syncing') return;
+    const episode = snapshot.syncEpisode;
+    const timer = setTimeout(() => setSlowSyncEpisode(episode), SYNCING_HINT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [snapshot.mode, snapshot.status, snapshot.syncEpisode]);
 
   if (snapshot.mode !== 'cloud') return null;
-
-  const showSynced =
-    snapshot.status === 'synced' &&
-    snapshot.lastSyncedAt !== null &&
-    dismissedSyncAt !== snapshot.lastSyncedAt;
-  const visible = snapshot.status === 'error' || snapshot.status === 'syncing' || showSynced;
-  if (!visible) return null;
 
   if (snapshot.status === 'error') {
     return (
@@ -47,7 +55,7 @@ export function SaveSyncIndicator() {
     );
   }
 
-  if (snapshot.status === 'syncing') {
+  if (snapshot.status === 'syncing' && slowSyncEpisode === snapshot.syncEpisode) {
     return (
       <div className="pointer-events-none fixed right-3 top-1/2 z-[70] -translate-y-1/2">
         <div className="flex items-center gap-1.5 rounded-full border border-white/12 bg-[#0b111a]/85 px-3 py-1.5 text-[11px] tracking-[0.08em] text-white/55 shadow-lg backdrop-blur-md">
@@ -57,6 +65,12 @@ export function SaveSyncIndicator() {
       </div>
     );
   }
+
+  const showSynced =
+    snapshot.status === 'synced' &&
+    noticeAt !== null &&
+    dismissedNoticeAt !== noticeAt;
+  if (!showSynced) return null;
 
   return (
     <div className="pointer-events-none fixed right-3 top-1/2 z-[70] -translate-y-1/2">

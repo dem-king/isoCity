@@ -1,7 +1,6 @@
 import { DECOR_DEFINITIONS, type DecorCategory } from '@/games/isocity/types/decorations';
 import { CITY_BUILDINGS } from '@/games/isocity/types/cityBuildings';
 import { isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
-import { isCarRoadType, isSlowRoadType } from '@/lib/roadTypes';
 import type { BuildingType } from '@/types/game';
 
 /** 'standard' keeps the existing terrain, road, park or building foundation. */
@@ -98,47 +97,8 @@ export function getGroundMaterial(type: BuildingType): GroundMaterial {
   return groundByType[type] ?? 'standard';
 }
 
-export function isLandscapeTree(type: BuildingType): boolean {
-  return type === 'tree' || type.startsWith('tree_');
-}
-
-/** Persistent variation for a world cell, shared by previews and all four views. */
+/** Persistent variation for a world cell. */
 export function groundSeed(worldX: number, worldY: number): number {
   const h = Math.imul(worldX, 374761393) ^ Math.imul(worldY, 668265263);
   return Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
-}
-
-export const GroundEdge = { Other: 0, Same: 1, Road: 2, Path: 3, Water: 4, Hard: 5 } as const;
-
-/** Sides 0–3 run clockwise in view space, starting at the upper-right edge. */
-export function getGroundEdge(edges: number, side: number): number {
-  return (edges >>> (side * 4)) & 0xf;
-}
-
-export function usesPlazaSurface(type: BuildingType, edges: number): boolean {
-  const tree = isLandscapeTree(type);
-  if (!tree && getGroundMaterial(type) !== 'furniture') return false;
-  let hard = 0, paths = 0;
-  for (let side = 0; side < 4; side++) {
-    const edge = getGroundEdge(edges, side);
-    // 水边和成排的行道树优先延续绿带。仅有机动车道也不算广场。
-    if (edge === GroundEdge.Water || (tree && edge === GroundEdge.Same)) return false;
-    if (edge === GroundEdge.Hard) hard++;
-    if (edge === GroundEdge.Path) paths++;
-  }
-  return hard > 0 && hard + paths >= 2;
-}
-
-/** The edge this tile presents to a different material. */
-export function classifyGroundEdge(type: BuildingType, material: GroundMaterial, greyBase: boolean): number {
-  if (material !== 'standard') {
-    return material === 'paving' || material === 'concrete' || material === 'wood'
-      ? GroundEdge.Hard : GroundEdge.Other;
-  }
-  if (type === 'water') return GroundEdge.Water;
-  if (type === 'grass') return GroundEdge.Other;
-  // Vehicle gates also admit pedestrians, so check the motor route first.
-  if (type === 'bridge' || isCarRoadType(type) || isVehicleGateType(type)) return GroundEdge.Road;
-  if (isSlowRoadType(type) || isPedestrianGateType(type)) return GroundEdge.Path;
-  return greyBase ? GroundEdge.Hard : GroundEdge.Other;
 }

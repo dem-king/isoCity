@@ -1,3 +1,6 @@
+import { buildingTiles } from '@/games/isocity/freeBuildings';
+import { streetSeats } from './roam/assetPacks/recreation/schedule';
+import { parcels } from '@/games/isocity/types/sports';
 /**
  * Grid finder utilities for searching the game grid for specific building types
  * 
@@ -7,13 +10,13 @@
 import { BuildingType, Tile } from '@/types/game';
 import { TourWaypoint, TILE_WIDTH, TILE_HEIGHT, PedestrianDestType, type WorldRenderState } from './types';
 import { SEAPLANE_MIN_BAY_SIZE } from './constants';
-import { gridToScreen } from './utils';
-import { getRotationGridSize, getViewRotation, viewToWorld } from './viewRotation';
+import { gridToScreen, screenToGrid } from './utils';
 import { isRoadType } from '@/lib/roadTypes';
 import { getDecorToolsByCategory } from '@/games/isocity/types/decorations';
 import {
   getLandmarkToolsByCategory, LANDMARK_HOMES, LANDMARK_RECREATION, LANDMARK_VISITOR_TYPES, LANDMARK_WORKPLACES,
 } from '@/games/isocity/types/landmarks';
+import { SCHOOL_BUILDING_TYPES } from '@/games/isocity/types/education';
 
 // 可作为休闲目的地的装饰元素（水景与景观树木）
 const DECOR_RECREATION_TYPES: BuildingType[] = [
@@ -30,7 +33,8 @@ const RESIDENTIAL_BUILDING_TYPES = new Set<BuildingType>([
   'house_small', 'house_medium', 'mansion', 'apartment_low', 'apartment_high', ...LANDMARK_HOMES,
 ]);
 
-const SCHOOL_TYPES = new Set<BuildingType>(['school', 'university']);
+// 学校类教育建筑（幼儿园/小学/初中/高中/职校/特教/国际学校 + 原有学校/大学）
+const SCHOOL_TYPES = new Set<BuildingType>(SCHOOL_BUILDING_TYPES as BuildingType[]);
 
 const COMMERCIAL_TYPES = new Set<BuildingType>([
   'shop_small', 'shop_medium', 'office_low', 'office_high', 'mall', ...getLandmarkToolsByCategory('commercial'),
@@ -42,7 +46,7 @@ const INDUSTRIAL_TYPES = new Set<BuildingType>([
 ]);
 
 const BUS_STOP_TYPES = new Set<BuildingType>([
-  'school', 'university', 'hospital', 'mall', 'office_low', 'office_high',
+  ...SCHOOL_TYPES, 'hospital', 'mall', 'office_low', 'office_high',
   'city_hall', 'museum', 'stadium', 'rail_station', 'subway_station', 'airport',
   'community_center', 'park', 'park_large', 'park_gate',
   // 文化类地标与交通/商业/市政访客地标（剧院/车站/港口/百货等）享受公交站覆盖
@@ -51,13 +55,16 @@ const BUS_STOP_TYPES = new Set<BuildingType>([
 
 // 休闲目的地：公园大门是通行构筑物（行人穿门而过），不算作停留休闲的公园
 const PARK_TYPES = new Set<BuildingType>([
+  ...streetSeats,
   'park', 'park_large', 'tennis', 'basketball_courts', 'playground_small',
   'playground_large', 'baseball_field_small', 'soccer_field_small',
   'football_field', 'baseball_stadium', 'community_center', 'swimming_pool',
+  'youth_center', 'mill_arts_center', 'museum', 'city_hall',
   'skate_park', 'mini_golf_course', 'bleachers_field', 'go_kart_track',
   'amphitheater', 'greenhouse_garden', 'animal_pens_farm', 'cabin_house',
   'campground', 'marina_docks_small', 'pier_large', 'roller_coaster_small',
   'community_garden', 'pond_park', 'mountain_lodge', 'mountain_trailhead',
+  'modern_football_stadium', 'central_sports_park', 'observation_tower',
   ...DECOR_RECREATION_TYPES, ...LANDMARK_RECREATION,
 ]);
 
@@ -65,13 +72,14 @@ const PARK_TYPES = new Set<BuildingType>([
 export const SPORTS_TYPES: BuildingType[] = [
   'basketball_courts', 'tennis', 'soccer_field_small', 'baseball_field_small',
   'football_field', 'baseball_stadium', 'stadium', 'swimming_pool', 'skate_park',
+  'modern_football_stadium', 'central_sports_park', 'bleachers_field',
   'half_basketball', ...getLandmarkToolsByCategory('sports'),
 ];
 
 // Recreation areas where pedestrians relax
 export const RELAXATION_TYPES: BuildingType[] = [
   'park', 'park_large', 'community_garden', 'pond_park', 'greenhouse_garden',
-  'amphitheater', 'campground', 'marina_docks_small', 'pier_large',
+  'amphitheater', 'campground', 'marina_docks_small', 'pier_large', 'lighthouse', 'bus_terminal',
   ...DECOR_RECREATION_TYPES, 'woodland_pond', 'dune_beach', 'weathered_pier',
 ];
 
@@ -80,13 +88,13 @@ export const ACTIVE_RECREATION_TYPES: BuildingType[] = [
   'playground_small', 'playground_large', 'mini_golf_course', 'go_kart_track',
   'roller_coaster_small', 'amusement_park', 'mountain_trailhead',
   'fitness_equipment', 'kids_slide', 'half_basketball',
-  'carnival_park', 'ferris_wheel', 'log_flume', 'river_rapids',
+  'carnival_park', 'ferris_wheel', 'log_flume', 'river_rapids', 'observation_tower',
 ];
 
 // Enterable buildings (pedestrians go inside)
 const ENTERABLE_BUILDING_TYPES: BuildingType[] = [
   'shop_small', 'shop_medium', 'office_low', 'office_high', 'mall',
-  'school', 'university', 'hospital', 'museum', 'community_center',
+  ...SCHOOL_TYPES, 'hospital', 'museum', 'community_center',
   'factory_small', 'factory_medium', 'factory_large', 'warehouse',
   'police_station', 'fire_station', 'city_hall', 'rail_station',
   'subway_station', 'mountain_lodge',
@@ -133,11 +141,10 @@ export function findResidentialBuildings(
   if (!grid || gridSize <= 0) return [];
 
   const residentials: { x: number; y: number }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      if (RESIDENTIAL_BUILDING_TYPES.has(grid[y][x].building.type)) {
-        residentials.push({ x, y });
-      }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    if (RESIDENTIAL_BUILDING_TYPES.has(tile.building.type)) {
+      residentials.push({ x, y });
     }
   }
   return residentials;
@@ -158,11 +165,10 @@ export function findPedestrianDestinations(
   if (!grid || gridSize <= 0) return [];
 
   const destinations: PedestrianDestination[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      const type = getPedestrianDestinationType(grid[y][x].building.type);
-      if (type) destinations.push({ x, y, type });
-    }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    const type = getPedestrianDestinationType(tile.building.type);
+    if (type) destinations.push({ x, y, type });
   }
   return destinations;
 }
@@ -177,19 +183,18 @@ export function findRecreationAreas(
   if (!grid || gridSize <= 0) return [];
 
   const destinations: RecreationDestination[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      const buildingType = grid[y][x].building.type;
-      
-      if (SPORTS_TYPES.includes(buildingType)) {
-        destinations.push({ x, y, type: 'sports', buildingType });
-      } else if (RELAXATION_TYPES.includes(buildingType)) {
-        destinations.push({ x, y, type: 'relaxation', buildingType });
-      } else if (ACTIVE_RECREATION_TYPES.includes(buildingType)) {
-        destinations.push({ x, y, type: 'active', buildingType });
-      } else if (PARK_TYPES.has(buildingType)) {
-        destinations.push({ x, y, type: 'general', buildingType });
-      }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    const buildingType = tile.building.type;
+
+    if (SPORTS_TYPES.includes(buildingType)) {
+      destinations.push({ x, y, type: 'sports', buildingType });
+    } else if (RELAXATION_TYPES.includes(buildingType)) {
+      destinations.push({ x, y, type: 'relaxation', buildingType });
+    } else if (ACTIVE_RECREATION_TYPES.includes(buildingType)) {
+      destinations.push({ x, y, type: 'active', buildingType });
+    } else if (PARK_TYPES.has(buildingType)) {
+      destinations.push({ x, y, type: 'general', buildingType });
     }
   }
   return destinations;
@@ -205,19 +210,17 @@ export function findEnterableBuildings(
   if (!grid || gridSize <= 0) return [];
 
   const buildings: { x: number; y: number; buildingType: BuildingType }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      const tile = grid[y][x];
-      const buildingType = tile.building.type;
-      
-      // Only include active buildings (powered, not abandoned, construction complete)
-      if (
-        ENTERABLE_BUILDING_TYPES.includes(buildingType) &&
-        tile.building.constructionProgress >= 100 &&
-        !tile.building.abandoned
-      ) {
-        buildings.push({ x, y, buildingType });
-      }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    const buildingType = tile.building.type;
+
+    // Only include active buildings (powered, not abandoned, construction complete)
+    if (
+      ENTERABLE_BUILDING_TYPES.includes(buildingType) &&
+      tile.building.constructionProgress >= 100 &&
+      !tile.building.abandoned
+    ) {
+      buildings.push({ x, y, buildingType });
     }
   }
   return buildings;
@@ -262,11 +265,10 @@ export function findStations(
   if (!grid || gridSize <= 0) return [];
 
   const stations: { x: number; y: number }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      if (grid[y][x].building.type === type) {
-        stations.push({ x, y });
-      }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    if (tile.building.type === type) {
+      stations.push({ x, y });
     }
   }
   return stations;
@@ -282,11 +284,10 @@ export function findBusStops(
   if (!grid || gridSize <= 0) return [];
 
   const stops: { x: number; y: number }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      if (BUS_STOP_TYPES.has(grid[y][x].building.type)) {
-        stops.push({ x, y });
-      }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    if (BUS_STOP_TYPES.has(tile.building.type)) {
+      stops.push({ x, y });
     }
   }
   return stops;
@@ -302,11 +303,10 @@ export function findFires(
   if (!grid || gridSize <= 0) return [];
 
   const fires: { x: number; y: number }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      if (grid[y][x].building.onFire) {
-        fires.push({ x, y });
-      }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const { x, y } = tile;
+    if (tile.building.onFire) {
+      fires.push({ x, y });
     }
   }
   return fires;
@@ -342,22 +342,21 @@ export function findHeliports(
   if (!grid || gridSize <= 0) return [];
 
   const heliports: HeliportInfo[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      const buildingType = grid[y][x].building.type;
-      if (buildingType === 'hospital') {
-        heliports.push({ x, y, type: 'hospital', size: 2 });
-      } else if (buildingType === 'airport') {
-        heliports.push({ x, y, type: 'airport', size: 4 });
-      } else if (buildingType === 'police_station') {
-        heliports.push({ x, y, type: 'police', size: 1 });
-      } else if (buildingType === 'mall') {
-        // Only malls using the basic commercial sprite (not dense variants) can have heliports
-        // Dense variants are selected when seed < 50, so we want seed >= 50 (non-dense)
-        const seed = (x * 31 + y * 17) % 100;
-        if (seed >= 50) {
-          heliports.push({ x, y, type: 'mall', size: 3 });
-        }
+  for (const { x, y, building } of buildingTiles(grid, 0, 0, gridSize, gridSize)) {
+    const buildingType = building.type;
+    // helipad 会把固定格原点偏移到屋顶中心。独立建筑已经是中心坐标。
+    if (buildingType === 'hospital') {
+      heliports.push({ x, y, type: 'hospital', size: building.freeLot ? 1 : 2 });
+    } else if (buildingType === 'airport') {
+      heliports.push({ x, y, type: 'airport', size: parcels.airport });
+    } else if (buildingType === 'police_station') {
+      heliports.push({ x, y, type: 'police', size: 1 });
+    } else if (buildingType === 'mall') {
+      // Only malls using the basic commercial sprite (not dense variants) can have heliports
+      // Dense variants are selected when seed < 50, so we want seed >= 50 (non-dense)
+      const seed = (Math.round(x) * 31 + Math.round(y) * 17) % 100;
+      if (seed >= 50) {
+        heliports.push({ x, y, type: 'mall', size: building.freeLot ? 1 : 3 });
       }
     }
   }
@@ -454,22 +453,8 @@ export function findOceanConnectedMarinas(
       const isMarina = buildingType === 'marina_docks_small';
       const isPort = buildingType === 'container_port';
       if (isMarina || isPort) {
-        // Marina / container port is 2x2, check all tiles around the entire 2x2 footprint
-        // The origin is at (x, y), so the building occupies (x, y), (x+1, y), (x, y+1), (x+1, y+1)
         let foundOceanWater = false;
-        
-        // Check all positions around the 2x2 footprint
-        const perimeterPositions = [
-          // Top edge (above the 2x2)
-          { nx: x - 1, ny: y - 1 }, { nx: x, ny: y - 1 }, { nx: x + 1, ny: y - 1 }, { nx: x + 2, ny: y - 1 },
-          // Bottom edge (below the 2x2)
-          { nx: x - 1, ny: y + 2 }, { nx: x, ny: y + 2 }, { nx: x + 1, ny: y + 2 }, { nx: x + 2, ny: y + 2 },
-          // Left edge
-          { nx: x - 1, ny: y }, { nx: x - 1, ny: y + 1 },
-          // Right edge
-          { nx: x + 2, ny: y }, { nx: x + 2, ny: y + 1 },
-        ];
-        
+        const perimeterPositions=shoreCells(x,y,isPort?parcels.container_port:2);
         for (const pos of perimeterPositions) {
           if (oceanWaterTiles.has(`${pos.nx},${pos.ny}`)) {
             foundOceanWater = true;
@@ -598,23 +583,9 @@ export function findAdjacentWaterTileForMarina(
 ): { x: number; y: number } | null {
   if (!grid || gridSize <= 0) return null;
 
-  // Marina is 2x2, check all tiles around the entire footprint
-  // Prioritize tiles directly adjacent to edges (not corners) for better docking visuals
+  const side=grid[marinaY]?.[marinaX]?.building.type==='container_port'?parcels.container_port:2;
   const perimeterPositions = [
-    // Direct edges first (better for docking)
-    { nx: marinaX - 1, ny: marinaY },     // Left of top-left
-    { nx: marinaX - 1, ny: marinaY + 1 }, // Left of bottom-left
-    { nx: marinaX + 2, ny: marinaY },     // Right of top-right
-    { nx: marinaX + 2, ny: marinaY + 1 }, // Right of bottom-right
-    { nx: marinaX, ny: marinaY - 1 },     // Above top-left
-    { nx: marinaX + 1, ny: marinaY - 1 }, // Above top-right
-    { nx: marinaX, ny: marinaY + 2 },     // Below bottom-left
-    { nx: marinaX + 1, ny: marinaY + 2 }, // Below bottom-right
-    // Corners last
-    { nx: marinaX - 1, ny: marinaY - 1 }, // Top-left corner
-    { nx: marinaX + 2, ny: marinaY - 1 }, // Top-right corner
-    { nx: marinaX - 1, ny: marinaY + 2 }, // Bottom-left corner
-    { nx: marinaX + 2, ny: marinaY + 2 }, // Bottom-right corner
+    ...shoreCells(marinaX,marinaY,side)
   ];
 
   for (const pos of perimeterPositions) {
@@ -628,67 +599,6 @@ export function findAdjacentWaterTileForMarina(
   return null;
 }
 
-// PERF: Cache Set for firework building types to avoid recreating on each call
-let cachedFireworkTypesArray: BuildingType[] | null = null;
-let cachedFireworkTypesSet: Set<BuildingType> | null = null;
-
-/**
- * Find all buildings that can have fireworks
- */
-export function findFireworkBuildings(
-  grid: Tile[][],
-  gridSize: number,
-  fireworkBuildingTypes: BuildingType[]
-): { x: number; y: number; type: BuildingType }[] {
-  if (!grid || gridSize <= 0) return [];
-
-  // PERF: Cache the Set conversion - only rebuild if array reference changed
-  if (cachedFireworkTypesArray !== fireworkBuildingTypes) {
-    cachedFireworkTypesArray = fireworkBuildingTypes;
-    cachedFireworkTypesSet = new Set(fireworkBuildingTypes);
-  }
-  const typesSet = cachedFireworkTypesSet!;
-
-  const buildings: { x: number; y: number; type: BuildingType }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      const buildingType = grid[y][x].building.type;
-      if (typesSet.has(buildingType)) {
-        buildings.push({ x, y, type: buildingType });
-      }
-    }
-  }
-  return buildings;
-}
-
-/**
- * Find all factories that should emit smog (medium and large, operating)
- */
-export function findSmogFactories(
-  grid: Tile[][],
-  gridSize: number
-): { x: number; y: number; type: 'factory_medium' | 'factory_large' }[] {
-  if (!grid || gridSize <= 0) return [];
-
-  const factories: { x: number; y: number; type: 'factory_medium' | 'factory_large' }[] = [];
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      const tile = grid[y][x];
-      const buildingType = tile.building.type;
-      // Only include operating factories (powered, not abandoned, not under construction)
-      if (
-        (buildingType === 'factory_medium' || buildingType === 'factory_large') &&
-        tile.building.powered &&
-        !tile.building.abandoned &&
-        tile.building.constructionProgress >= 100
-      ) {
-        factories.push({ x, y, type: buildingType });
-      }
-    }
-  }
-  return factories;
-}
-
 /**
  * Check if a screen position is over water
  */
@@ -700,19 +610,8 @@ export function isOverWater(
 ): boolean {
   if (!grid || gridSize <= 0) return false;
 
-  // Convert screen to VIEW tile coordinates (raw projection)
-  const viewX = Math.floor(screenX / TILE_WIDTH + screenY / TILE_HEIGHT);
-  const viewY = Math.floor(screenY / TILE_HEIGHT - screenX / TILE_WIDTH);
-
-  // Map back to WORLD coordinates before indexing the grid
-  let tileX = viewX;
-  let tileY = viewY;
-  const rotation = getViewRotation();
-  if (rotation !== 0) {
-    const world = viewToWorld(viewX, viewY, gridSize, rotation);
-    tileX = world.x;
-    tileY = world.y;
-  }
+  // Docks, spawn points and waypoints are projected at tile centres.
+  const { gridX: tileX, gridY: tileY } = screenToGrid(screenX, screenY, 0, 0);
 
   if (tileX < 0 || tileX >= gridSize || tileY < 0 || tileY >= gridSize) {
     return false;
@@ -957,8 +856,6 @@ function collectWaterFeatures(world: WaterWorld) {
 // so switching cities or unmounting a canvas cannot retain a history of maps.
 const waterCache = new WeakMap<WaterWorld, {
   grid: Tile[][];
-  rotation: number;
-  projectionSize: number;
   shape: Uint8Array;
   features: ReturnType<typeof collectWaterFeatures>;
 }>();
@@ -966,17 +863,13 @@ const waterCache = new WeakMap<WaterWorld, {
 export function getWaterFeatures(world: WaterWorld) {
   const { grid, gridSize } = world;
   const cached = waterCache.get(world);
-  // Bay centers and ocean entry points contain projected coordinates.
-  const rotation = getViewRotation();
-  const projectionSize = getRotationGridSize();
   const size = gridSize * gridSize;
-  const sameView = cached?.rotation === rotation && cached.projectionSize === projectionSize;
-  if (sameView && cached.grid === grid && cached.shape.length === size) return cached.features;
+  if (cached?.grid === grid && cached.shape.length === size) return cached.features;
 
   // Simulation publishes a new grid even when only population or traffic
   // changed. Compare exactly the tile kinds that determine water routes.
   const shape = cached?.shape.length === size ? cached.shape : new Uint8Array(size);
-  let changed = !sameView || shape !== cached?.shape;
+  let changed = shape !== cached?.shape;
   for (let y = 0; y < gridSize; y++) {
     const row = grid[y];
     for (let x = 0; x < gridSize; x++) {
@@ -993,7 +886,7 @@ export function getWaterFeatures(world: WaterWorld) {
     }
   }
   const features = cached && !changed ? cached.features : collectWaterFeatures(world);
-  waterCache.set(world, { grid, shape, rotation, projectionSize, features });
+  waterCache.set(world, { grid, shape, features });
   return features;
 }
 
@@ -1021,11 +914,7 @@ export function calculateTotalPopulation(
   if (!grid || gridSize <= 0) return 0;
 
   let total = 0;
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      total += grid[y][x].building.population || 0;
-    }
-  }
+  for (const tile of buildingTiles(grid, 0, 0, gridSize, gridSize)) total += tile.building.population || 0;
   return total;
 }
 
@@ -1048,4 +937,15 @@ export function countRoadTiles(
     }
   }
   return count;
+}
+
+function shoreCells(x:number,y:number,n:number) {
+  const edge=[];
+  for(let i=0;i<n;i++) {
+    const j=i%2?n-1-Math.floor(i/2):Math.floor(i/2);
+    edge.push({nx:x-1,ny:y+j},{nx:x+n,ny:y+j},{nx:x+j,ny:y-1},{nx:x+j,ny:y+n});
+  }
+  if(n>2) edge.reverse();
+  for(const a of [-1,n]) for(const b of [-1,n]) edge.push({nx:x+a,ny:y+b});
+  return edge;
 }

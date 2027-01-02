@@ -1,18 +1,26 @@
 // Consolidated GameContext for the SimCity-like game
 'use client';
 
+import { bindFreeBuildings, copyWorldGrid, freeBuildingAt, siteTile, withFreeBuildings } from '@/games/isocity/freeBuildings';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react';
 import { compressToUTF16, decompressFromUTF16 } from 'lz-string';
 import { serializeAndCompressAsync } from '@/lib/saveWorkerManager';
-import { simulateTick, START_YEAR } from '@/lib/simulation';
+import { ensureCitySaveId } from '@/lib/citySaveSnapshot';
+import { migrateCitySave } from '@/lib/citySaveMigration';
+import { commitRoadBridge, planRoadBridge, reverseRoadBridge } from '@/components/game/trackDrag';
+import { isElevatedRoadTool, type ElevatedRoadTool } from '@/games/isocity/elevated';
+import type { FreeFenceDraft } from '@/games/isocity/freeFence';
+import { simulateTick } from '@/lib/simulation';
 import { INFINITE_MONEY, canAffordMoney, receiveMoney, spendMoney } from '@/lib/money';
 import {
   Budget,
+  BridgeTrackType,
   BuildingType,
   GameState,
   SavedCityMeta,
   Tool,
   TOOL_INFO,
+  TerrainPreset,
   ZoneType,
 } from '@/types/game';
 import { DECOR_TOOL_BUILDING_MAP, isFenceType } from '@/games/isocity/types/decorations';
@@ -20,6 +28,7 @@ import { LANDMARK_TOOL_BUILDING_MAP } from '@/games/isocity/types/landmarks';
 import { isOrientedDecorType, type DecorOrientation } from '@/games/isocity/types/orientation';
 import {
   bulldozeTile,
+  commitFreeFence,
   createInitialGameState,
   DEFAULT_GRID_SIZE,
   expandGrid,
@@ -32,7 +41,9 @@ import {
   checkForDiscoverableCities,
   generateRandomAdvancedCity,
   createBridgesOnPath,
+  buildElevatedRoad,
   upgradeServiceBuilding,
+  isElevatedTool,
 } from '@/lib/simulation';
 import {
   SPRITE_PACKS,
@@ -44,6 +55,11 @@ import {
 } from '@/lib/renderConfig';
 import { RoadMaterial, setActiveRoadMaterial } from '@/lib/roadTheme';
 import { migrateGameState } from '@/games/isocity/realism/state';
+import { reportIllness, type Healthcare } from '@/games/isocity/realism/healthcare';
+import { purchase, reconcileInventory, undoInventory, type Checkout } from '@/games/isocity/inventory';
+import { resizeCitizenData, type CitizenPost } from '@/games/isocity/feedback';
+import { resizeCityData } from '@/games/isocity/resizeCityData';
+import { applyMayorAction, resizeCitizenNotebook, type MayorAction } from '@/games/isocity/feedback/notebook';
 import { advanceCalendarByTicks, computeClock } from '@/games/isocity/realism/clock';
 import { resolveRealismConfig, TICKS_PER_DAY } from '@/games/isocity/config/realism';
 import type {
@@ -52,8 +68,22 @@ import type {
   TileCoord,
 } from '@/games/isocity/types/realism';
 import { applyBlueprintToState, type BlueprintSlot } from '@/games/isocity/blueprints';
+import {
+  commitFreeRoad,
+  reverseOneWayRoad,
+  validateFreeRoadDraft,
+  cropRoadNetState,
+  shiftRoadNet,
+  type FreeRoadDraft,
+} from '@/games/isocity/roadNet';
+import { normalizeRoadName, renameRoad, type RoadNameTarget } from '@/games/isocity/roadNames';
+import { applyDistrictEdit, isCommunityFeature, syncCommunities, type DistrictEdit } from '@/games/isocity/districts';
+import type { Placement, RoadAction } from '@/lib/multiplayer/types';
+import { useMultiplayerOptional } from '@/context/MultiplayerContext';
+import { applyTerrainEdit, isTerrainTool, terrainWaterBodies } from '@/games/isocity/terrain';
+import { applyTerrainRoute, isTerrainRouteTool } from '@/games/isocity/terrainRoutes';
 import { addRecentTool } from '@/lib/recentTools';
-import { saveGet, saveRemove, saveSet } from '@/lib/saveStorage';
+import { importCitySave, prepareCitySave, readLocalCitizenFeed, saveGet, saveRemove, saveSet } from '@/lib/saveStorage';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITY_STORAGE_KEY = 'isocity-saved-city'; // For restoring after viewing shared city
@@ -74,29 +104,45 @@ export type SavedCityInfo = {
   savedAt: number;
 } | null;
 
+type TrackType = BridgeTrackType | ElevatedRoadTool;
+type TrackCallback = (args: { pathTiles: TileCoord[]; trackType: TrackType }) => void;
+type PlaceCallback = (args: Placement) => void;
+
 type GameContextValue = {
   state: GameState;
   // PERF: Ref to latest state for real-time access without React re-renders
   // Canvas should use this instead of state.grid for smooth updates
   latestStateRef: React.RefObject<GameState>;
+  checkout: Checkout;
+  commitCare: (next: Healthcare) => void;
+  requestCare: (x: number, y: number, slot: number) => string | undefined;
   setTool: (tool: Tool) => void;
+  setTerrainBrush: (radius: number) => void;
+  applyTerrainPath: (path: TileCoord[], remote?: Extract<RoadAction, { type: 'terrain' }>) => void;
+  resizeTerrain: (remote: Extract<RoadAction, { type: 'terrainResize' }>) => void;
   setSpeed: (speed: 0 | 1 | 2 | 3) => void;
   setTaxRate: (rate: number) => void;
   setActivePanel: (panel: GameState['activePanel']) => void;
+  interactWithPost: (post: CitizenPost, action: MayorAction) => void;
   setBudgetFunding: (key: keyof Budget, funding: number) => void;
   upgradeServiceBuilding: (x: number, y: number) => boolean; // Returns true if upgrade succeeded
-  placeAtTile: (x: number, y: number, isRemote?: boolean, styleOverride?: string, toolOverride?: Tool) => void;
+  placeAtTile: (x: number, y: number, isRemote?: boolean, styleOverride?: string, toolOverride?: Tool, orientationOverride?: DecorOrientation, streetAim?: Placement['streetAim'], freeLot?: Placement['freeLot']) => void;
+  setRoadName: (target: RoadNameTarget, name: string, isRemote?: boolean) => void;
+  editDistrict: (edit: DistrictEdit, isRemote?: boolean) => void;
+  setRoadCallback: (callback: ((action: RoadAction) => void) | null) => void;
+  placeFreeRoad: (draft: FreeRoadDraft, isRemote?: boolean) => { ok: boolean; reason?: string };
+  placeFreeFence: (draft: FreeFenceDraft, isRemote?: boolean) => { ok: boolean; reason?: string };
   zoneArea: (start: TileCoord, end: TileCoord, tool: Tool) => void;
-  setPlaceCallback: (callback: ((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null) => void;
-  finishTrackDrag: (pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail' | 'hsr', isRemote?: boolean) => void; // Create bridges after road/rail drag
-  setBridgeCallback: (callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' | 'hsr' }) => void) | null) => void;
+  setPlaceCallback: (callback: PlaceCallback | null) => void;
+  finishTrackDrag: (pathTiles: TileCoord[], trackType: TrackType, isRemote?: boolean) => void; // Create bridges after road/rail drag
+  setBridgeCallback: (callback: TrackCallback | null) => void;
   connectToCity: (cityId: string) => void;
   discoverCity: (cityId: string) => void;
   checkAndDiscoverCities: (onDiscover?: (city: { id: string; direction: 'north' | 'south' | 'east' | 'west'; name: string }) => void) => void;
   setDisastersEnabled: (enabled: boolean) => void;
-  newGame: (name?: string, size?: number) => void;
+  newGame: (name?: string, size?: number, preset?: TerrainPreset) => void;
   loadState: (stateString: string) => boolean;
-  exportState: () => string;
+  importCity: (city: GameState) => Promise<void>;
   generateRandomCity: () => void;
   expandCity: () => void;
   shrinkCity: () => boolean;
@@ -114,7 +160,7 @@ type GameContextValue = {
   placementOrientation: DecorOrientation | undefined;
   setPlacementOrientation: (orientation: DecorOrientation | undefined) => void;
   togglePlacementOrientation: () => void;
-  setBuildingOrientation: (x: number, y: number, orientation: DecorOrientation) => void;
+  setBuildingOrientation: (x: number, y: number, orientation: DecorOrientation, isRemote?: boolean) => void;
   // Day/night mode override
   dayNightMode: DayNightMode;
   setDayNightMode: (mode: DayNightMode) => void;
@@ -151,13 +197,34 @@ type GameContextValue = {
   clearSavedCity: () => void;
   // Multi-city save system
   savedCities: SavedCityMeta[];
-  saveCity: () => void;
+  saveCity: (options?: { forExit?: boolean }) => Promise<boolean>;
   loadSavedCity: (cityId: string) => boolean;
   deleteSavedCity: (cityId: string) => void;
   renameSavedCity: (cityId: string, newName: string) => void;
 };
 
 const GameContext = createContext<GameContextValue | null>(null);
+
+type UndoEntry = Pick<GameState, 'grid' | 'freeBuildings' | 'waterBodies' | 'roadNet' | 'districts' | 'stats' | 'services' | 'inventory'> & {
+  label: string;
+  districtsOnly: boolean;
+};
+
+function undoEntry(state: GameState, label: string, districtsOnly = false): UndoEntry {
+  const { grid, waterBodies, roadNet, districts, stats, services, inventory } = state;
+  return { label, grid, freeBuildings: state.freeBuildings, waterBodies, roadNet, districts, stats, services, inventory, districtsOnly };
+}
+
+function restoreEntry(state: GameState, entry: UndoEntry): GameState {
+  // 撤销地名和范围不影响已推进的模拟，也不清除在途行程。
+  if (entry.districtsOnly) return syncCommunities({ ...state, districts: entry.districts });
+  const { grid, waterBodies, roadNet, districts, stats, services } = entry;
+  return {
+    ...state, grid, freeBuildings: entry.freeBuildings, waterBodies, roadNet, districts, stats, services,
+    inventory: undoInventory(state.inventory, entry.inventory, grid),
+    trips: [], roadStates: {}, devQueue: [], gameVersion: (state.gameVersion ?? 0) + 1,
+  };
+}
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
@@ -182,6 +249,16 @@ const toolBuildingMap: Partial<Record<Tool, BuildingType>> = {
   garage_ramp: 'garage_ramp',
   rail: 'rail',
   hsr: 'rail',
+  // 高架层工具：building 仅用于通过「是否可放置」的前置判断，实际落位由 placeBuilding 内的 placeElevated 处理
+  rail_elevated: 'rail',
+  hsr_elevated: 'rail',
+  elevated_highway: 'highway',
+  elevated_avenue: 'avenue',
+  elevated_road: 'road',
+  ramp_up: 'road_ramp',
+  ramp_down: 'road_ramp',
+  rail_station_elevated: 'rail_station',
+  hsr_station_elevated: 'grand_rail_terminal',
   rail_station: 'rail_station',
   tree: 'tree',
   police_station: 'police_station',
@@ -294,20 +371,29 @@ const TOOL_ACTION_LABEL: Partial<Record<Tool, string>> = {
   avenue: '铺设林荫大道',
   cobblestone_road: '铺设鹅卵石路',
   dirt_road: '铺设泥土路',
-  road_ramp: '铺设匝道',
+  road_ramp: '铺设地面匝道',
   community_road: '铺设小区车行道',
   community_path: '铺设宅间步道',
   fire_lane: '铺设消防通道',
   garage_ramp: '铺设地库坡道',
   rail: '铺设铁路',
   hsr: '铺设高铁轨道',
+  rail_elevated: '架设高架铁路',
+  hsr_elevated: '架设高架高铁',
+  elevated_highway: '架设高架高速',
+  elevated_avenue: '架设高架大道',
+  elevated_road: '架设高架道路',
+  ramp_up: '架设上匝道',
+  ramp_down: '架设下匝道',
+  rail_station_elevated: '架设高架车站',
+  hsr_station_elevated: '架设高架高铁站',
   subway: '铺设地铁',
   tree: '种植树木',
   zone_residential: '划定住宅区',
   zone_commercial: '划定商业区',
   zone_industrial: '划定工业区',
   zone_dezone: '取消分区',
-  zone_water: '填海造陆',
+  zone_water: '开挖水域',
   zone_land: '填湖造地',
 };
 
@@ -346,94 +432,8 @@ function loadGameState(): GameState | null {
           parsed.stats &&
           parsed.stats.money !== undefined &&
           parsed.stats.population !== undefined) {
-        // Migrate park_medium to park_large
-        if (parsed.grid) {
-          for (let y = 0; y < parsed.grid.length; y++) {
-            for (let x = 0; x < parsed.grid[y].length; x++) {
-              if (parsed.grid[y][x]?.building?.type === 'park_medium') {
-                parsed.grid[y][x].building.type = 'park_large';
-              }
-            }
-          }
-        }
-        // Migrate selectedTool if it's park_medium
-        if (parsed.selectedTool === 'park_medium') {
-          parsed.selectedTool = 'park_large';
-        }
-        // Ensure adjacentCities and waterBodies exist for backward compatibility
-        if (!parsed.adjacentCities) {
-          parsed.adjacentCities = [];
-        }
-        // Migrate adjacentCities to have 'discovered' property
-        for (const city of parsed.adjacentCities) {
-          if (city.discovered === undefined) {
-            // Old cities that exist are implicitly discovered (they were visible in the old system)
-            city.discovered = true;
-          }
-        }
-        if (!parsed.waterBodies) {
-          parsed.waterBodies = [];
-        }
-        // Ensure cities exists for multi-city support
-        if (!parsed.cities) {
-          // Create a default city covering the entire map
-          parsed.cities = [{
-            id: parsed.id || 'default-city',
-            name: parsed.cityName || 'City',
-            bounds: {
-              minX: 0,
-              minY: 0,
-              maxX: (parsed.gridSize || 50) - 1,
-              maxY: (parsed.gridSize || 50) - 1,
-            },
-            economy: {
-              population: parsed.stats?.population || 0,
-              jobs: parsed.stats?.jobs || 0,
-              income: parsed.stats?.income || 0,
-              expenses: parsed.stats?.expenses || 0,
-              happiness: parsed.stats?.happiness || 50,
-              lastCalculated: 0,
-            },
-            color: '#3b82f6',
-          }];
-        }
-        // Ensure hour exists for day/night cycle
-        if (parsed.hour === undefined) {
-          parsed.hour = 12; // Default to noon
-        }
-        // Ensure effectiveTaxRate exists for lagging tax effect
-        if (parsed.effectiveTaxRate === undefined) {
-          parsed.effectiveTaxRate = parsed.taxRate ?? 9; // Start at current tax rate
-        }
-        // Migrate constructionProgress for existing buildings (they're already built)
-        if (parsed.grid) {
-          for (let y = 0; y < parsed.grid.length; y++) {
-            for (let x = 0; x < parsed.grid[y].length; x++) {
-              if (parsed.grid[y][x]?.building && parsed.grid[y][x].building.constructionProgress === undefined) {
-                parsed.grid[y][x].building.constructionProgress = 100; // Existing buildings are complete
-              }
-              // Migrate abandoned property for existing buildings (they're not abandoned)
-              if (parsed.grid[y][x]?.building && parsed.grid[y][x].building.abandoned === undefined) {
-                parsed.grid[y][x].building.abandoned = false;
-              }
-            }
-          }
-        }
-        // Ensure gameVersion exists for backward compatibility
-        if (parsed.gameVersion === undefined) {
-          parsed.gameVersion = 0;
-        }
-        // Migrate to include UUID if missing
-        if (!parsed.id) {
-          parsed.id = generateUUID();
-        }
-        // 无限金币：旧存档读入时把资金固定为无限
-        parsed.stats.money = INFINITE_MONEY;
-        // 起始年份迁移：旧存档早于 START_YEAR 的统一推进到起始年份
-        if (typeof parsed.year !== 'number' || parsed.year < START_YEAR) {
-          parsed.year = START_YEAR;
-        }
-        return migrateGameState(parsed) as GameState;
+        readLocalCitizenFeed(STORAGE_KEY, parsed);
+        return migrateCitySave(parsed);
       } else {
         saveRemove(STORAGE_KEY);
       }
@@ -465,7 +465,7 @@ function optimizeStateForSave(state: GameState): GameState {
   if (optimized.history && optimized.history.length > 50) {
     optimized.history = optimized.history.slice(-50);
   }
-  
+
   return optimized;
 }
 
@@ -506,8 +506,8 @@ async function saveGameStateAsync(state: GameState): Promise<void> {
   
   try {
     const revision = ++currentSaveRevision;
-    const optimizedState = optimizeStateForSave(state);
-    const compressed = await serializeAndCompressAsync(optimizedState, { chunkGrid: true });
+    const save = prepareCitySave(optimizeStateForSave(state));
+    const compressed = await serializeAndCompressAsync(save.snapshot, { chunkGrid: true });
     if (revision !== currentSaveRevision) return;
     
     // Check size limit
@@ -518,13 +518,13 @@ async function saveGameStateAsync(state: GameState): Promise<void> {
     
     // Write only the latest snapshot to localStorage and the sync queue.
     try {
-      saveSet(STORAGE_KEY, compressed);
+      save.write(STORAGE_KEY, compressed);
     } catch (quotaError) {
       if (quotaError instanceof DOMException && (quotaError.code === 22 || quotaError.code === 1014)) {
         console.warn('localStorage quota exceeded, trying to free space...');
         tryFreeLocalStorageSpace();
         try {
-          saveSet(STORAGE_KEY, compressed);
+          save.write(STORAGE_KEY, compressed);
         } catch {
           console.error('localStorage still full after cleanup');
         }
@@ -626,8 +626,9 @@ function saveRoadMaterial(material: RoadMaterial): void {
 function saveCityForRestore(state: GameState): void {
   if (typeof window === 'undefined') return;
   try {
+    const save = prepareCitySave(state);
     const savedData = {
-      state: state,
+      state: save.snapshot,
       info: {
         cityName: state.cityName,
         population: state.stats.population,
@@ -636,7 +637,7 @@ function saveCityForRestore(state: GameState): void {
       },
     };
     const compressed = compressToUTF16(JSON.stringify(savedData));
-    saveSet(SAVED_CITY_STORAGE_KEY, compressed);
+    save.write(SAVED_CITY_STORAGE_KEY, compressed);
   } catch (e) {
     console.error('Failed to save city for restore:', e);
   }
@@ -691,7 +692,9 @@ function loadSavedCityState(): GameState | null {
       const parsed = decompressSavedCity(saved);
       if (parsed?.state && parsed.state.grid && parsed.state.gridSize && parsed.state.stats) {
         parsed.state.stats.money = INFINITE_MONEY; // 无限金币
-        return parsed.state as GameState;
+        ensureCitySaveId(parsed.state);
+        readLocalCitizenFeed(SAVED_CITY_STORAGE_KEY, parsed.state);
+        return migrateGameState(parsed.state) as GameState;
       }
     }
   } catch (e) {
@@ -708,19 +711,6 @@ function clearSavedCityStorage(): void {
   } catch (e) {
     console.error('Failed to clear saved city:', e);
   }
-}
-
-// Generate a UUID v4
-function generateUUID(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  // Fallback for older environments
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = Math.random() * 16 | 0;
-    const v = c === 'x' ? r : (r & 0x3 | 0x8);
-    return v.toString(16);
-  });
 }
 
 // Load saved cities index from localStorage
@@ -753,31 +743,24 @@ function saveSavedCitiesIndex(cities: SavedCityMeta[]): void {
 
 // Save a city state to localStorage with compression
 // PERF: Uses Web Worker for BOTH serialization and compression - no main thread blocking!
-async function saveCityStateAsync(cityId: string, state: GameState): Promise<void> {
-  if (typeof window === 'undefined') return;
-  
+async function saveCityState(cityId: string, state: GameState, forExit = false): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
   try {
-    // Both JSON.stringify and compression happen in the worker
-    const compressed = await serializeAndCompressAsync(state);
-    
-    if (compressed.length > 5 * 1024 * 1024) {
-      console.error('Compressed city state too large to save');
-      return;
+    const save = prepareCitySave(state);
+    const compressed = await serializeAndCompressAsync(save.snapshot, { chunkGrid: true });
+    if (compressed.length > 5 * 1024 * 1024) return false;
+    if (!save.write(SAVED_CITY_PREFIX + cityId, compressed)) return false;
+    if (forExit) {
+      // The lobby reads the autosave immediately. Don't let an older background
+      // compression finish later and replace this explicit save.
+      currentSaveRevision++;
+      save.write(STORAGE_KEY, compressed);
     }
-    
-    saveSet(SAVED_CITY_PREFIX + cityId, compressed);
+    return true;
   } catch (e) {
-    if (e instanceof DOMException && (e.code === 22 || e.code === 1014)) {
-      console.error('localStorage quota exceeded');
-    } else {
-      console.error('Failed to save city state:', e);
-    }
+    console.error('Failed to save city state:', e);
+    return false;
   }
-}
-
-// Wrapper for compatibility
-function saveCityState(cityId: string, state: GameState): void {
-  saveCityStateAsync(cityId, state);
 }
 
 // Load a saved city state from localStorage (supports compressed and legacy formats)
@@ -805,6 +788,8 @@ function loadCityState(cityId: string): GameState | null {
       const parsed = JSON.parse(jsonString);
       if (parsed && parsed.grid && parsed.gridSize && parsed.stats) {
         parsed.stats.money = INFINITE_MONEY; // 无限金币
+        ensureCitySaveId(parsed, cityId);
+        readLocalCitizenFeed(SAVED_CITY_PREFIX + cityId, parsed);
         return migrateGameState(parsed) as GameState;
       }
     }
@@ -824,9 +809,16 @@ function deleteCityState(cityId: string): void {
   }
 }
 
-export function GameProvider({ children, startFresh = false }: { children: React.ReactNode; startFresh?: boolean }) {
+export function GameProvider({ children, startFresh = false, initialCity }: {
+  children: React.ReactNode; startFresh?: boolean; initialCity?: GameState;
+}) {
   // Start with a default state, we'll load from localStorage after mount (unless startFresh is true)
-  const [state, setState] = useState<GameState>(() => createInitialGameState(DEFAULT_GRID_SIZE, '我的城市'));
+  const [state, setState] = useState<GameState>(() => initialCity
+    ? syncCommunities(initialCity) : createInitialGameState(DEFAULT_GRID_SIZE, '我的城市', 'hills'));
+  bindFreeBuildings(state.grid, state.freeBuildings);
+  const multiplayer = useMultiplayerOptional();
+  // 撤销会恢复整张网格，不能用一人的本地快照覆盖其他在线玩家的施工。
+  const sharedEditing = (multiplayer?.players.length ?? 0) > 1;
   
   const [hasExistingGame, setHasExistingGame] = useState(false);
   const [isStateReady, setIsStateReady] = useState(false);
@@ -836,8 +828,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const hasLoadedRef = useRef(false);
   
   // Callback for multiplayer action broadcast
-  const placeCallbackRef = useRef<((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null>(null);
-  const bridgeCallbackRef = useRef<((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' | 'hsr' }) => void) | null>(null);
+  const placeCallbackRef = useRef<PlaceCallback | null>(null);
+  const roadCallbackRef = useRef<((action: RoadAction) => void) | null>(null);
+  const bridgeCallbackRef = useRef<TrackCallback | null>(null);
   
   // 当前画笔风格（新放置的建筑用它；每个建筑自身也可单独换风格）
   const [currentStyleId, setCurrentStyleId] = useState<string>(DEFAULT_BUILDING_STYLE_ID);
@@ -914,19 +907,42 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const stateChangedRef = useRef(false);
   const latestStateRef = useRef(state);
 
+  const commitCare = useCallback((healthcare: Healthcare) => {
+    const current = latestStateRef.current;
+    if (healthcare === current.healthcare) return;
+    latestStateRef.current = { ...current, healthcare };
+    stateChangedRef.current = true;
+    setState(prev => prev.id === current.id && prev.gameVersion === current.gameVersion &&
+      prev.healthcare === current.healthcare ? { ...prev, healthcare } : prev);
+  }, []);
+
+  const requestCare = useCallback((x: number, y: number, slot: number) => {
+    const current = latestStateRef.current;
+    const tile = siteTile(current.grid, x, y);
+    if (!tile) return '住址已变更';
+    const result = reportIllness(current, tile, slot);
+    if (typeof result === 'string') return result;
+    commitCare(result);
+  }, [commitCare]);
+
+  // 同一帧的后续顾客必须立即看到前一笔扣减。React 批处理期间只合并库存字段，
+  // 不覆盖排队中的地图编辑、暂停等操作。
+  const checkout = useCallback<Checkout>((request) => {
+    const current = latestStateRef.current;
+    const { inventory, receipt } = purchase(current, request);
+    if (inventory !== current.inventory) {
+      latestStateRef.current = { ...current, inventory };
+      stateChangedRef.current = true;
+      setState(prev => prev.id === current.id && prev.inventory === current.inventory
+        ? { ...prev, inventory } : prev);
+    }
+    return receipt;
+  }, []);
+
   // ---------- 撤销栈（保留最近 30 步，结构性共享旧 grid 引用，成本仅一个指针） ----------
-  interface UndoEntry {
-    label: string;
-    grid: GameState['grid'];
-    stats?: GameState['stats'];
-    services?: GameState['services'];
-  }
-  interface UndoTransaction {
-    label: string;
-    grid: GameState['grid'];
-    stats: GameState['stats'];
-    services: GameState['services'];
+  interface UndoTransaction extends UndoEntry {
     dirty: boolean;
+    refreshCommunities?: boolean;
   }
   const undoStackRef = useRef<UndoEntry[]>([]);
   const redoStackRef = useRef<UndoEntry[]>([]);
@@ -961,45 +977,48 @@ export function GameProvider({ children, startFresh = false }: { children: React
     }, 0);
   }, []);
 
+  const clearUndoHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    undoTransactionRef.current = null;
+    scheduleUndoMetaSync();
+  }, [scheduleUndoMetaSync]);
+
+  // 撤销快照仅适用于同一城市、同一坐标系。扩缩地图后旧网格已失效。
+  useIsomorphicLayoutEffect(clearUndoHistory, [state.id, state.gridSize, sharedEditing, clearUndoHistory]);
+
   /** 在状态即将变化前记录撤销快照（可在 setState updater 内调用，带 StrictMode 去重） */
-  const recordUndoSnapshot = useCallback((prev: GameState, label: string) => {
+  const recordUndoSnapshot = useCallback((prev: GameState, label: string, districtsOnly = false) => {
+    if (sharedEditing) return;
     const tx = undoTransactionRef.current;
     if (tx) {
       if (!tx.dirty) {
         tx.dirty = true;
-        tx.grid = prev.grid;
-        tx.stats = prev.stats;
-        tx.services = prev.services;
-        if (label) tx.label = label;
+        Object.assign(tx, undoEntry(prev, label || tx.label, districtsOnly));
       }
       return;
     }
     const stack = undoStackRef.current;
     const top = stack[stack.length - 1];
-    // StrictMode 开发模式下 updater 可能被调用两次：同一 prev.grid 不重复入栈
-    if (top && top.grid === prev.grid) return;
-    stack.push({ label, grid: prev.grid, stats: prev.stats, services: prev.services });
+    // StrictMode 下同一快照不重复入栈。仅地名改变时仍共享原网格。
+    if (top && top.grid === prev.grid && top.roadNet === prev.roadNet && top.districts === prev.districts) return;
+    stack.push(undoEntry(prev, label, districtsOnly));
     while (stack.length > 30) stack.shift();
     // 新操作会切断"重做"分支
     redoStackRef.current = [];
     scheduleUndoMetaSync();
-  }, [scheduleUndoMetaSync]);
+  }, [scheduleUndoMetaSync, sharedEditing]);
 
   const beginUndoTransaction = useCallback((label: string) => {
     if (undoTransactionRef.current) return;
-    const cur = latestStateRef.current;
-    undoTransactionRef.current = {
-      label,
-      grid: cur.grid,
-      stats: cur.stats,
-      services: cur.services,
-      dirty: false,
-    };
+    undoTransactionRef.current = { ...undoEntry(latestStateRef.current, label), dirty: false };
   }, []);
 
   const endUndoTransaction = useCallback(() => {
     const tx = undoTransactionRef.current;
     if (!tx) return;
+    // React 按顺序执行更新。等一整笔的围墙都放完才识别一次，避免每格都扫描地图。
+    if (tx.refreshCommunities) setState(syncCommunities);
     // 同一事件里排队的 setState updater 会在事件返回后才执行；延后一拍再提交，
     // 保证本次拖拽/框选的所有 placeAtTile 都已通过 recordUndoSnapshot 标记过 dirty。
     setTimeout(() => {
@@ -1007,7 +1026,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
       undoTransactionRef.current = null;
       if (!tx.dirty) return;
       const stack = undoStackRef.current;
-      stack.push({ label: tx.label, grid: tx.grid, stats: tx.stats, services: tx.services });
+      stack.push(tx);
       while (stack.length > 30) stack.shift();
       // 新操作会切断"重做"分支
       redoStackRef.current = [];
@@ -1023,23 +1042,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
     // 把"当前状态"压入重做栈，以便重做回到撤销前
     const current = latestStateRef.current;
     const redoStack = redoStackRef.current;
-    redoStack.push({
-      label: entry.label,
-      grid: current.grid,
-      stats: current.stats,
-      services: current.services,
-    });
+    redoStack.push(undoEntry(current, entry.label, entry.districtsOnly));
     while (redoStack.length > 30) redoStack.shift();
-    setState((prev) => ({
-      ...prev,
-      grid: entry.grid,
-      stats: entry.stats ?? prev.stats,
-      services: entry.services ?? prev.services,
-      trips: [],
-      roadStates: {},
-      devQueue: [],
-      gameVersion: (prev.gameVersion ?? 0) + 1,
-    }));
+    setState(prev => restoreEntry(prev, entry));
     scheduleUndoMetaSync();
     return true;
   }, [scheduleUndoMetaSync]);
@@ -1052,23 +1057,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
     // 把"当前状态"压回撤销栈，重做之后仍可撤销
     const current = latestStateRef.current;
     const undoStack = undoStackRef.current;
-    undoStack.push({
-      label: entry.label,
-      grid: current.grid,
-      stats: current.stats,
-      services: current.services,
-    });
+    undoStack.push(undoEntry(current, entry.label, entry.districtsOnly));
     while (undoStack.length > 30) undoStack.shift();
-    setState((prev) => ({
-      ...prev,
-      grid: entry.grid,
-      stats: entry.stats ?? prev.stats,
-      services: entry.services ?? prev.services,
-      trips: [],
-      roadStates: {},
-      devQueue: [],
-      gameVersion: (prev.gameVersion ?? 0) + 1,
-    }));
+    setState(prev => restoreEntry(prev, entry));
     scheduleUndoMetaSync();
     return true;
   }, [scheduleUndoMetaSync]);
@@ -1171,12 +1162,49 @@ export function GameProvider({ children, startFresh = false }: { children: React
     setState((prev) => ({ ...prev, selectedTool: tool, activePanel: 'none' }));
   }, []);
 
+  const setTerrainBrush = useCallback((radius: number) => {
+    setState(prev => ({ ...prev, terrainBrush: clamp(Math.round(radius), 0, 2) }));
+  }, []);
+
+  // 一笔一次提交。联机重放沿用发起人的笔刷，不改变本地玩家当前工具。
+  const applyTerrainPath = useCallback((path: TileCoord[], remote?: Extract<RoadAction, { type: 'terrain' }>) => {
+    const snapshot = latestStateRef.current;
+    if (remote && remote.gridSize !== snapshot.gridSize) return;
+    const tool = remote?.tool ?? snapshot.selectedTool;
+    const brush = remote?.brush ?? snapshot.terrainBrush ?? 0;
+    if (!Array.isArray(path) || !path.length || path.length > snapshot.gridSize ** 2 ||
+        !Number.isInteger(brush) || brush < 0 || brush > 2 ||
+        !path.every(p => p && Number.isInteger(p.x) && Number.isInteger(p.y) && snapshot.grid[p.y]?.[p.x])) return;
+    if (!isTerrainTool(tool) && !isTerrainRouteTool(tool)) return;
+    const edit = (prev: GameState) => {
+      if (prev.id !== snapshot.id || prev.gridSize !== snapshot.gridSize) return prev;
+      if (isTerrainRouteTool(tool)) return applyTerrainRoute(prev, tool, path);
+      const source = brush === (prev.terrainBrush ?? 0) ? prev : { ...prev, terrainBrush: brush };
+      const next = applyTerrainEdit(source, tool, path);
+      if (source === next) return prev;
+      return source === prev ? next : { ...next, terrainBrush: prev.terrainBrush };
+    };
+    const candidate = !remote ? edit(snapshot) : null;
+    if (candidate === snapshot) return;
+    setState(prev => {
+      const next = prev === snapshot && candidate ? candidate : edit(prev);
+      if (next !== prev && !remote) recordUndoSnapshot(prev,
+        tool === 'terrain_bridge' ? '架设跨谷桥' : tool === 'terrain_tunnel' ? '开凿隧道' : '编辑地形');
+      return next !== prev && prev.districts?.length ? syncCommunities(next) : next;
+    });
+    if (!remote) roadCallbackRef.current?.({ type: 'terrain', path, tool, brush, gridSize: snapshot.gridSize });
+  }, [recordUndoSnapshot]);
+
   const setSpeed = useCallback((speed: 0 | 1 | 2 | 3) => {
     setState((prev) => ({ ...prev, speed }));
   }, []);
 
   const setTaxRate = useCallback((rate: number) => {
     setState((prev) => ({ ...prev, taxRate: clamp(rate, 0, 100) }));
+  }, []);
+
+  const interactWithPost = useCallback((post: CitizenPost, action: MayorAction) => {
+    setState(prev => applyMayorAction(prev, post, action));
   }, []);
 
   const setActivePanel = useCallback(
@@ -1205,8 +1233,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
     if (!zone) return;
     setState((prev) => {
       const next = placeZoneArea(prev, start, end, zone, TOOL_INFO[tool].cost);
-      if (next !== prev) recordUndoSnapshot(prev, TOOL_ACTION_LABEL[tool] ?? '划定分区');
-      return next;
+      if (next === prev) return prev;
+      recordUndoSnapshot(prev, TOOL_ACTION_LABEL[tool] ?? '划定分区');
+      return syncCommunities(next);
     });
 
     // 联机仍按原顺序交给已有的 placeBatch 缓冲，避免在 React updater 内重复广播。
@@ -1220,26 +1249,41 @@ export function GameProvider({ children, startFresh = false }: { children: React
     }
   }, [recordUndoSnapshot]);
 
-  const placeAtTile = useCallback((x: number, y: number, isRemote = false, styleOverride?: string, toolOverride?: Tool) => {
+  const pendingRemoteScan = useRef(false);
+  const placeAtTile = useCallback((
+    x: number, y: number, isRemote = false, styleOverride?: string, toolOverride?: Tool,
+    orientationOverride?: DecorOrientation, streetAim?: Placement['streetAim'], freeLot?: Placement['freeLot'],
+  ) => {
     // For multiplayer broadcast, we need to capture the tool synchronously
     // before React batches the setState. We read from the latest state ref.
     // The 3D palette can place a building without changing the map's active tool.
-    const currentTool = toolOverride ?? latestStateRef.current.selectedTool;
+    const snapshot = latestStateRef.current;
+    const currentTool = toolOverride ?? snapshot.selectedTool;
     const capturedStyleId = normalizeBuildingStyleId(styleOverride ?? currentStyleIdRef.current);
+    // 门柱方向影响围墙是否闭合，联机回放不能使用本地玩家当前画笔。
+    const orientation = isRemote ? orientationOverride : placementOrientationRef.current;
+    if (orientation !== undefined && orientation !== 0 && orientation !== 1) return;
+    const buildingType = toolBuildingMap[currentTool];
+    const deferRefresh = isRemote || !!undoTransactionRef.current;
+    // 普通建筑也可能覆盖最后一格住宅用地，多格建筑还可能跨越选中格。
+    const refresh = currentTool === 'bulldoze' || currentTool === 'zone_water' || !!toolZoneMap[currentTool] ||
+      (buildingType && (isCommunityFeature(buildingType) || snapshot.districts?.some(d => d.kind === 'community')));
+    if (refresh && !isRemote && undoTransactionRef.current) undoTransactionRef.current.refreshCommunities = true;
     
     setState((prev) => {
       const tool = toolOverride ?? prev.selectedTool;
       if (tool === 'select') return prev;
 
       const info = TOOL_INFO[tool];
-      const tile = prev.grid[y]?.[x];
+      const tile = freeLot ? prev.grid[Math.round(freeLot[1])]?.[Math.round(freeLot[0])]
+        : tool === 'bulldoze' ? siteTile(prev.grid, x, y) : prev.grid[y]?.[x];
 
       if (!tile) return prev;
 
       const commit = (nextState: GameState, overrideLabel?: string): GameState => {
         if (nextState === prev) return prev;
         if (!isRemote) recordUndoSnapshot(prev, overrideLabel ?? TOOL_ACTION_LABEL[tool] ?? (isFenceType(tool) ? '修筑围栏' : '城市编辑'));
-        return nextState;
+        return refresh && !deferRefresh ? syncCommunities(nextState) : nextState;
       };
 
       // Clicking an existing one-way road with the same tool flips its direction for free.
@@ -1247,18 +1291,20 @@ export function GameProvider({ children, startFresh = false }: { children: React
       const cost = isOneWayToggle ? 0 : (info?.cost ?? 0);
 
       if (isOneWayToggle) {
+        if (tile.building.roadDirection) return commit(reverseRoadBridge(prev, x, y), '切换单行道方向');
+        if (tile.roadEdgeId) return commit(reverseOneWayRoad(prev, tile.roadEdgeId), '切换单行道方向');
         const newGrid = prev.grid.map(row => row.map(t => ({
           ...t,
           building: { ...t.building },
         })));
         newGrid[y][x].building.flipped = !newGrid[y][x].building.flipped;
-        return commit({ ...prev, grid: newGrid }, '切换单行道方向');
+        return commit({ ...prev, grid: copyWorldGrid(prev.grid, newGrid) }, '切换单行道方向');
       }
 
       if (cost > 0 && !canAffordMoney(prev.stats.money, cost)) return prev;
 
       // Prevent wasted spend if nothing would change
-      if (tool === 'bulldoze' && tile.building.type === 'grass' && tile.zone === 'none') {
+      if (tool === 'bulldoze' && tile.building.type === 'grass' && tile.zone === 'none' && !tile.elevated) {
         return prev;
       }
 
@@ -1266,7 +1312,8 @@ export function GameProvider({ children, startFresh = false }: { children: React
       const zone = toolZoneMap[tool];
 
       if (zone && tile.zone === zone) return prev;
-      if (building && tile.building.type === building) return prev;
+      // 高架层工具与地面建筑并存（例如高架路架在普通道路上方），不能按「地面已是同类建筑」提前判空
+      if (building && !freeLot && !isElevatedTool(tool) && tile.building.type === building) return prev;
       
       // Handle subway tool separately (underground placement)
       if (tool === 'subway') {
@@ -1297,7 +1344,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
         return commit({
           ...nextState,
           stats: { ...nextState.stats, money: spendMoney(nextState.stats.money, cost) },
-        }, '填海造陆');
+        });
       }
       
       // Handle land terraform tool separately
@@ -1311,7 +1358,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
         return commit({
           ...nextState,
           stats: { ...nextState.stats, money: spendMoney(nextState.stats.money, cost) },
-        }, '填湖造地');
+        });
       }
 
       let nextState: GameState;
@@ -1323,7 +1370,9 @@ export function GameProvider({ children, startFresh = false }: { children: React
       } else if (building) {
         // 以实际使用的工具为准（联机/3D 面板可用 toolOverride 落位，例如 hsr 与 rail 同用 building='rail'）
         const placeState = tool === prev.selectedTool ? prev : { ...prev, selectedTool: tool };
-        nextState = placeBuilding(placeState, x, y, building, null, capturedStyleId, placementOrientationRef.current);
+        const placed = placeBuilding(placeState, x, y, building, null, capturedStyleId, orientation, streetAim, freeLot);
+        if (placed === placeState) return prev;
+        nextState = isRemote && placeState !== prev ? { ...placed, selectedTool: prev.selectedTool } : placed;
       } else {
         return prev;
       }
@@ -1340,12 +1389,91 @@ export function GameProvider({ children, startFresh = false }: { children: React
       return commit(nextState);
     });
     
+    // 联机 placeBatch 一次可带上百格，同批回放结束后只识别一次。
+    if (isRemote && refresh && !pendingRemoteScan.current) {
+      pendingRemoteScan.current = true;
+      queueMicrotask(() => {
+        pendingRemoteScan.current = false;
+        setState(syncCommunities);
+      });
+    }
+
     // Broadcast to multiplayer if this is a local action (not remote)
     // We use the tool captured before setState since React 18 batches async
     if (!isRemote && currentTool !== 'select' && placeCallbackRef.current) {
-      placeCallbackRef.current({ x, y, tool: currentTool, style: capturedStyleId });
+      placeCallbackRef.current({ x, y, tool: currentTool, style: capturedStyleId, orientation, streetAim, freeLot });
     }
   }, [recordUndoSnapshot]);
+
+  // 铺设自由道路（直线 / 二次贝塞尔曲线）：同步校验 → 记撤销快照 → 提交 RoadNet + 回写 Tile
+  const placeFreeRoad = useCallback((draft: FreeRoadDraft, isRemote = false): { ok: boolean; reason?: string } => {
+    const cur = latestStateRef.current;
+    const check = planRoadBridge(cur, draft) ?? validateFreeRoadDraft(cur, draft);
+    if (!check.ok) {
+      return { ok: false, reason: check.reason };
+    }
+    if (check.cost > 0 && !canAffordMoney(cur.stats.money, check.cost)) {
+      return { ok: false, reason: '资金不足' };
+    }
+    setState((prev) => {
+      const result = commitRoadBridge(prev, draft) ?? commitFreeRoad(prev, draft);
+      if (!result.ok) return prev;
+      if (result.cost > 0 && !canAffordMoney(prev.stats.money, result.cost)) return prev;
+      if (!isRemote) recordUndoSnapshot(prev, result.label);
+      // The canvas picks up the new grid and roadNet together. Keep active
+      // trips running across construction, as for ordinary grid road edits.
+      const next = {
+        ...result.state,
+        stats: {
+          ...result.state.stats,
+          money: spendMoney(result.state.stats.money, result.cost),
+        },
+      };
+      return prev.districts?.length ? syncCommunities(next) : next;
+    });
+    if (!isRemote) roadCallbackRef.current?.({ type: 'drawRoad', draft: check.norm });
+    return { ok: true };
+  }, [recordUndoSnapshot]);
+
+  const placeFreeFence = useCallback((draft: FreeFenceDraft, isRemote = false) => {
+    const cur = latestStateRef.current;
+    const candidate = commitFreeFence(cur, draft);
+    if (!candidate.ok) return candidate;
+    setState(prev => {
+      if (prev.id !== cur.id || prev.gridSize !== cur.gridSize) return prev;
+      const result = prev === cur ? candidate : commitFreeFence(prev, draft);
+      if (!result.ok) return prev;
+      if (!isRemote) recordUndoSnapshot(prev, '修筑围栏');
+      return result.state;
+    });
+    if (!isRemote) roadCallbackRef.current?.({ type: 'drawFence', draft, gridSize: cur.gridSize });
+    return { ok: true };
+  }, [recordUndoSnapshot]);
+
+  const setRoadName = useCallback((target: RoadNameTarget, name: string, isRemote = false) => {
+    setState(prev => {
+      const next = renameRoad(prev, target, name);
+      if (next !== prev && !isRemote) recordUndoSnapshot(prev, '修改道路名称');
+      return next;
+    });
+    if (!isRemote) roadCallbackRef.current?.({ type: 'nameRoad', target, name: normalizeRoadName(name) });
+  }, [recordUndoSnapshot]);
+
+  const editDistrict = useCallback((edit: DistrictEdit, isRemote = false) => {
+    setState(prev => {
+      const next = applyDistrictEdit(prev, edit);
+      if (next !== prev && !isRemote) {
+        const label = edit.type === 'rename' ? '修改地名' : edit.type === 'remove' ? '删除城区' : '划定城区';
+        recordUndoSnapshot(prev, label, true);
+      }
+      return next;
+    });
+    if (!isRemote) roadCallbackRef.current?.({ type: 'editDistrict', edit, gridSize: latestStateRef.current.gridSize });
+  }, [recordUndoSnapshot]);
+
+  const setRoadCallback = useCallback((callback: ((action: RoadAction) => void) | null) => {
+    roadCallbackRef.current = callback;
+  }, []);
 
   const upgradeServiceBuildingHandler = useCallback((x: number, y: number) => {
     let upgradeSucceeded = false;
@@ -1361,17 +1489,20 @@ export function GameProvider({ children, startFresh = false }: { children: React
     return upgradeSucceeded;
   }, [recordUndoSnapshot]);
 
-  // Called after a road/rail drag operation to create bridges for water crossings
-  const finishTrackDrag = useCallback((pathTiles: { x: number; y: number }[], trackType: 'road' | 'rail' | 'hsr', isRemote = false) => {
+  // 桥梁和高架按整条路径提交，联机也只重放一次。
+  const finishTrackDrag = useCallback((pathTiles: TileCoord[], trackType: TrackType, isRemote = false) => {
     setState((prev) => {
-      const nextState = createBridgesOnPath(prev, pathTiles, trackType);
+      const nextState = isElevatedRoadTool(trackType)
+        ? buildElevatedRoad(prev, pathTiles, trackType)
+        : createBridgesOnPath(prev, pathTiles, trackType);
       if (nextState !== prev && !isRemote) {
         recordUndoSnapshot(
           prev,
+          isElevatedRoadTool(trackType) ? TOOL_ACTION_LABEL[trackType] ?? '架设高架道路' :
           trackType === 'hsr' ? '架设高铁高架桥' : trackType === 'rail' ? '架设铁路桥' : '架设道路桥'
         );
       }
-      return nextState;
+      return nextState !== prev && prev.districts?.length ? syncCommunities(nextState) : nextState;
     });
     
     // Broadcast to multiplayer if this is a local action (not remote)
@@ -1390,10 +1521,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
       const result = applyBlueprintToState(prev, bp, x, y);
       if (!result.ok) return prev;
       recordUndoSnapshot(prev, `放置蓝图「${bp.name}」`);
-      return {
+      return syncCommunities({
         ...result.state,
         gameVersion: (prev.gameVersion ?? 0) + 1,
-      };
+      });
     });
     return { ok: true };
   }, [recordUndoSnapshot]);
@@ -1539,6 +1670,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
         hour: clock.hour,
         clock,
         trips: [],
+        inventory: reconcileInventory(prev.inventory, prev.grid, []),
       };
     });
   }, []);
@@ -1547,11 +1679,11 @@ export function GameProvider({ children, startFresh = false }: { children: React
     setDuskLock((prev) => !prev);
   }, []);
   
-  const setPlaceCallback = useCallback((callback: ((args: { x: number; y: number; tool: Tool; style?: string }) => void) | null) => {
+  const setPlaceCallback = useCallback((callback: PlaceCallback | null) => {
     placeCallbackRef.current = callback;
   }, []);
 
-  const setBridgeCallback = useCallback((callback: ((args: { pathTiles: { x: number; y: number }[]; trackType: 'road' | 'rail' | 'hsr' }) => void) | null) => {
+  const setBridgeCallback = useCallback((callback: TrackCallback | null) => {
     bridgeCallbackRef.current = callback;
   }, []);
 
@@ -1566,7 +1698,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
   // 修改某一栋已有建筑的风格（单栋换肤，可撤销）
   const setBuildingStyle = useCallback((x: number, y: number, styleId: string) => {
     setState((prev) => {
-      const tile = prev.grid[y]?.[x];
+      const tile = siteTile(prev.grid, x, y);
       if (!tile) return prev;
       const buildingType = tile.building.type;
       if (!supportsBuildingStyle(buildingType)) return prev;
@@ -1575,6 +1707,11 @@ export function GameProvider({ children, startFresh = false }: { children: React
       if (current === normalized) return prev;
 
       recordUndoSnapshot(prev, '更换建筑风格');
+      const entity = freeBuildingAt(prev.grid, x, y);
+      if (entity && prev.freeBuildings) {
+        const buildings = prev.freeBuildings.map(b => b.id === entity.id ? { ...b, style: normalized || undefined } : b);
+        return withFreeBuildings({ ...prev, gameVersion: prev.gameVersion + 1 }, buildings);
+      }
       const newGrid = prev.grid.map((row, rowIndex) => {
         if (rowIndex !== y) return row;
         return row.map((t, colIndex) => {
@@ -1590,7 +1727,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
       });
       return {
         ...prev,
-        grid: newGrid,
+        grid: copyWorldGrid(prev.grid, newGrid),
         gameVersion: (prev.gameVersion ?? 0) + 1,
       };
     });
@@ -1609,13 +1746,14 @@ export function GameProvider({ children, startFresh = false }: { children: React
   }, []);
 
   // 修改单栋朝向敏感设施的朝向（可撤销）
-  const setBuildingOrientation = useCallback((x: number, y: number, orientation: DecorOrientation) => {
+  const setBuildingOrientation = useCallback((x: number, y: number, orientation: DecorOrientation, isRemote = false) => {
+    if (orientation !== 0 && orientation !== 1) return;
     setState((prev) => {
       const tile = prev.grid[y]?.[x];
-      if (!tile || !isOrientedDecorType(tile.building.type)) return prev;
+      if (!tile || tile.building.fencePaths || !isOrientedDecorType(tile.building.type)) return prev;
       if (tile.building.orientation === orientation) return prev;
 
-      recordUndoSnapshot(prev, '调整设施朝向');
+      if (!isRemote) recordUndoSnapshot(prev, '调整设施朝向');
       const newGrid = prev.grid.map((row, rowIndex) => {
         if (rowIndex !== y) return row;
         return row.map((t, colIndex) => {
@@ -1623,11 +1761,14 @@ export function GameProvider({ children, startFresh = false }: { children: React
           return { ...t, building: { ...t.building, orientation } };
         });
       });
-      return {
+      return syncCommunities({
         ...prev,
-        grid: newGrid,
+        grid: copyWorldGrid(prev.grid, newGrid),
         gameVersion: (prev.gameVersion ?? 0) + 1,
-      };
+      });
+    });
+    if (!isRemote) roadCallbackRef.current?.({
+      type: 'orientBuilding', x, y, orientation, gridSize: latestStateRef.current.gridSize,
     });
   }, [recordUndoSnapshot]);
 
@@ -1652,14 +1793,14 @@ export function GameProvider({ children, startFresh = false }: { children: React
         ? 12  // Noon - full daylight
         : 22; // Night time
 
-  const newGame = useCallback((name?: string, size?: number) => {
+  const newGame = useCallback((name?: string, size?: number, preset: TerrainPreset = 'hills') => {
     clearGameState(); // Clear saved state when starting fresh
     undoStackRef.current = [];
     redoStackRef.current = [];
     undoTransactionRef.current = null;
     setUndoMeta({ canUndo: false, label: null, canRedo: false, redoLabel: null });
     setBlueprintStamp(null);
-    const fresh = createInitialGameState(size ?? DEFAULT_GRID_SIZE, name || '我的城市');
+    const fresh = createInitialGameState(size ?? DEFAULT_GRID_SIZE, name || '我的城市', preset);
     // Increment gameVersion from current state to ensure vehicles/entities are cleared
     setState((prev) => ({
       ...fresh,
@@ -1679,6 +1820,8 @@ export function GameProvider({ children, startFresh = false }: { children: React
           parsed.stats &&
           parsed.stats.money !== undefined &&
           parsed.stats.population !== undefined) {
+        // 导入无 ID 的早期存档时立即补齐，首次自动存档就能匹配这座城市的本机记录。
+        ensureCitySaveId(parsed);
         // 无限金币：导入 / 多人同步的状态同样固定为无限
         parsed.stats.money = INFINITE_MONEY;
         // Ensure new fields exist for backward compatibility
@@ -1754,13 +1897,13 @@ export function GameProvider({ children, startFresh = false }: { children: React
     }
   }, []);
 
-  const exportState = useCallback((): string => {
-    return JSON.stringify(state);
-  }, [state]);
+  const importCity = useCallback(async (city: GameState) => {
+    setSavedCities(await importCitySave(city));
+  }, []);
 
   const generateRandomCity = useCallback(() => {
     clearGameState(); // Clear saved state when generating a new city
-    const randomCity = generateRandomAdvancedCity(DEFAULT_GRID_SIZE);
+    const randomCity = generateRandomAdvancedCity(DEFAULT_GRID_SIZE, undefined, latestStateRef.current.terrainPreset ?? 'hills');
     // Increment gameVersion to ensure vehicles/entities are cleared
     setState((prev) => ({
       ...randomCity,
@@ -1769,9 +1912,10 @@ export function GameProvider({ children, startFresh = false }: { children: React
   }, []);
 
   // Expand the city grid by 15 tiles on each side (30x30 total increase)
-  const expandCity = useCallback(() => {
+  const expandGridOnce = useCallback((city: string, size: number) => {
     setState((prev) => {
-      const { grid: newGrid, newSize } = expandGrid(prev.grid, prev.gridSize, 15);
+      if (prev.id !== city || prev.gridSize !== size) return prev;
+      const { grid: newGrid, newSize, terrainSeed, freeBuildings } = expandGrid(prev.grid, prev.gridSize, 15, prev);
       
       // Create new service grids with expanded size (all initialized to 0)
       const createServiceGrid = (): number[][] => {
@@ -1832,10 +1976,17 @@ export function GameProvider({ children, startFresh = false }: { children: React
         return newBoolGrid;
       };
       
-      return {
+      return syncCommunities({
         ...prev,
         grid: newGrid,
+        freeBuildings,
         gridSize: newSize,
+        terrainSeed,
+        waterBodies: terrainWaterBodies(newGrid, prev.terrainPreset, prev.waterBodies, 15),
+        roadNet: shiftRoadNet(prev.roadNet, 15, 15),
+        ...resizeCityData(prev, newSize),
+        ...resizeCitizenData(prev, newSize),
+        citizenNotebook: resizeCitizenNotebook(prev, newSize),
         // Expand all service grids
         services: {
           power: expandBoolGrid(prev.services.power),
@@ -1845,23 +1996,16 @@ export function GameProvider({ children, startFresh = false }: { children: React
           health: expandServiceGrid(prev.services.health),
           education: expandServiceGrid(prev.services.education),
         },
-        // Update bounds
-        bounds: {
-          minX: 0,
-          minY: 0,
-          maxX: newSize - 1,
-          maxY: newSize - 1,
-        },
         // Increment game version to reset vehicles/entities
         gameVersion: (prev.gameVersion ?? 0) + 1,
-      };
+      });
     });
   }, []);
 
   // Shrink the city grid by 15 tiles on each side (30x30 total reduction)
-  const shrinkCity = useCallback((): boolean => {
-    let success = false;
+  const shrinkGridOnce = useCallback((city: string, size: number) => {
     setState((prev) => {
+      if (prev.id !== city || prev.gridSize !== size) return prev;
       const result = shrinkGrid(prev.grid, prev.gridSize, 15);
       
       // If shrink failed (grid too small), return previous state unchanged
@@ -1869,8 +2013,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
         return prev;
       }
       
-      success = true;
-      const { grid: newGrid, newSize } = result;
+      const { grid: newGrid, newSize, freeBuildings } = result;
       
       // Create new service grids with shrunken size
       const createServiceGrid = (): number[][] => {
@@ -1931,10 +2074,18 @@ export function GameProvider({ children, startFresh = false }: { children: React
         return newBoolGrid;
       };
       
-      return {
+      const cropped = cropRoadNetState({
         ...prev,
         grid: newGrid,
+        freeBuildings,
         gridSize: newSize,
+      }, newSize, 15);
+      return syncCommunities({
+        ...cropped,
+        waterBodies: terrainWaterBodies(cropped.grid, prev.terrainPreset, prev.waterBodies, -15),
+        ...resizeCityData(prev, newSize),
+        ...resizeCitizenData(prev, newSize),
+        citizenNotebook: resizeCitizenNotebook(prev, newSize),
         // Shrink all service grids
         services: {
           power: shrinkBoolGrid(prev.services.power),
@@ -1944,19 +2095,26 @@ export function GameProvider({ children, startFresh = false }: { children: React
           health: shrinkServiceGrid(prev.services.health),
           education: shrinkServiceGrid(prev.services.education),
         },
-        // Update bounds
-        bounds: {
-          minX: 0,
-          minY: 0,
-          maxX: newSize - 1,
-          maxY: newSize - 1,
-        },
         // Increment game version to reset vehicles/entities
         gameVersion: (prev.gameVersion ?? 0) + 1,
-      };
+      });
     });
-    return success;
   }, []);
+
+  // 只发送原坐标系和固定的扩缩方向。相同种子可在各端重建外圈，重发不会重复扩图。
+  const resizeCity = useCallback((delta: 30 | -30, remote?: Extract<RoadAction, { type: 'terrainResize' }>) => {
+    const { id: city, gridSize } = latestStateRef.current;
+    if (remote && (remote.city !== city || remote.gridSize !== gridSize)) return false;
+    if ((delta !== 30 && delta !== -30) || gridSize + delta < 20) return false;
+    if (delta === 30) expandGridOnce(city, gridSize);
+    else shrinkGridOnce(city, gridSize);
+    if (!remote) roadCallbackRef.current?.({ type: 'terrainResize', city, gridSize, delta });
+    return true;
+  }, [expandGridOnce, shrinkGridOnce]);
+  const expandCity = useCallback(() => resizeCity(30), [resizeCity]);
+  const shrinkCity = useCallback(() => resizeCity(-30), [resizeCity]);
+  const resizeTerrain = useCallback((action: Extract<RoadAction, { type: 'terrainResize' }>) =>
+    resizeCity(action.delta, action), [resizeCity]);
 
   const addMoney = useCallback((amount: number) => {
     setState((prev) => ({
@@ -2000,13 +2158,14 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const restoreSavedCity = useCallback((): boolean => {
     const savedState = loadSavedCityState();
     if (savedState) {
+      clearUndoHistory();
       skipNextSaveRef.current = true;
       setState(savedState);
       clearSavedCityStorage();
       return true;
     }
     return false;
-  }, []);
+  }, [clearUndoHistory]);
 
   // Get saved city info
   const getSavedCityInfo = useCallback((): SavedCityInfo => {
@@ -2019,55 +2178,37 @@ export function GameProvider({ children, startFresh = false }: { children: React
   }, []);
 
   // Save current city to the multi-save system
-  const saveCity = useCallback(() => {
-    const cityMeta: SavedCityMeta = {
-      id: state.id,
-      cityName: state.cityName,
-      population: state.stats.population,
-      money: state.stats.money,
-      year: state.year,
-      month: state.month,
-      gridSize: state.gridSize,
+  const saveCity = useCallback(async (options?: { forExit?: boolean }) => {
+    const city = latestStateRef.current;
+    if (!await saveCityState(city.id, city, options?.forExit)) return false;
+
+    const cities = loadSavedCitiesIndex();
+    const meta: SavedCityMeta = {
+      id: city.id,
+      cityName: city.cityName,
+      population: city.stats.population,
+      money: city.stats.money,
+      year: city.year,
+      month: city.month,
+      gridSize: city.gridSize,
       savedAt: Date.now(),
+      roomCode: cities.find(c => c.id === city.id)?.roomCode,
     };
-    
-    // Save the city state
-    saveCityState(state.id, state);
-    
-    // Update the index
-    setSavedCities((prev) => {
-      // Check if this city already exists in the list
-      const existingIndex = prev.findIndex((c) => c.id === state.id);
-      let newCities: SavedCityMeta[];
-      
-      if (existingIndex >= 0) {
-        // Update existing entry
-        newCities = [...prev];
-        newCities[existingIndex] = cityMeta;
-      } else {
-        // Add new entry
-        newCities = [...prev, cityMeta];
-      }
-      
-      // Sort by savedAt descending (most recent first)
-      newCities.sort((a, b) => b.savedAt - a.savedAt);
-      
-      // Persist to localStorage
-      saveSavedCitiesIndex(newCities);
-      
-      return newCities;
-    });
-  }, [state]);
+    const updated = [meta, ...cities.filter(c => c.id !== city.id)];
+    try {
+      saveSet(SAVED_CITIES_INDEX_KEY, JSON.stringify(updated));
+      setSavedCities(updated);
+      return true;
+    } catch (e) {
+      console.error('Failed to save cities index:', e);
+      return false;
+    }
+  }, []);
 
   // Load a saved city from the multi-save system
   const loadSavedCity = useCallback((cityId: string): boolean => {
     const cityState = loadCityState(cityId);
     if (!cityState) return false;
-    
-    // Ensure the loaded state has an ID
-    if (!cityState.id) {
-      cityState.id = cityId;
-    }
     
     // Perform migrations for backward compatibility
     if (!cityState.adjacentCities) {
@@ -2120,6 +2261,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
     }
     
     const migratedCity = migrateGameState(cityState) as GameState;
+    clearUndoHistory();
     skipNextSaveRef.current = true;
     setState((prev) => ({
       ...migratedCity,
@@ -2130,7 +2272,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
     saveGameState(cityState);
     
     return true;
-  }, []);
+  }, [clearUndoHistory]);
 
   // Delete a saved city from the multi-save system
   const deleteSavedCity = useCallback((cityId: string) => {
@@ -2172,12 +2314,24 @@ export function GameProvider({ children, startFresh = false }: { children: React
   const value: GameContextValue = {
     state,
     latestStateRef,
+    checkout,
+    commitCare,
+    requestCare,
     setTool,
+    setTerrainBrush,
+    applyTerrainPath,
+    resizeTerrain,
     setSpeed,
     setTaxRate,
     setActivePanel,
+    interactWithPost,
     setBudgetFunding,
     placeAtTile,
+    placeFreeRoad,
+    placeFreeFence,
+    setRoadCallback,
+    setRoadName,
+    editDistrict,
     zoneArea,
     upgradeServiceBuilding: upgradeServiceBuildingHandler,
     setPlaceCallback,
@@ -2189,7 +2343,7 @@ export function GameProvider({ children, startFresh = false }: { children: React
     setDisastersEnabled,
     newGame,
     loadState,
-    exportState,
+    importCity,
     generateRandomCity,
     expandCity,
     shrinkCity,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import './test-ambulance';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { usePrecipitationSystem, type PrecipitationParticle } from '@/components/game/precipitationSystem';
 import { useVehicleSystems, type VehicleSystemRefs, type VehicleSystemState } from '@/components/game/vehicleSystems';
 import { collectBoundaryRoads, findCarExitPath } from '@/components/game/vehicleSystems';
 import { createPedestrian } from '@/components/game/pedestrianSystem';
@@ -11,23 +11,24 @@ import { clockForRendering } from '@/components/game/utils';
 import { resolveCrimeStatus } from '@/components/game/IncidentTooltip';
 import type { CrimeIncident } from '@/games/isocity/realism/crimeWatch';
 import { drainAccidentOutcomes, type AccidentIncident } from '@/games/isocity/realism/accidents';
-import type { Tile } from '@/types/game';
+import type { GameState, Tile } from '@/types/game';
+import { commitFreeRoad, makeGrassBuilding } from '@/games/isocity/roadNet';
 import type { Car } from '@/components/game/types';
 import type { ParkingState } from '@/games/isocity/types/realism';
-import type { BuildingOccluder } from '@/components/game/buildingOcclusion';
 import {
   advanceParkingCar,
-  drawParkingVehicles,
-  parkingSlotAbsScreen,
+  forEachParkedPublicCar,
+  forEachParkedVillaCar,
   resetParkingVisuals,
-  resolveParkingTransitionPose,
+  syncParkingReturns,
   syncParkingVisuals,
   updateParkingDynamics,
 } from '@/components/game/parkingVisual';
-import { getParkingSpec } from '@/games/isocity/types/parking';
-import { gridToScreen } from '@/components/game/utils';
-import { DIRECTION_META } from '@/components/game/constants';
-import { TILE_WIDTH, TILE_HEIGHT } from '@/components/game/types';
+import { trafficPose } from '@/components/game/roam/actors3d';
+import { roadPose } from '@/components/game/roam/trafficPose';
+import { parkedCar } from '@/components/game/roam/assetPacks/transport/driving';
+import { villaDriveway } from '@/components/game/roam/buildings';
+import { villaCarAppearance, villaCurb } from '@/components/game/villaParking';
 
 // 直接运行画布使用的调度、行驶和事故结算回调，避免只测寻路函数而漏掉现场判定。
 const size = 10;
@@ -46,13 +47,12 @@ const refs: VehicleSystemRefs = {
   activeCrimeIncidentsRef: ref(new Map()), crimeSpawnTimerRef: ref(0),
   activeAccidentsRef: ref(new Map()), accidentSpawnTimerRef: ref(0), truckSpawnTimerRef: ref(0),
   pedestriansRef: ref([]), pedestrianIdRef: ref(0), pedestrianSpawnTimerRef: ref(0),
-  buildingOccludersRef: ref([]),
   trafficLightTimerRef: ref(0), trainsRef: ref([]),
 };
 const state: VehicleSystemState = {
   worldStateRef: ref({
-    grid, gridSize: size, offset: { x: 0, y: 0 }, zoom: 1, speed: 1,
-    canvasSize: { width: 800, height: 600 }, clock: computeClock(2026, 1, 7, 12),
+    grid, gridSize: size, speed: 1,
+    clock: computeClock(2026, 1, 7, 12),
   }),
   gridVersionRef: ref(0), cachedRoadTileCountRef: ref({ count: 0, gridVersion: -1 }),
   cachedIntersectionMapRef: ref({ map: new Map(), gridVersion: -1 }),
@@ -148,8 +148,25 @@ grid[5][5].building.type = 'road';
 vehicles.updateEmergencyDispatch();
 vehicles.updateEmergencyVehicles(3);
 vehicles.updateEmergencyVehicles(10);
+const ambulance = refs.emergencyVehiclesRef.current[0]!;
+assert.deepEqual(ambulance.path[0], { x: 5, y: 5 }, '返程从事故格出发');
+assert.equal(ambulance.state, 'returning');
+const beforePause = structuredClone(ambulance);
+state.worldStateRef.current.speed = 0;
+vehicles.updateEmergencyVehicles(5);
+assert.deepEqual(ambulance, beforePause);
+state.worldStateRef.current.speed = 1;
+assert.deepEqual(drainAccidentOutcomes(), [], '伤员已接上车，尚未送达急诊');
+assert.equal(refs.activeAccidentsRef.current.size, 0);
+vehicles.updateEmergencyVehicles(5);
+assert.equal(ambulance.state, 'admitting');
+assert.deepEqual(drainAccidentOutcomes(), [], '到医院路口还不能结算');
+vehicles.updateEmergencyVehicles(ambulance.rescue!.admissionSeconds);
+assert.equal(ambulance.state, 'treating');
 assert.deepEqual(drainAccidentOutcomes().map(o => o.kind), ['handled']);
-assert.deepEqual(refs.emergencyVehiclesRef.current[0]?.path[0], { x: 5, y: 5 }, '返程从事故格出发');
+vehicles.updateEmergencyVehicles(15);
+assert.deepEqual(refs.emergencyVehiclesRef.current, []);
+assert.deepEqual(drainAccidentOutcomes(), [], '治疗结束不得重复上报');
 console.log('✓ 救护车精确抵达、断路释放、现场复核与返程');
 
 // 东向行人经过十字路口，红灯只拦住尚未过线且遵守信号的行人。
@@ -179,40 +196,7 @@ vehicles.updatePedestrians(0.1);
 assert.ok(waiting.progress > 0.5 && waiting.walkOffset > 0, '绿灯后恢复行走');
 console.log('✓ 行人红灯停步、过线放行与绿灯起步');
 
-const particlesRef = ref<PrecipitationParticle[]>([]);
-const spawnAccRef = ref(0);
-type WeatherCallbacks = ReturnType<typeof usePrecipitationSystem>;
-function WeatherTest({ capture }: { capture: (callbacks: WeatherCallbacks) => void }) {
-  capture(usePrecipitationSystem({ particlesRef, spawnAccRef }, state));
-  return null;
-}
-let weather!: WeatherCallbacks;
-renderToStaticMarkup(createElement(WeatherTest, { capture: callbacks => { weather = callbacks; } }));
-const world = state.worldStateRef.current;
-world.canvasSize = { width: 1920, height: 1080 };
-try {
-  Math.random = () => 0.95;
-  for (const speed of [1, 3] as const) {
-    world.speed = speed;
-    world.clock = { ...storm, weather: 'snow' };
-    weather.updatePrecipitation(1 / 60);
-    assert.ok(particlesRef.current.some(p => p.y > 1000), '首帧雪花应能到达画布下部');
-    for (let i = 0; i < 300; i++) weather.updatePrecipitation(1 / 60);
-    assert.ok(spawnAccRef.current < 1 && particlesRef.current.length <= 150, '达到粒子上限后不积压生成任务');
-    world.speed = 0;
-    const frozen = structuredClone(particlesRef.current);
-    weather.updatePrecipitation(1);
-    assert.deepEqual(particlesRef.current, frozen);
-    world.clock = clear;
-    weather.updatePrecipitation(1);
-    assert.equal(particlesRef.current.length, 0, '关闭天气立即清空降水');
-  }
-} finally {
-  Math.random = random;
-}
-console.log('✓ 雪花跨倍速覆盖全屏、暂停冻结与天气关闭');
-
-// ---- 车辆自然离场：寿命到期驶向地图边缘出城；缩放暂停不清空 ----
+// ---- 车辆自然离场：寿命到期驶向地图边缘出城；车辆与行人持续推进 ----
 {
   const worldState = state.worldStateRef.current;
   // 重置路网：y=4 一整行道路（两端接地图边界），y=7 的 x=3..6 是封闭小路（不通边界）
@@ -225,7 +209,6 @@ console.log('✓ 雪花跨倍速覆盖全屏、暂停冻结与天气关闭');
   refs.carSpawnTimerRef.current = 999;
   refs.pedestrianSpawnTimerRef.current = 999;
   refs.truckSpawnTimerRef.current = 999;
-  worldState.zoom = 1;
   worldState.speed = 1;
   worldState.clock = computeClock(2026, 1, 7, 12);
 
@@ -285,7 +268,7 @@ console.log('✓ 雪花跨倍速覆盖全屏、暂停冻结与天气关闭');
   assert.ok(seenAfterExpiry, '寿命到期的车不能当帧直接删除，应先淡出');
   assert.ok(fadeFrames >= 6, `淡出应持续约 0.8 秒，实际 ${fadeFrames} 帧`);
 
-  // 3) 缩放暂停：缩小到阈值以下只隐藏不销毁，放大回来仍在原位
+  // 3) 相机独立于交通时钟，车辆与行人始终按游戏速度推进
   refs.carsRef.current = [{
     id: 902, tileX: 4, tileY: 4, direction: 'south', progress: 0.3, speed: 0.5,
     age: 0, maxAge: 100, color: '#ffffff', laneOffset: 5,
@@ -295,30 +278,16 @@ console.log('✓ 雪花跨倍速覆盖全屏、暂停冻结与天气关闭');
     progress: 0.3, speed: 0.15,
   };
   refs.pedestriansRef.current = [walker];
-  const carsBefore = refs.carsRef.current;
-  worldState.zoom = 0.3;
   vehicles.updateCars(0.5);
   vehicles.updatePedestrians(0.5);
-  assert.equal(refs.carsRef.current, carsBefore, '缩小视角不能清空车辆数组');
-  assert.equal(refs.pedestriansRef.current.length, 1, '缩小视角不能清空行人数组');
-  assert.equal(refs.carsRef.current[0].age, 0, '暂停期间车辆不推进');
-  assert.equal(walker.age, 0, '暂停期间行人不推进');
-  worldState.zoom = 1;
-  vehicles.updateCars(0.1);
-  vehicles.updatePedestrians(0.1);
-  assert.ok(refs.carsRef.current.find(c => c.id === 902)!.age > 0, '放大回来车辆从原位继续行驶');
-  assert.ok(walker.age > 0, '放大回来行人从原位继续行走');
+  const car = refs.carsRef.current.find(c => c.id === 902);
+  assert.ok(car && car.age > 0, '车辆按游戏速度推进');
+  assert.ok(walker.age > 0, '行人按游戏速度推进');
 }
-console.log('✓ 车辆自然离场：寿命到期驶出地图边界、封闭路网淡出、缩放暂停不清空');
+console.log('✓ 车辆自然离场：寿命到期驶出地图边界、封闭路网淡出、车辆与行人持续推进');
 
-// ---- 停车场过渡车：画在建筑层之上，停车场自己不遮挡自己的车 ----
+// 停车场车辆的行驶、入位、停放与驶出使用同一组三维坐标。
 {
-  if ((globalThis as { document?: unknown }).document === undefined) {
-    Object.defineProperty(globalThis, 'document', {
-      value: { createElement: () => ({ getContext: () => null }) },
-      configurable: true,
-    });
-  }
   resetParkingVisuals();
   const pSize = 10;
   const pgrid: Tile[][] = Array.from({ length: pSize }, (_, y) => Array.from({ length: pSize }, (_, x): Tile => ({
@@ -353,92 +322,22 @@ console.log('✓ 车辆自然离场：寿命到期驶出地图边界、封闭路
   }
   assert.ok(transition, '应有一辆车进入驶入车位的过渡阶段');
 
-  // 停车场绘制假上下文：记录每辆车的绘制姿态（translate/rotate）与擦除调用
-  function runVehicles(cars: Car[], occluders: BuildingOccluder[]) {
-    const events: string[] = [];
-    const drawn: { x: number; y: number; angle: number }[] = [];
-    const stack: string[] = [];
-    let composite = 'source-over';
-    let tx = 0, ty = 0, ta = 0;
-    const ctx = {
-      imageSmoothingEnabled: false,
-      imageSmoothingQuality: 'low',
-      save() { stack.push(composite); },
-      restore() { composite = stack.pop() ?? 'source-over'; },
-      translate(x: number, y: number) { tx = x; ty = y; },
-      rotate(a: number) { ta = a; },
-      beginPath() {}, rect() {}, clip() { events.push('clip'); },
-      drawImage() { drawn.push({ x: tx, y: ty, angle: ta }); events.push('car'); },
-      get globalCompositeOperation() { return composite; },
-      set globalCompositeOperation(v: string) { composite = v; },
-    } as unknown as CanvasRenderingContext2D;
-    drawParkingVehicles(ctx, cars, pSize, { occluders });
-    return { events, drawn };
-  }
-  const mkOccluder = (tileX: number, tileY: number, maxTileX: number, maxTileY: number, log: string[]): BuildingOccluder => ({
-    tileX, tileY, maxTileX, maxTileY,
-    screenMinX: -10000, screenMinY: -10000, screenMaxX: 10000, screenMaxY: 10000,
-    draw: (target) => { log.push(`erase:${target.globalCompositeOperation}`); },
-  });
-  const angleDistance = (a: number, b: number) => {
-    let d = (a - b) % (Math.PI * 2);
-    if (d > Math.PI) d -= Math.PI * 2;
-    if (d < -Math.PI) d += Math.PI * 2;
-    return Math.abs(d);
+  const samePose = (a: ReturnType<typeof trafficPose>, b: ReturnType<typeof trafficPose>) => {
+    assert.ok(Math.hypot(a.x - b.x, a.z - b.z, a.lift - b.lift) < 1e-6, '车辆位置要连续');
+    assert.ok(Math.hypot(a.dx - b.dx, a.dz - b.dz) < 1e-6, '车头朝向要连续');
   };
+  const entry = transition.parking!;
+  entry.progress = 0;
+  samePose(trafficPose(transition, pgrid), roadPose(transition, pgrid));
+  entry.progress = 1;
+  const bay = parkedCar(pgrid, 4, 4, entry.slot)!;
+  samePose(trafficPose(transition, pgrid), bay);
+  assert.equal(advanceParkingCar(transition, 0.05, pgrid, pSize), false, '驶入动画进度到 1 应回收过渡车');
+  pCars.splice(pCars.indexOf(transition), 1);
+  const parkedColors = new Map<number, string>();
+  forEachParkedPublicCar(pgrid, () => true, (_x, _y, slot, color) => parkedColors.set(slot, color));
+  assert.equal(parkedColors.get(entry.slot), transition.color, '停放车辆继承原车位和外观');
 
-  // 1) 只有停车场自身的遮挡记录：不能擦掉自己场内的车
-  const hostLog: string[] = [];
-  const host = runVehicles(pCars, [mkOccluder(4, 4, 4, 4, hostLog)]);
-  assert.ok(host.events.includes('car'), '车内应画在建筑层之上');
-  assert.deepEqual(hostLog, [], '停车场不能遮挡自己的车');
-  assert.ok(!host.events.includes('clip'), '停车场自身不触发擦除裁剪');
-
-  // 2) 位于停车场前方的其它建筑：车辆仍应被正常遮挡
-  const frontLog: string[] = [];
-  const front = runVehicles(pCars, [mkOccluder(4, 4, 4, 4, hostLog), mkOccluder(6, 6, 9, 9, frontLog)]);
-  assert.ok(frontLog.length >= 1 && frontLog.every(v => v === 'erase:destination-out'), '前方建筑应擦除车辆像素');
-  assert.ok(front.events.indexOf('car') < front.events.indexOf('clip'), '先画车再按前景建筑擦除');
-
-  // 3) 位于停车场后方的建筑：不能挡在车前面
-  const backLog: string[] = [];
-  runVehicles(pCars, [mkOccluder(4, 4, 4, 4, hostLog), mkOccluder(1, 1, 2, 2, backLog)]);
-  assert.deepEqual(backLog, [], '后方建筑不能遮挡车辆');
-
-  // 4) 全程丝滑：驶入起点接上路面姿态，终点落在车位，下一帧已停车辆同姿态接管（无空帧）
-  const pNow = transition!.parking!;
-  const slotSpec = getParkingSpec('parking_lot')!.slots[pNow.slot];
-  const slotPos = parkingSlotAbsScreen(4, 4, slotSpec, pSize);
-  const endResolved = resolveParkingTransitionPose({ ...transition!, parking: { ...pNow, progress: 1 } }, pSize)!;
-  assert.ok(
-    Math.hypot(endResolved.pose.x - slotPos.x, endResolved.pose.y - slotPos.y) < 1e-6,
-    '驶入动画终点应正好落在车位中心'
-  );
-
-  const startResolved = resolveParkingTransitionPose({ ...transition!, parking: { ...pNow, progress: 0 } }, pSize)!;
-  const startMeta = DIRECTION_META[transition!.direction];
-  const startScr = gridToScreen(transition!.tileX, transition!.tileY, 0, 0);
-  const startExpectX = startScr.screenX + TILE_WIDTH / 2 + startMeta.normal.nx * transition!.laneOffset;
-  const startExpectY = startScr.screenY + TILE_HEIGHT / 2 + startMeta.normal.ny * transition!.laneOffset;
-  assert.ok(
-    Math.hypot(startResolved.pose.x - startExpectX, startResolved.pose.y - startExpectY) < 1e-6 &&
-    angleDistance(startResolved.pose.angle, startMeta.angle) < 1e-6,
-    '驶入动画起点应与抵达入口格时的行驶姿态一致（含车道偏移与车头朝向）'
-  );
-
-  // 完成驶入：车位移交 & 过渡车回收；不重绘建筑画布，下一帧就由已停车辆按同一姿态接管
-  pNow.progress = 1;
-  assert.equal(advanceParkingCar(transition!, 0.05, pgrid, pSize), false, '驶入动画进度到 1 应完成并回收过渡车');
-  const parkedFrame = runVehicles([], []);
-  assert.ok(
-    parkedFrame.drawn.some(p =>
-      Math.hypot(p.x - endResolved.pose.x, p.y - endResolved.pose.y) < 1e-6 &&
-      angleDistance(p.angle, endResolved.pose.angle) < 1e-6
-    ),
-    '下一帧已停车辆应与过渡车终点同姿态接管（不闪一下、不跳位）'
-  );
-
-  // 5) 驶离同样丝滑：起点接上停放姿态，终点接上路面行驶姿态
   syncParkingVisuals(pgrid, pSize, 1, {
     ...parkingState,
     lots: [{ ...parkingState.lots[0], occupied: 0, utilization: 0 }],
@@ -449,26 +348,105 @@ console.log('✓ 车辆自然离场：寿命到期驶出地图边界、封闭路
     leaving = pCars.find(c => c.parking?.phase === 'exiting');
   }
   assert.ok(leaving, '占用率下降后应有一辆车从车位驶出');
-  const exitStart = resolveParkingTransitionPose({ ...leaving!, parking: { ...leaving!.parking!, progress: 0 } }, pSize)!;
-  assert.ok(
-    Math.hypot(exitStart.pose.x - slotPos.x, exitStart.pose.y - slotPos.y) < 1e-6 &&
-    angleDistance(exitStart.pose.angle, endResolved.pose.angle) < 1e-6,
-    '驶出动画起点应正好接上原车位停放姿态'
-  );
-  const exitEnd = resolveParkingTransitionPose({ ...leaving!, parking: { ...leaving!.parking!, progress: 1 } }, pSize)!;
-  leaving!.parking!.progress = 1;
-  assert.equal(advanceParkingCar(leaving!, 0.05, pgrid, pSize), true, '驶出结束后车辆应继续作为普通车辆行驶');
-  assert.equal(leaving!.parking, undefined);
-  const exitMeta = DIRECTION_META[leaving!.direction];
-  const exitScr = gridToScreen(leaving!.tileX, leaving!.tileY, 0, 0);
-  const exitExpectX = exitScr.screenX + TILE_WIDTH / 2 + exitMeta.vec.dx * leaving!.progress + exitMeta.normal.nx * leaving!.laneOffset;
-  const exitExpectY = exitScr.screenY + TILE_HEIGHT / 2 + exitMeta.vec.dy * leaving!.progress + exitMeta.normal.ny * leaving!.laneOffset;
-  assert.ok(
-    Math.hypot(exitEnd.pose.x - exitExpectX, exitEnd.pose.y - exitExpectY) < 1e-6 &&
-    angleDistance(exitEnd.pose.angle, exitMeta.angle) < 1e-6,
-    '驶出动画终点应与普通车辆接续姿态一致（不跳位、不换向）'
-  );
+  const departure = leaving.parking!;
+  departure.progress = 0;
+  samePose(trafficPose(leaving, pgrid), parkedCar(pgrid, 4, 4, departure.slot)!);
+  departure.progress = 1;
+  const exitEnd = trafficPose(leaving, pgrid);
+  assert.equal(advanceParkingCar(leaving, 0.05, pgrid, pSize), true, '驶出结束后车辆应继续行驶');
+  assert.equal(leaving.parking, undefined);
+  samePose(exitEnd, roadPose(leaving, pgrid));
 
   resetParkingVisuals();
+  // 住户车辆只占自家车位，不依赖公共停车场的使用率。
+  pgrid[4][4].building.type = 'empty';
+  const villa = pgrid[3][4].building;
+  const villaType = 'pool_villa';
+  villa.type = villaType;
+  pgrid[5][5].terrainSpan = 'tunnel';
+  assert.deepEqual(villaCurb(pgrid, 4, 3), { x: 4, y: 5 }, '车道避开隧道，连接相邻地面道路');
+  pgrid[5][4].terrainSpan = 'bridge';
+  assert.equal(villaCurb(pgrid, 4, 3), undefined, '桥跨和隧道都不能作为车位出入口');
+  delete pgrid[5][5].terrainSpan;
+  delete pgrid[5][4].terrainSpan;
+  state.worldStateRef.current.grid = pgrid;
+  const renderHome = (cars: Car[] = []) => {
+    syncParkingVisuals(pgrid, pSize, ++state.gridVersionRef.current, null);
+    const visible: string[] = [];
+    forEachParkedVillaCar(pgrid, cars, v => visible.push(v.color));
+    return visible;
+  };
+  assert.equal(renderHome().length, 0, '空房没有车');
+  villa.population = 1;
+  villa.constructionProgress = 99;
+  assert.equal(renderHome().length, 0, '未竣工没有车');
+  villa.constructionProgress = 100;
+  villa.abandoned = true;
+  assert.equal(renderHome().length, 0, '废弃住宅没有车');
+  villa.abandoned = false;
+  const parked = renderHome();
+  assert.deepEqual(parked, [villaCarAppearance(4, 3).color]);
+  syncParkingReturns([{ fromX: 8, fromY: 6, toX: 4, toY: 3, at: 100, villaType }]);
+  assert.equal(renderHome().length, 0, '车在目的地停留时，车位空置');
+  syncParkingReturns([]);
+  const { color, seed } = villaCarAppearance(4, 3);
+  const resident: Car = {
+    id: 920, tileX: 6, tileY: 5, progress: 0.98, direction: 'north',
+    speed: 0.5, maxAge: 900, age: 2, color, laneOffset: 4,
+    driver: {
+      path: [{ x: 6, y: 5 }, { x: 5, y: 5 }], pathIndex: 0, leg: 'inbound', purpose: 'home',
+      homeX: 4, homeY: 3, destX: 4, destY: 3, villaType, arrived: false,
+    },
+  };
+  refs.carsRef.current = [resident];
+  assert.equal(renderHome([resident]).length, 0, '返程时不能同时显示停放车辆');
+  vehicles.updateCars(0.1);
+  assert.equal(resident.parking?.phase, 'parking');
+  assert.equal(resident.parking?.seed, seed);
+  assert.equal(resident.unloadTimer, undefined);
+  assert.equal(renderHome([resident]).length, 0, '驶入时只绘制过渡车');
+  samePose(trafficPose({ ...resident, parking: { ...resident.parking!, progress: 1 } }, pgrid),
+    villaDriveway(pgrid, 4, 3));
+  vehicles.updateCars(1);
+  assert.ok(!refs.carsRef.current.includes(resident));
+  assert.deepEqual(renderHome(), parked, '驶入结束立即停在原车位');
+  resident.parking = { phase: 'exiting', progress: 0, lotKey: '4,3', slot: 0, seed };
+  resident.driver!.leg = 'outbound';
+  resident.driver!.arrived = false;
+  assert.equal(advanceParkingCar(resident, 1, pgrid, pSize), true);
+  assert.equal(resident.parking, undefined);
+  assert.equal(resident.maxAge, 900, '驶出车位后保留通勤路线与行驶时限');
+  villa.population = 0;
+  assert.equal(renderHome().length, 0, '住户迁空后不留下车辆');
+  resetParkingVisuals();
 }
-console.log('✓ 停车场车辆：统一画在建筑层之上、过渡与停放/行驶姿态无缝交接（不闪不跳）');
+console.log('✓ 公共车位与别墅车位的 3D 位置、朝向及车辆交接');
+
+// Two intersecting roads share the same approach tile and exit direction.
+// Only the arrival edge distinguishes the cars at the signal.
+{
+  const gridSize = 17;
+  const empty = Array.from({ length: gridSize }, (_, y) => Array.from({ length: gridSize },
+    (_, x) => ({ x, y, building: makeGrassBuilding() } as Tile)));
+  const a = commitFreeRoad({ grid: empty, gridSize } as GameState, { ax: 5, ay: 4, bx: 11, by: 12 });
+  assert.ok(a.ok);
+  const b = commitFreeRoad(a.state, { ax: 11, ay: 4, bx: 5, by: 12 });
+  assert.ok(b.ok);
+  Object.assign(state.worldStateRef.current, { grid: b.state.grid, roadNet: b.state.roadNet, gridSize, speed: 1 });
+  state.gridVersionRef.current++;
+  refs.carSpawnTimerRef.current = refs.truckSpawnTimerRef.current = 999;
+  for (const [time, stopped] of [[0, 'south'], [TRAFFIC_LIGHT_TIMING.TOTAL_CYCLE / 2, 'north']] as const) {
+    refs.trafficLightTimerRef.current = time;
+    for (const entryDir of ['north', 'south'] as const) {
+      const car: Car = {
+        id: 1, tileX: 8, tileY: 7, direction: 'west', entryDir, speed: .5, progress: .2,
+        age: 0, maxAge: 100, color: '#ffffff', laneOffset: 4,
+      };
+      refs.carsRef.current = [car];
+      vehicles.updateCars(.05);
+      assert.equal(car.waitingFor === 'signal', entryDir === stopped);
+      assert.equal(car.progress > .2, entryDir !== stopped);
+    }
+  }
+}
+console.log('✓ 斜交路口两条道路共用进格方向时，车辆按各自的信号灯交替通行');

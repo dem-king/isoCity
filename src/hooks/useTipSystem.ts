@@ -5,6 +5,7 @@ import { GameState } from '@/types/game';
 import { msg } from 'gt-next';
 import { isCarRoadType } from '@/lib/roadTypes';
 import { POWER_SOURCE_TYPES, WATER_SOURCE_TYPES } from '@/lib/simulation';
+import { isSchoolBuildingType } from '@/games/isocity/types/education';
 
 // Tip definitions with their conditions and messages
 export type TipId = 
@@ -139,7 +140,7 @@ const TIP_DEFINITIONS: TipDefinition[] = [
         for (let x = 0; x < state.gridSize; x++) {
           const type = state.grid[y][x].building.type;
           if (type === 'hospital') hasHospital = true;
-          if (type === 'school' || type === 'university') hasSchool = true;
+          if (isSchoolBuildingType(type)) hasSchool = true;
         }
       }
       
@@ -165,45 +166,36 @@ interface UseTipSystemReturn {
 }
 
 export function useTipSystem(state: GameState): UseTipSystemReturn {
-  const [tipsEnabled, setTipsEnabledState] = useState(true);
+  const [tipsEnabled, setTipsEnabledState] = useState(() => {
+    try {
+      return typeof window === 'undefined' || localStorage.getItem(STORAGE_KEY) !== 'true';
+    } catch {
+      return true;
+    }
+  });
   const [currentTip, setCurrentTip] = useState<string | null>(null);
   const [isVisible, setIsVisible] = useState(false);
-  const [shownTips, setShownTips] = useState<Set<TipId>>(new Set());
+  const [shownTips, setShownTips] = useState<Set<TipId>>(() => {
+    try {
+      const shown = typeof window !== 'undefined' && localStorage.getItem(SHOWN_TIPS_KEY);
+      const parsed = shown && JSON.parse(shown);
+      if (Array.isArray(parsed)) return new Set<TipId>(parsed);
+    } catch (e) {
+      console.error('Failed to load shown tips:', e);
+    }
+    return new Set<TipId>();
+  });
   const lastTipTimeRef = useRef<number>(0);
   const checkIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const hasLoadedRef = useRef(false);
   
   // Use a ref to always have the latest state without causing effect re-runs
   const stateRef = useRef(state);
-  stateRef.current = state;
-
-  // Load preferences from localStorage
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    
-    try {
-      const disabled = localStorage.getItem(STORAGE_KEY);
-      if (disabled === 'true') {
-        setTipsEnabledState(false);
-      }
-      
-      const shown = localStorage.getItem(SHOWN_TIPS_KEY);
-      if (shown) {
-        const parsed = JSON.parse(shown);
-        if (Array.isArray(parsed)) {
-          setShownTips(new Set(parsed as TipId[]));
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load tip preferences:', e);
-    }
-    
-    hasLoadedRef.current = true;
-  }, []);
+    stateRef.current = state;
+  }, [state]);
 
   // Save shown tips to localStorage when they change
   useEffect(() => {
-    if (!hasLoadedRef.current) return;
     if (typeof window === 'undefined') return;
     
     try {
@@ -239,7 +231,6 @@ export function useTipSystem(state: GameState): UseTipSystemReturn {
 
   // Check for conditions and show tip - uses refs to get latest values
   const checkAndShowTip = useCallback(() => {
-    if (!hasLoadedRef.current) return;
     if (!tipsEnabled) return;
     if (isVisible) return;
     

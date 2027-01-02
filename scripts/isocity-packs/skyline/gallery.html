@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IsoCity · 天际线建筑图鉴</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#ebf1f3;color:#193446;font:15px/1.6 system-ui,sans-serif}
+body.dark{background:#142534;color:#daf4ff}main{display:grid;grid-template-columns:1fr 320px;min-height:100dvh}
+#stage{min-width:0;height:100dvh;cursor:grab;background:radial-gradient(ellipse at center,#fbfaf719,transparent 72%)}
+#stage:active{cursor:grabbing}aside{background:#ffffff60;padding:36px 24px;display:flex;flex-direction:column;justify-content:center;gap:15px}
+.dark aside{background:#08172888}strong{font-size:13px;font-weight:650;letter-spacing:.13em}section{display:flex;gap:6px;align-items:center}
+button,select{font:inherit;border:1px solid #7595a54f;border-radius:6px;padding:8px;background:#ffffff25;color:inherit;cursor:pointer;flex:1}
+button:hover,button[aria-pressed=true]{background:#19656c;color:white}select{font-weight:600;min-width:150px;flex:auto}
+#ref{width:205px;aspect-ratio:240/260;background-image:url(originals.webp);background-size:500% 800%;border-radius:8px;align-self:center}
+small,#meta,#code{font-size:13px;opacity:.8}#meta{font-variant-numeric:tabular-nums}p{margin:0}
+@media(max-width:780px){main{display:block}#stage{height:57dvh}aside{gap:9px;padding:14px}#ref{width:130px}select{width:65%}}
+</style>
+<main><div id="stage"></div><aside>
+<strong>ISOCITY　 /　SKYLINE</strong>
+<section><button id="prev" aria-label="上一款">‹</button><select id="list" aria-label="建筑"></select><button id="next" aria-label="下一款">›</button></section>
+<div><div id="code"></div><div id="meta"></div></div>
+<section id="views"></section>
+<section><button id="night">夜间</button><button id="far">远景</button><button id="mirror">镜像</button><button id="open">开门</button></section>
+<small>拖动旋转，滚轮或双指缩放，右键平移。</small>
+<div id="ref" title="原图参考"></div><p id="caption"></p>
+<small>本地独立预览 · 开门显示预留空间，未加载游戏室内或行人。</small>
+</aside></main>
+<script>/*BUNDLE*/</script></html>

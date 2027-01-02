@@ -1,0 +1,73 @@
+# 公园、体育场馆与水景
+
+按建造目录核验。格数为边长，图集行列从 0 开始。三角面数按非镜像、关门状态统计。
+
+| 序号 | 类型 | 名称 | 状态 | 格数 | 图集 · 行 · 列 | 近景 | 远景 | 入口 v（格） | 三维市民活动 |
+|---:|:---|:---|:---|---:|:---|---:|---:|---:|:---|
+| 1 | basketball_courts | 篮球场 | 精建 | 2 | parks · 0 · 1 | 7044 | 1352 | — | 运球投篮 |
+| 2 | soccer_field_small | 社区足球场 | 精建 | 2 | parks · 1 · 0 | 4332 | 970 | — | 射门 |
+| 3 | baseball_field_small | 小型棒球场 | 精建 | 3 | parks · 0 · 4 | 3048 | 860 | — | 挥棒击球 |
+| 4 | football_field | 美式橄榄球场 | 精建 | 6 | parks · 1 · 1 | 11358 | 476 | — | 踢定位球 |
+| 5 | baseball_stadium | 双层棒球馆 | 精建 | 6 | parks · 1 · 2 | 15424 | 2792 | 2.93000 | 入场上看台 |
+| 6 | swimming_pool | 露天泳池 | 精建 | 2 | parks · 2 · 0 | 10856 | 1916 | — | 分泳道游泳 |
+| 7 | skate_park | 滑板公园 | 精建 | 1 | parks · 2 · 1 | 658 | 222 | — | 滑板上坡 |
+| 8 | bleachers_field | 风雨看台球场 | 精建 | 1 | parks · 2 · 3 | 1330 | 478 | — | 看台助威 |
+| 9 | clay_tennis_court | 社区网球场 | 精建 | 2 | landmark-parks · 0 · 0 | 7898 | 1442 | — | 挥拍练球 |
+| 10 | twin_tennis_courts | 双联网球场 | 精建 | 2 | landmark-new1 · 1 · 2 | 10600 | 1096 | — | 分场练球 |
+| 11 | fountain_plaza | 广场喷泉 | 精建 | 1 | decor-fountains · 0 · 0 | 2446 | 380 | — | 岸边或池边观赏 |
+| 12 | fountain_tiered | 层叠喷泉 | 精建 | 1 | decor-fountains · 1 · 0 | 7568 | 1106 | — | 岸边或池边观赏 |
+| 13 | fountain_angel | 天使雕像喷泉 | 基础 | 1 | decor-fountains · 0 · 2 | 1937 | 594 | — | 岸边或池边观赏 |
+| 14 | fountain_dolphin | 海豚喷泉 | 精建 | 1 | decor-fountains · 0 · 3 | 1509 | 426 | — | 岸边或池边观赏 |
+| 15 | fountain_lotus | 莲花喷泉 | 精建 | 1 | decor-fountains · 1 · 3 | 2370 | 606 | — | 岸边或池边观赏 |
+| 16 | pond_koi | 锦鲤池 | 精建 | 1 | decor-fountains · 3 · 0 | 1913 | 473 | — | 岸边或池边观赏 |
+| 17 | pond_lily | 睡莲池 | 精建 | 1 | decor-fountains · 3 · 3 | 2420 | 1048 | — | 岸边或池边观赏 |
+| 18 | waterfall_rock | 假山瀑布 | 精建 | 1 | decor-fountains · 2 · 3 | 4154 | 1138 | — | 岸边或池边观赏 |
+| 19 | fountain_musical | 音乐喷泉 | 精建 | 2 | decor-fountains · 5 · 4 | 3110 | 626 | — | 岸边或池边观赏 |
+| 20 | fountain_three_tier | 三层圆泉 | 精建 | 1 | decor-fountains · 0 · 1 | 3830 | 662 | — | 岸边或池边观赏 |
+| 21 | fountain_geometric | 方柱喷泉 | 精建 | 1 | decor-fountains · 0 · 4 | 1236 | 476 | — | 岸边或池边观赏 |
+| 22 | fountain_ring | 环形水柱喷泉 | 精建 | 1 | decor-fountains · 1 · 1 | 4938 | 490 | — | 岸边或池边观赏 |
+| 23 | fountain_leaping_dolphin | 跃豚水幕 | 精建 | 1 | decor-fountains · 1 · 2 | 2017 | 554 | — | 岸边或池边观赏 |
+| 24 | fountain_column | 石柱叠泉 | 精建 | 1 | decor-fountains · 1 · 4 | 2700 | 528 | — | 岸边或池边观赏 |
+| 25 | fountain_dome | 穹顶水宫 | 精建 | 2 | decor-fountains · 2 · 0 | 9860 | 2020 | — | 岸边或池边观赏 |
+| 26 | fountain_neon | 霓虹喷泉 | 精建 | 2 | decor-fountains · 2 · 1 | 7602 | 654 | — | 岸边或池边观赏 |
+| 27 | fountain_marble | 白石水庭 | 精建 | 2 | decor-fountains · 2 · 2 | 10274 | 2456 | — | 岸边或池边观赏 |
+| 28 | fountain_cascade | 拱形水幕喷泉 | 精建 | 2 | decor-fountains · 2 · 4 | 5208 | 886 | — | 岸边或池边观赏 |
+| 29 | pond_bridge | 木桥小池 | 精建 | 1 | decor-fountains · 3 · 1 | 3296 | 844 | — | 过木桥 |
+| 30 | pond_reed | 芦苇塘 | 精建 | 1 | decor-fountains · 3 · 2 | 2492 | 640 | — | 岸边或池边观赏 |
+| 31 | pond_stepping_stones | 汀步水池 | 精建 | 1 | decor-fountains · 3 · 4 | 1624 | 792 | — | 走汀步 |
+| 32 | waterfall_pool | 山石小瀑 | 精建 | 1 | decor-fountains · 4 · 0 | 2460 | 604 | — | 岸边或池边观赏 |
+| 33 | waterfall_steps | 石阶叠水 | 精建 | 1 | decor-fountains · 4 · 1 | 3638 | 726 | — | 沿台阶游览 |
+| 34 | waterfall_cliff | 崖壁瀑布 | 精建 | 1 | decor-fountains · 4 · 2 | 1108 | 380 | — | 岸边散步 |
+| 35 | stream_shallow | 浅石溪流 | 精建 | 1 | decor-fountains · 4 · 3 | 3584 | 504 | — | 岸边散步 |
+| 36 | stream_rapids | 山涧急流 | 精建 | 1 | decor-fountains · 4 · 4 | 904 | 544 | — | 岸边散步 |
+| 37 | splash_playground | 儿童戏水池 | 精建 | 2 | decor-fountains · 5 · 0 | 3543 | 1724 | — | 戏水滑梯 |
+| 38 | fountain_grid | 棋盘喷泉 | 精建 | 2 | decor-fountains · 5 · 1 | 3660 | 396 | — | 穿行喷泉间 |
+| 39 | fountain_mist | 雾泉广场 | 基础 | 2 | decor-fountains · 5 · 2 | 4910 | 626 | — | 岸边或池边观赏 |
+| 40 | fountain_color_jets | 彩色旱喷广场 | 精建 | 2 | decor-fountains · 5 · 3 | 3306 | 786 | — | 穿行喷泉间 |
+| 41 | park | 街心公园 | 精建 | 1 | normal · 1 · 0 | 3760 | 748 | — | 落座或绕泉散步 |
+| 42 | park_large | 双湖公园 | 精建 | 3 | normal · 1 · 1 | 5170 | 1544 | — | 过桥 |
+| 43 | tennis | 灯光网球场 | 精建 | 2 | normal · 1 · 2 | 7898 | 1442 | — | 挥拍练球 |
+| 44 | playground_small | 小型游乐场 | 精建 | 1 | parks · 0 · 2 | 1030 | 802 | — | 滑梯、秋千 |
+| 45 | playground_large | 大型游乐场 | 精建 | 2 | parks · 0 · 3 | 5546 | 1554 | — | 双滑梯、秋千 |
+| 46 | community_garden | 社区花园 | 精建 | 1 | parks · 5 · 0 | 3776 | 608 | — | 照料花坛 |
+| 47 | pond_park | 池塘公园 | 精建 | 1 | parks · 5 · 1 | 3126 | 664 | — | 过桥 |
+| 48 | park_gate | 公园大门 | 精建 | 1 | park-gate · 0 · 0 | 836 | 384 | — | 通行，无停留任务 |
+| 49 | greenhouse_garden | 温室花园 | 精建 | 2 | parks · 3 · 1 | 7154 | 1226 | 0.35000 | 入温室照料花木 |
+| 50 | mini_golf_course | 迷你高尔夫 | 精建 | 3 | parks · 2 · 2 | 6806 | 3934 | — | 推杆 |
+| 51 | go_kart_track | 卡丁车赛道 | 精建 | 6 | parks · 2 · 4 | 5166 | 2506 | — | 驾驶卡丁车 |
+| 52 | amphitheater | 露天剧场 | 精建 | 2 | parks · 3 · 0 | 4982 | 806 | — | 看台助威 |
+| 53 | roller_coaster_small | 小型过山车 | 精建 | 4 | parks · 4 · 4 | 12794 | 1206 | — | 乘过山车 |
+| 54 | campground | 林间营地 | 精建 | 1 | parks · 3 · 4 | 2390 | 818 | — | 篝火旁小坐 |
+| 55 | cabin_house | 林间木屋 | 精建 | 1 | parks · 3 · 3 | 2338 | 610 | 0.21750 | 进屋落座 |
+| 56 | mountain_lodge | 山间旅舍 | 精建 | 2 | parks · 5 · 3 | 4822 | 986 | 0.35000 | 进屋落座 |
+| 57 | mountain_trailhead | 登山步道入口 | 精建 | 3 | parks · 5 · 4 | 4433 | 1003 | — | 步道往返 |
+| 58 | woodland_pond | 林间湖公园 | 精建 | 2 | landmark-new1 · 1 · 0 | 4202 | 882 | — | 沿湖散步或落座 |
+| 59 | carnival_park | 城市嘉年华 | 精建 | 3 | landmark-water1 · 4 · 4 | 17732 | 1980 | — | 骑木马 |
+| 60 | ferris_wheel | 摩天轮 | 精建 | 2 | landmark-rides · 0 · 3 | 9500 | 1568 | — | 乘摩天轮 |
+| 61 | observation_tower | 高空观景塔 | 精建 | 2 | landmark-rides · 1 · 2 | 3446 | 1346 | 0.43950 | 升至观景层 |
+| 62 | log_flume | 激流勇进 | 精建 | 5 | landmark-rides · 4 · 0 | 8118 | 1734 | — | 乘船冲坡 |
+| 63 | river_rapids | 峡谷漂流 | 精建 | 6 | landmark-rides · 4 · 1 | 8664 | 1768 | — | 圆筏漂流 |
+| 64 | stadium | 城市体育场 | 精建 | 6 | normal · 2 · 3 | 30688 | 3006 | 2.93000 | 入场上看台 |
+| 65 | amusement_park | 主题游乐园 | 精建 | 10 | normal · 5 · 4 | 31254 | 4378 | — | 乘园内过山车 |
+| 66 | modern_football_stadium | 现代足球场 | 精建 | 6 | landmark-new1 · 2 · 3 | 32272 | 3630 | 2.93000 | 入场上看台 |
+| 67 | central_sports_park | 中央运动公园 | 精建 | 3 | landmark-new1 · 1 · 1 | 7918 | 1556 | — | 射门 |

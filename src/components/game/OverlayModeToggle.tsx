@@ -152,23 +152,19 @@ export const OverlayModeToggle = React.memo(function OverlayModeToggle({
       <button
         type="button"
         onClick={() => onOpenChange(!open)}
-        title="数据视图 (O)"
+        aria-label="数据视图"
+        title={activeConfig ? `数据视图 · ${activeConfig.label} (O)` : '数据视图 (O)'}
         aria-expanded={open}
-        className={`flex items-center gap-2 rounded-lg border px-3 h-10 text-xs font-medium shadow-lg backdrop-blur-md transition-colors ${
+        className={`flex items-center gap-1.5 rounded-xl border px-2 h-10 max-lg:w-10 max-lg:justify-center text-xs font-medium shadow-lg backdrop-blur-md transition-colors ${
           activeConfig
             ? 'border-primary/60 bg-card/95 text-foreground'
             : 'border-border/70 bg-card/90 text-foreground hover:bg-card'
         }`}
       >
         <Layers className="w-4 h-4 text-primary" />
-        <span>数据视图</span>
-        {activeConfig && (
-          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-            {activeConfig.label}
-          </span>
-        )}
+        <span className="hidden lg:inline">{activeConfig ? activeConfig.label : '数据视图'}</span>
         <svg
-          className={`w-3.5 h-3.5 opacity-60 transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`hidden lg:block w-3.5 h-3.5 opacity-60 transition-transform ${open ? 'rotate-180' : ''}`}
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"

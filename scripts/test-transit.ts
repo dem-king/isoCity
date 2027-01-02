@@ -20,12 +20,15 @@ import {
   countRailTiles,
   findRailStations,
   getAdjacentRail,
-  getTrackType,
   findPathOnRails,
 } from '@/components/game/railSystem';
 import { findInterchangeHubs, INTERCHANGE_MAX_GAP } from '@/games/isocity/transit/interchange';
 import { collectAccessibilityAnchors } from '@/games/isocity/realism/urban';
+import { worldPoint } from '@/components/game/follow/targets';
+import { createActors3D } from '@/components/game/roam/actors3d';
+import { disposeGroup } from '@/components/game/roam/cityLayers';
 import {
+  spawnTrainOnLine,
   spawnHighSpeedTrain,
   spawnTrain,
   updateTrain,
@@ -173,7 +176,7 @@ console.log('1) 公交线路规划：总站串联站牌生成闭合环线');
 
 console.log('2) 落位规则：公交站/高铁轨道/高铁站');
 {
-  const size = 24;
+  const size = 32;
   let state = makeGrassState(size);
   // 道路 y=5
   for (let x = 0; x < size; x++) state.grid[5][x] = makeTile('road');
@@ -209,40 +212,40 @@ console.log('2) 落位规则：公交站/高铁轨道/高铁站');
   const railOnRoad = placeBuilding({ ...state, selectedTool: 'rail' }, 10, 5, 'rail', null);
   check('普通铁路仍可与道路平交（叠层）', railOnRoad !== state && railOnRoad.grid[5][10].hasRailOverlay === true);
 
-  // 高铁站（2×2）
+  // 高铁站（12×2）
   const withStation = placeLandmark({ ...state, selectedTool: 'select' }, 14, 10, 'grand_rail_terminal');
-  check('中央火车总站 2×2 落位成功', withStation.grid[10][14].building.type === 'grand_rail_terminal' &&
-    withStation.grid[11][15].building.type === 'empty');
+  check('中央火车总站 12×2 落位成功', withStation.grid[10][14].building.type === 'grand_rail_terminal' &&
+    withStation.grid[11][25].building.type === 'empty');
   // 普通铁路不能贴到高铁站占地上
-  const railOnStation = placeBuilding({ ...withStation, selectedTool: 'rail' }, 15, 11, 'rail', null);
-  check('普通铁路不能铺进高铁站占地', railOnStation === withStation || railOnStation.grid[11][15].building.type === 'empty');
+  const railOnStation = placeBuilding({ ...withStation, selectedTool: 'rail' }, 25, 11, 'rail', null);
+  check('普通铁路不能铺进高铁站占地', railOnStation === withStation || railOnStation.grid[11][25].building.type === 'empty');
 }
 
 console.log('3) 高铁网络：站间连通、网络隔离与路径规划');
 {
-  const size = 24;
+  const size = 40;
   let state = makeGrassState(size);
   state.grid = makeGrid(size);
   state = placeLandmark(state, 2, 4, 'grand_rail_terminal');
-  state = placeLandmark(state, 14, 4, 'grand_rail_terminal');
-  // 高铁站占地 4 格都是 empty/building 标记（保持 placeBuilding 结果）
-  // 铺设高铁轨道：x=4..13 at y=5（两端分别与两座站占地相邻）
-  for (let x = 4; x <= 13; x++) {
+  state = placeLandmark(state, 24, 4, 'grand_rail_terminal');
+  // 高铁站占地 24 格都是 empty/building 标记（保持 placeBuilding 结果）
+  // 铺设高铁轨道：x=14..23 at y=5（两端分别与两座站占地相邻）
+  for (let x = 14; x <= 23; x++) {
     state = placeBuilding({ ...state, selectedTool: 'hsr' }, x, 5, 'rail', null);
   }
   const grid = state.grid;
   check('高铁站识别：2 座高铁站', findRailStations(grid, size, 'high_speed').length === 2, findRailStations(grid, size, 'high_speed'));
   check('普通铁路网不识别高铁站', findRailStations(grid, size, 'standard').length === 0 && !isRailStationTile(grid, size, 2, 4, 'standard'));
-  check('高铁站四格都算站体占地', isRailStationTile(grid, size, 14, 4, 'high_speed') && isRailStationTile(grid, size, 15, 5, 'high_speed'));
+  check('高铁站24 格都算站体占地', isRailStationTile(grid, size, 24, 4, 'high_speed') && isRailStationTile(grid, size, 35, 5, 'high_speed'));
   check('高铁轨道计数正确', countRailTiles(grid, size, 'high_speed') === 10, countRailTiles(grid, size, 'high_speed'));
-  check('普通铁路网不把高铁轨道算进去', countRailTiles(grid, size, 'standard') === 0 && !isRailTile(grid, size, 4, 5, 'standard'));
-  const conn = getAdjacentRail(grid, size, 4, 5, 'high_speed');
+  check('普通铁路网不把高铁轨道算进去', countRailTiles(grid, size, 'standard') === 0 && !isRailTile(grid, size, 14, 5, 'standard'));
+  const conn = getAdjacentRail(grid, size, 14, 5, 'high_speed');
   check('高铁轨道与站体相邻形成连接', conn.west === true || conn.east === true || conn.north === true || conn.south === true, conn);
-  const trackType = getTrackType(getAdjacentRail(grid, size, 6, 5, 'high_speed'));
-  check('站间直段判定为沿 x 轴直线（straight_ns）', trackType === 'straight_ns', trackType);
-  const path = findPathOnRails(grid, size, 2, 4, 14, 4, 'high_speed');
+  const straight = getAdjacentRail(grid, size, 16, 5, 'high_speed');
+  check('站间直段仅沿 x 轴连通', straight.north && straight.south && !straight.east && !straight.west, straight);
+  const path = findPathOnRails(grid, size, 2, 4, 24, 4, 'high_speed');
   check('高铁站间可规划出路径', !!path && path.length >= 12, path?.length);
-  check('普通铁路网找不到这条路径', findPathOnRails(grid, size, 2, 4, 14, 4, 'standard') === null);
+  check('普通铁路网找不到这条路径', findPathOnRails(grid, size, 2, 4, 24, 4, 'standard') === null);
 
   // 仅一座高铁站时不能开行动车组
   const falseSpawn = spawnHighSpeedTrain(grid, size, { current: 0 });
@@ -254,19 +257,27 @@ console.log('3) 高铁网络：站间连通、网络隔离与路径规划');
       falseSpawn.carriages[0].type === 'emu_nose' &&
       falseSpawn.carriages[falseSpawn.carriages.length - 1].type === 'emu_nose' &&
       falseSpawn.carriages.some((c) => c.type === 'emu_pantograph'));
-    check('动车组路线起终点是两座高铁站', falseSpawn.route!.length >= 12 &&
-      ((falseSpawn.route![0].x === 2 && falseSpawn.route![0].y === 4) || (falseSpawn.route![0].x === 14 && falseSpawn.route![0].y === 4)));
-    // 逐帧推进：途中停站、抵达终点站后退出运营
+    check('动车组路线起终点在两座车站的站台中央', falseSpawn.route!.length >= 24 &&
+      [8,29].includes(falseSpawn.route![0].x) && falseSpawn.route![0].y===5);
+    const xs=falseSpawn.carriages.map(car=>car.tileX+(car.direction==='south'?1:-1)*car.progress);
+    check('到站时车厢按25.5米间距分布且不折叠', xs.every((x,i)=>!i||Math.abs(Math.abs(x-xs[i-1])*20-25.5)<.01));
+    // 逐帧推进：途中停站、抵达终点站后折返循环运营（不再到终点退出）
     let alive = true;
     let sawStation = false;
     let maxRouteIndex = 0;
+    let sawTerminalStop = false;
     for (let step = 0; step < 900 && alive; step++) {
-      alive = updateTrain(falseSpawn, 0.15, 1, grid, size, [], false);
-      if (falseSpawn.atStation) sawStation = true;
+      alive = updateTrain(falseSpawn, 0.15, 1, grid, size);
+      if (falseSpawn.atStation) {
+        sawStation = true;
+        if (falseSpawn.routeStops?.some((s) => s.terminal && s.pathIndex === falseSpawn.routeIndex)) sawTerminalStop = true;
+      }
       if ((falseSpawn.routeIndex ?? 0) > maxRouteIndex) maxRouteIndex = falseSpawn.routeIndex ?? 0;
     }
     check('动车组在中间/终点站停靠', sawStation);
-    check('动车组抵达终点站后退出运营', !alive && maxRouteIndex === falseSpawn.route!.length - 1, { alive, maxRouteIndex, routeLen: falseSpawn.route!.length });
+    check('动车组抵达终点站后折返循环运营（不退出）',
+      alive && maxRouteIndex === falseSpawn.route!.length - 1 && sawTerminalStop,
+      { alive, maxRouteIndex, routeLen: falseSpawn.route!.length, sawTerminalStop });
   }
 
   // 普铁列车不会出现在纯高铁网络
@@ -276,9 +287,9 @@ console.log('3) 高铁网络：站间连通、网络隔离与路径规划');
   let shortState = makeGrassState(size);
   shortState.grid = makeGrid(size);
   shortState = placeLandmark(shortState, 2, 4, 'grand_rail_terminal');
-  shortState = placeLandmark(shortState, 6, 4, 'grand_rail_terminal');
-  // 两站相邻：(2..3) 与 (6..7)，只有中间 x=4,5 两格
-  for (let x = 4; x <= 5; x++) shortState = placeBuilding({ ...shortState, selectedTool: 'hsr' }, x, 5, 'rail', null);
+  shortState = placeLandmark(shortState, 16, 4, 'grand_rail_terminal');
+  // 两站相邻：(2..13) 与 (16..27)，只有中间 x=14,15 两格
+  for (let x = 14; x <= 15; x++) shortState = placeBuilding({ ...shortState, selectedTool: 'hsr' }, x, 5, 'rail', null);
   check('高铁轨道少于最少格数不发车', countRailTiles(shortState.grid, size, 'high_speed') < MIN_HSR_TRACK_TILES &&
     spawnHighSpeedTrain(shortState.grid, size, { current: 0 }) === null);
 }
@@ -371,6 +382,16 @@ console.log('4) 写实交通层：公交/高铁站进入方式分担');
   gridHsr[10][18] = makeTile('empty');
   gridHsr[11][17] = makeTile('empty');
   gridHsr[11][18] = makeTile('empty');
+  // 两座高铁站之间铺高铁轨道（同一条线路连通后才可按高铁分担；穿过 y=5 道路处直接改为轨道格）
+  const hsrTileAt = () => {
+    const t = makeTile('rail');
+    t.building.railGrade = 'high_speed';
+    return t;
+  };
+  for (const [tx, ty] of [[5, 3], [6, 3], [6, 4], [6, 5], [6, 6], [6, 7], [6, 8], [6, 9], [6, 10], [6, 11]]) {
+    gridHsr[ty][tx] = hsrTileAt();
+  }
+  for (let tx = 7; tx <= 16; tx++) gridHsr[11][tx] = hsrTileAt();
   let curHsr: any = { ...state, grid: gridHsr, trips: [], roadStates: {} };
   let transitWithHsr = 0;
   let generatedHsr = 0;
@@ -418,10 +439,7 @@ console.log('5) 集装箱港口：临水要求与远洋货船靠泊');
   const coastal = placeLandmark(state, 8, 5, 'container_port');
   check('临水的集装箱港口可落位', coastal.grid[5][8].building.type === 'container_port');
 
-  const world: any = {
-    grid: coastal.grid, gridSize: size,
-    offset: { x: 0, y: 0 }, zoom: 1, speed: 1, canvasSize: { width: 800, height: 600 },
-  };
+  const world = { grid: coastal.grid, gridSize: size, speed: 1 };
   const features = getWaterFeatures(world);
   const port = features.oceanMarinas.find((d: any) => d.type === 'port');
   check('远洋航道识别集装箱港口为靠泊目标', !!port && port.x === 8 && port.y === 5, features.oceanMarinas);
@@ -477,16 +495,16 @@ console.log('7) 高铁高架桥：跨水拖拽生成带桥墩的高架桥');
   check('高铁路径可经高架桥跨水连通', !!viaductPath && viaductPath.some((p) => p.x === 6 && p.y === 5), viaductPath?.length);
 
   // 两座高铁站经高架桥连通 → 可开行动车组
-  let stState = makeGrassState(size);
-  for (let y = 4; y <= 6; y++) for (let x = 5; x <= 7; x++) stState.grid[y][x] = makeTile('water');
+  let stState = makeGrassState(36);
+  for (let y = 4; y <= 6; y++) for (let x = 15; x <= 17; x++) stState.grid[y][x] = makeTile('water');
   stState = placeLandmark(stState, 1, 4, 'grand_rail_terminal');
-  stState = placeLandmark(stState, 10, 4, 'grand_rail_terminal');
-  for (const x of [3, 4, 8, 9]) stState = placeBuilding({ ...stState, selectedTool: 'hsr' }, x, 5, 'rail', null);
-  stState = createBridgesOnPath(stState, pathTiles, 'hsr');
-  const overViaduct = spawnHighSpeedTrain(stState.grid, size, { current: 0 });
+  stState = placeLandmark(stState, 20, 4, 'grand_rail_terminal');
+  for (const x of [13, 14, 18, 19]) stState = placeBuilding({ ...stState, selectedTool: 'hsr' }, x, 5, 'rail', null);
+  stState = createBridgesOnPath(stState, pathTiles.map(p=>({...p,x:p.x+10})), 'hsr');
+  const overViaduct = spawnHighSpeedTrain(stState.grid, 36, { current: 0 });
   check('两座高铁站经高架桥连接后可开行动车组',
-    !!overViaduct && (overViaduct.route ?? []).some((p) => p.x === 6 && p.y === 5) &&
-    isRailTile(stState.grid, size, 6, 5, 'high_speed'), overViaduct?.route?.length);
+    !!overViaduct && (overViaduct.route ?? []).some((p) => p.x === 16 && p.y === 5) &&
+    isRailTile(stState.grid, 36, 16, 5, 'high_speed'), overViaduct?.route?.length);
 
   // 普通铁路跨水仍生成普铁桥
   let classicState = makeGrassState(size);
@@ -569,6 +587,12 @@ console.log('8) 综合换乘枢纽：总站 + 轨道站同台换乘与联程分�
 
   // 有枢纽：岗位端高铁站 + 紧邻公交总站的高铁站（间距 ≤2 格）→ 组成枢纽，出现公交 → 高铁联程出行
   const gridHub = addStation(addStation(makeBaseGrid(), 17, 10), 10, 6);
+  // 两座高铁站之间铺高铁轨道，形成同一条高铁线路（枢纽站与岗位端站连通，联程才成立）
+  for (const [tx, ty] of [[12, 7], [13, 7], [14, 7], [15, 7], [16, 7], [16, 8], [16, 9], [16, 10]]) {
+    const t = makeTile('rail');
+    t.building.railGrade = 'high_speed';
+    gridHub[ty][tx] = t;
+  }
   const hubs = findInterchangeHubs(gridHub, size);
   check('总站紧邻高铁站自动组成 1 座换乘枢纽',
     hubs.length === 1 && hubs[0].depot.x === 8 && hubs[0].depot.y === 6 &&
@@ -585,6 +609,45 @@ console.log('8) 综合换乘枢纽：总站 + 轨道站同台换乘与联程分�
   gridNoLine[6][4] = makeTile('grass');
   const gridNoLineStation = addStation(gridNoLine, 10, 6);
   check('未开通公交线路的车场不计入枢纽', planBusLines(gridNoLineStation, size).length === 0 && findInterchangeHubs(gridNoLineStation, size).length === 0);
+}
+
+console.log('9) 三维列车跟随与高架分层');
+{
+  // 同一走廊下方有地铁，上方有高铁。用场景的可选车厢校验地表和高架。
+  const grid = makeGrid(12);
+  const path = [2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3].map(x => ({ x, y: 6 }));
+  for (const { x, y } of path) {
+    grid[y][x].hasSubway = true;
+    grid[y][x].building = { ...grid[y][x].building, type: 'rail', railGrade: 'high_speed' };
+  }
+  grid[6][3].heightLevel = 1;
+  const line = {
+    id: 1, name: '测试线', path, length: path.length, loop: false, color: '#0ea5e9',
+    stops: [{ pathIndex: 0, stationX: 2, stationY: 6, terminal: true }],
+  };
+  const ids = { current: 1 };
+  const metro = spawnTrainOnLine({ ...line, kind: 'metro' }, ids);
+  const hsr = spawnTrainOnLine({ ...line, kind: 'high_speed' }, ids);
+  const actor = { kind: 'train' as const, id: metro.id, entity: metro };
+  const actors = [actor, { kind: 'train' as const, id: hsr.id, entity: hsr }];
+  const models = createActors3D();
+  models.update(actors, grid, undefined, 0, null);
+  const surfaceCars = models.visibleActors;
+  check('地面高铁所有车厢可选，地下车厢不可点击',
+    surfaceCars.length === hsr.carriages.length && surfaceCars.every(m => m.actor.id === hsr.id));
+  const heights = surfaceCars.map(m => m.pose.lift);
+  metro.stationWaitTimer = 0;
+  updateTrain(metro, 0.5, 1, grid, grid.length);
+  check('隐藏时地铁继续运行，仍有跟随坐标', worldPoint(actor)!.x > 2);
+  for (const { x, y } of path) {
+    grid[y][x].building.type = 'grass';
+    grid[y][x].elevated = { type: 'rail', railGrade: 'high_speed' };
+  }
+  models.update(actors, grid, undefined, 0, null);
+  check('高架高铁车厢随桥面抬升，地下列车仍不可点击',
+    models.visibleActors.length === hsr.carriages.length &&
+    models.visibleActors.every((m, i) => m.actor.id === hsr.id && m.pose.lift > heights[i]));
+  disposeGroup(models.group);
 }
 
 console.log(`\n结果：${pass} 通过，${fail} 失败`);

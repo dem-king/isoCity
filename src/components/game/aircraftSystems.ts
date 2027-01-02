@@ -1,26 +1,20 @@
+import { positionFlight, helipad } from './flightScale';
+import { boardTravellers } from './roam/assetPacks/transport/access';
 import { speedMultiplierFor } from './speedMultiplier';
-import { useCallback } from 'react';
-import { Airplane, Helicopter, WorldRenderState, TILE_WIDTH, TILE_HEIGHT, PlaneType } from './types';
+import { useCallback, useRef } from 'react';
+import { Airplane, Helicopter, type Pedestrian, WorldRenderState } from './types';
 import {
   AIRPLANE_MIN_POPULATION,
   AIRPLANE_COLORS,
-  CONTRAIL_MAX_AGE,
-  CONTRAIL_SPAWN_INTERVAL,
   HELICOPTER_MIN_POPULATION,
   HELICOPTER_COLORS,
-  ROTOR_WASH_MAX_AGE,
-  ROTOR_WASH_SPAWN_INTERVAL,
   PLANE_TYPES,
-  AIRPLANE_MIN_ZOOM_FAR,
-  HELICOPTER_MIN_ZOOM_FAR,
-  HELICOPTER_MIN_ZOOM,
 } from './constants';
-import { gridToScreen } from './utils';
-import { createContrailParticle } from './aircraftGeometry';
-import { findAirports, findHeliports } from './gridFinders';
+import { calculateTotalPopulation, findAirports, findHeliports } from './gridFinders';
 
 export interface AircraftSystemRefs {
   airplanesRef: React.MutableRefObject<Airplane[]>;
+  pedestriansRef?: React.MutableRefObject<Pedestrian[]>;
   airplaneIdRef: React.MutableRefObject<number>;
   airplaneSpawnTimerRef: React.MutableRefObject<number>;
   helicoptersRef: React.MutableRefObject<Helicopter[]>;
@@ -32,7 +26,6 @@ export interface AircraftSystemState {
   worldStateRef: React.MutableRefObject<WorldRenderState>;
   gridVersionRef: React.MutableRefObject<number>;
   cachedPopulationRef: React.MutableRefObject<{ count: number; gridVersion: number }>;
-  isMobile: boolean;
 }
 
 export function useAircraftSystems(
@@ -40,7 +33,7 @@ export function useAircraftSystems(
   systemState: AircraftSystemState
 ) {
   const {
-    airplanesRef,
+    airplanesRef, pedestriansRef,
     airplaneIdRef,
     airplaneSpawnTimerRef,
     helicoptersRef,
@@ -48,34 +41,37 @@ export function useAircraftSystems(
     helicopterSpawnTimerRef,
   } = refs;
 
-  const { worldStateRef, gridVersionRef, cachedPopulationRef, isMobile } = systemState;
+  const { worldStateRef, gridVersionRef, cachedPopulationRef } = systemState;
 
-  // Find airports callback
-  const findAirportsCallback = useCallback((): { x: number; y: number }[] => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findAirports(currentGrid, currentGridSize);
-  }, [worldStateRef]);
-
-  // Find heliports callback
-  const findHeliportsCallback = useCallback(() => {
-    const { grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    return findHeliports(currentGrid, currentGridSize);
-  }, [worldStateRef]);
+  // Airports and helipads only change with the grid.
+  const airfields = useRef<{
+    version: number;
+    airports: ReturnType<typeof findAirports>;
+    heliports: ReturnType<typeof findHeliports>;
+  } | null>(null);
+  const getAirfields = useCallback(() => {
+    const version = gridVersionRef.current;
+    if (airfields.current?.version !== version) {
+      const { grid, gridSize } = worldStateRef.current;
+      airfields.current = {
+        version,
+        airports: findAirports(grid, gridSize),
+        heliports: findHeliports(grid, gridSize),
+      };
+    }
+    return airfields.current;
+  }, [worldStateRef, gridVersionRef]);
+  const findAirportsCallback = useCallback(() => getAirfields().airports, [getAirfields]);
+  const findHeliportsCallback = useCallback(() => getAirfields().heliports, [getAirfields]);
 
   // Update airplanes - spawn, move, and manage lifecycle
   const updateAirplanes = useCallback((delta: number) => {
-    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) {
       return;
     }
     
-    // Clear airplanes if zoomed out too far (for large map performance)
-    if (currentZoom < AIRPLANE_MIN_ZOOM_FAR) {
-      airplanesRef.current = [];
-      return;
-    }
-
     // Find airports and check population
     const airports = findAirportsCallback();
     
@@ -85,13 +81,7 @@ export function useAircraftSystems(
     if (cachedPopulationRef.current.gridVersion === currentGridVersion) {
       totalPopulation = cachedPopulationRef.current.count;
     } else {
-      // Recalculate and cache
-      totalPopulation = 0;
-      for (let y = 0; y < currentGridSize; y++) {
-        for (let x = 0; x < currentGridSize; x++) {
-          totalPopulation += currentGrid[y][x].building.population || 0;
-        }
-      }
+      totalPopulation = calculateTotalPopulation(currentGrid, currentGridSize);
       cachedPopulationRef.current = { count: totalPopulation, gridVersion: currentGridVersion };
     }
 
@@ -113,195 +103,41 @@ export function useAircraftSystems(
       // Pick a random airport
       const airport = airports[Math.floor(Math.random() * airports.length)];
       
-      // Convert airport tile to screen coordinates
-      const { screenX: airportScreenX, screenY: airportScreenY } = gridToScreen(airport.x, airport.y, 0, 0);
-      const airportCenterX = airportScreenX + TILE_WIDTH * 2; // Center of 4x4 airport
-      const airportCenterY = airportScreenY + TILE_HEIGHT * 2;
-      
-      // Decide if taking off or arriving from distance
-      const isTakingOff = Math.random() < 0.5;
-      
-      if (isTakingOff) {
-        // Taking off from airport
-        const angle = Math.random() * Math.PI * 2; // Random direction
-        const planeType = PLANE_TYPES[Math.floor(Math.random() * PLANE_TYPES.length)] as PlaneType;
-        airplanesRef.current.push({
-          id: airplaneIdRef.current++,
-          x: airportCenterX,
-          y: airportCenterY,
-          angle: angle,
-          state: 'taking_off',
-          speed: 30 + Math.random() * 20, // Slow during takeoff
-          altitude: 0,
-          targetAltitude: 1,
-          airportX: airport.x,
-          airportY: airport.y,
-          stateProgress: 0,
-          contrail: [],
-          lifeTime: 30 + Math.random() * 20, // 30-50 seconds of flight
-          color: AIRPLANE_COLORS[Math.floor(Math.random() * AIRPLANE_COLORS.length)],
-          planeType: planeType,
-        });
-      } else {
-        // Arriving from the edge of the map
-        const edge = Math.floor(Math.random() * 4);
-        let startX: number, startY: number;
-        
-        // Calculate map bounds in screen space
-        const mapCenterX = 0;
-        const mapCenterY = currentGridSize * TILE_HEIGHT / 2;
-        const mapExtent = currentGridSize * TILE_WIDTH;
-        
-        switch (edge) {
-          case 0: // From top
-            startX = mapCenterX + (Math.random() - 0.5) * mapExtent;
-            startY = mapCenterY - mapExtent / 2 - 200;
-            break;
-          case 1: // From right
-            startX = mapCenterX + mapExtent / 2 + 200;
-            startY = mapCenterY + (Math.random() - 0.5) * mapExtent / 2;
-            break;
-          case 2: // From bottom
-            startX = mapCenterX + (Math.random() - 0.5) * mapExtent;
-            startY = mapCenterY + mapExtent / 2 + 200;
-            break;
-          default: // From left
-            startX = mapCenterX - mapExtent / 2 - 200;
-            startY = mapCenterY + (Math.random() - 0.5) * mapExtent / 2;
-            break;
-        }
-        
-        // Calculate angle to airport
-        const angleToAirport = Math.atan2(airportCenterY - startY, airportCenterX - startX);
-        const planeType = PLANE_TYPES[Math.floor(Math.random() * PLANE_TYPES.length)] as PlaneType;
-        
-        airplanesRef.current.push({
-          id: airplaneIdRef.current++,
-          x: startX,
-          y: startY,
-          angle: angleToAirport,
-          state: 'flying',
-          speed: 80 + Math.random() * 40, // Faster when cruising
-          altitude: 1,
-          targetAltitude: 1,
-          airportX: airport.x,
-          airportY: airport.y,
-          stateProgress: 0,
-          contrail: [],
-          lifeTime: 30 + Math.random() * 20,
-          color: AIRPLANE_COLORS[Math.floor(Math.random() * AIRPLANE_COLORS.length)],
-          planeType: planeType,
-        });
+      if (!airplanesRef.current.some(a=>a.airportX===airport.x && a.airportY===airport.y)) {
+        const departure=Math.random()<.5;
+        const plane: Airplane={
+          id:airplaneIdRef.current++,airportX:airport.x,airportY:airport.y,
+          departure,elapsed:0,x:0,y:0,angle:0,speed:0,state:departure?'taxiing':'landing',
+          altitude:departure?0:1,targetAltitude:departure?1:0,
+          lifeTime:300,color:AIRPLANE_COLORS[Math.floor(Math.random()*AIRPLANE_COLORS.length)],
+          planeType:PLANE_TYPES[Math.floor(Math.random()*PLANE_TYPES.length)],
+        };
+        positionFlight(plane,0);
+        airplanesRef.current.push(plane);
       }
-      
       airplaneSpawnTimerRef.current = 2 + Math.random() * 5; // 2-7 seconds between spawns
     }
 
     // Update existing airplanes
     airplanesRef.current = airplanesRef.current.filter((plane) => {
-      // Update contrail particles - shorter duration on mobile for performance
-      const contrailMaxAge = isMobile ? 0.8 : CONTRAIL_MAX_AGE;
-      const contrailSpawnInterval = isMobile ? 0.06 : CONTRAIL_SPAWN_INTERVAL;
-      plane.contrail = plane.contrail
-        .map(p => ({ ...p, age: p.age + delta, opacity: Math.max(0, 1 - p.age / contrailMaxAge) }))
-        .filter(p => p.age < contrailMaxAge);
-      
-      // Add new contrail particles at high altitude (less frequent on mobile)
-      if (plane.altitude > 0.7) {
-        plane.stateProgress += delta;
-        if (plane.stateProgress >= contrailSpawnInterval) {
-          plane.stateProgress -= contrailSpawnInterval;
-          plane.contrail.push(createContrailParticle(plane));
-        }
+      if (currentGrid[plane.airportY]?.[plane.airportX]?.building.type!=='airport') return false;
+      const dt=delta*speedMultiplier;
+      if (pedestriansRef && plane.state==='taxiing' &&
+          (!plane.elapsed||Math.floor(plane.elapsed*2)!==Math.floor((plane.elapsed+dt)*2))) {
+        boardTravellers(plane,pedestriansRef.current);
       }
-      
-      // Update based on state
-      switch (plane.state) {
-        case 'taking_off': {
-          // Move forward and climb
-          plane.x += Math.cos(plane.angle) * plane.speed * delta * speedMultiplier;
-          plane.y += Math.sin(plane.angle) * plane.speed * delta * speedMultiplier;
-          plane.altitude = Math.min(1, plane.altitude + delta * 0.3); // Climb rate
-          plane.speed = Math.min(120, plane.speed + delta * 20); // Accelerate
-          
-          if (plane.altitude >= 1) {
-            plane.state = 'flying';
-          }
-          break;
-        }
-        
-        case 'flying': {
-          // Move forward at cruising speed
-          plane.x += Math.cos(plane.angle) * plane.speed * delta * speedMultiplier;
-          plane.y += Math.sin(plane.angle) * plane.speed * delta * speedMultiplier;
-          
-          plane.lifeTime -= delta;
-          
-          // Check if near airport and should land
-          const { screenX: airportScreenX, screenY: airportScreenY } = gridToScreen(plane.airportX, plane.airportY, 0, 0);
-          const airportCenterX = airportScreenX + TILE_WIDTH * 2;
-          const airportCenterY = airportScreenY + TILE_HEIGHT * 2;
-          const distToAirport = Math.hypot(plane.x - airportCenterX, plane.y - airportCenterY);
-          
-          // Start landing approach when close enough and lifetime is low
-          if (distToAirport < 400 && plane.lifeTime < 10) {
-            plane.state = 'landing';
-            plane.targetAltitude = 0;
-            // Adjust angle to point at airport
-            plane.angle = Math.atan2(airportCenterY - plane.y, airportCenterX - plane.x);
-          } else if (plane.lifeTime <= 0) {
-            // Despawn if too far from airport and out of time
-            return false;
-          }
-          break;
-        }
-        
-        case 'landing': {
-          // Descend and slow down while approaching airport
-          const { screenX: airportScreenX, screenY: airportScreenY } = gridToScreen(plane.airportX, plane.airportY, 0, 0);
-          const airportCenterX = airportScreenX + TILE_WIDTH * 2;
-          const airportCenterY = airportScreenY + TILE_HEIGHT * 2;
-          
-          // Adjust angle to point at airport
-          const angleToAirport = Math.atan2(airportCenterY - plane.y, airportCenterX - plane.x);
-          plane.angle = angleToAirport;
-          
-          plane.x += Math.cos(plane.angle) * plane.speed * delta * speedMultiplier;
-          plane.y += Math.sin(plane.angle) * plane.speed * delta * speedMultiplier;
-          plane.altitude = Math.max(0, plane.altitude - delta * 0.25); // Descend
-          plane.speed = Math.max(30, plane.speed - delta * 15); // Decelerate
-          
-          const distToAirport = Math.hypot(plane.x - airportCenterX, plane.y - airportCenterY);
-          if (distToAirport < 50 || plane.altitude <= 0) {
-            // Landed - remove plane
-            return false;
-          }
-          break;
-        }
-        
-        case 'taxiing':
-          // Not implemented - planes just land and disappear
-          return false;
-      }
-      
-      return true;
+      return positionFlight(plane,dt);
     });
-  }, [worldStateRef, gridVersionRef, cachedPopulationRef, airplanesRef, airplaneIdRef, airplaneSpawnTimerRef, findAirportsCallback, isMobile]);
+  }, [worldStateRef, gridVersionRef, cachedPopulationRef, airplanesRef, airplaneIdRef, airplaneSpawnTimerRef, pedestriansRef, findAirportsCallback]);
 
   // Update helicopters - spawn, move between hospitals/airports, and manage lifecycle
   const updateHelicopters = useCallback((delta: number) => {
-    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) {
       return;
     }
     
-    // Clear helicopters if zoomed out too far (for large map performance)
-    if (currentZoom < HELICOPTER_MIN_ZOOM_FAR) {
-      helicoptersRef.current = [];
-      return;
-    }
-
     // Find heliports
     const heliports = findHeliportsCallback();
     
@@ -311,13 +147,7 @@ export function useAircraftSystems(
     if (cachedPopulationRef.current.gridVersion === currentGridVersion) {
       totalPopulation = cachedPopulationRef.current.count;
     } else {
-      // Recalculate and cache
-      totalPopulation = 0;
-      for (let y = 0; y < currentGridSize; y++) {
-        for (let x = 0; x < currentGridSize; x++) {
-          totalPopulation += currentGrid[y][x].building.population || 0;
-        }
-      }
+      totalPopulation = calculateTotalPopulation(currentGrid, currentGridSize);
       cachedPopulationRef.current = { count: totalPopulation, gridVersion: currentGridVersion };
     }
 
@@ -349,14 +179,10 @@ export function useAircraftSystems(
         const dest = otherHeliports[Math.floor(Math.random() * otherHeliports.length)];
         
         // Convert origin tile to screen coordinates
-        const { screenX: originScreenX, screenY: originScreenY } = gridToScreen(origin.x, origin.y, 0, 0);
-        const originCenterX = originScreenX + TILE_WIDTH * origin.size / 2;
-        const originCenterY = originScreenY + TILE_HEIGHT * origin.size / 2;
+        const {x:originCenterX,y:originCenterY}=helipad(origin.x,origin.y,origin.size);
         
         // Convert destination tile to screen coordinates
-        const { screenX: destScreenX, screenY: destScreenY } = gridToScreen(dest.x, dest.y, 0, 0);
-        const destCenterX = destScreenX + TILE_WIDTH * dest.size / 2;
-        const destCenterY = destScreenY + TILE_HEIGHT * dest.size / 2;
+        const {x:destCenterX,y:destCenterY}=helipad(dest.x,dest.y,dest.size);
         
         // Calculate angle to destination
         const angleToDestination = Math.atan2(destCenterY - originCenterY, destCenterX - originCenterX);
@@ -382,8 +208,6 @@ export function useAircraftSystems(
           destType: dest.type,
           destScreenX: destCenterX,
           destScreenY: destCenterY,
-          stateProgress: 0,
-          rotorWash: [],
           rotorAngle: 0,
           color: HELICOPTER_COLORS[Math.floor(Math.random() * HELICOPTER_COLORS.length)],
           // Searchlight starts pointing forward-down, sweeps side to side
@@ -406,30 +230,6 @@ export function useAircraftSystems(
       heli.searchlightAngle += delta * heli.searchlightSweepSpeed;
       // Update base angle to follow helicopter direction for more natural sweep
       heli.searchlightBaseAngle = heli.angle + Math.PI / 2;
-      
-      // Update rotor wash particles - shorter duration on mobile
-      const washMaxAge = isMobile ? 0.4 : ROTOR_WASH_MAX_AGE;
-      const washSpawnInterval = isMobile ? 0.08 : ROTOR_WASH_SPAWN_INTERVAL;
-      heli.rotorWash = heli.rotorWash
-        .map(p => ({ ...p, age: p.age + delta, opacity: Math.max(0, 1 - p.age / washMaxAge) }))
-        .filter(p => p.age < washMaxAge);
-      
-      // Add new rotor wash particles when flying
-      if (heli.altitude > 0.2 && heli.state === 'flying') {
-        heli.stateProgress += delta;
-        if (heli.stateProgress >= washSpawnInterval) {
-          heli.stateProgress -= washSpawnInterval;
-          // Single small rotor wash particle behind helicopter
-          const behindAngle = heli.angle + Math.PI;
-          const offsetDist = 6;
-          heli.rotorWash.push({
-            x: heli.x + Math.cos(behindAngle) * offsetDist,
-            y: heli.y + Math.sin(behindAngle) * offsetDist,
-            age: 0,
-            opacity: 1
-          });
-        }
-      }
       
       // Update based on state
       switch (heli.state) {
@@ -497,7 +297,7 @@ export function useAircraftSystems(
       
       return true;
     });
-  }, [worldStateRef, gridVersionRef, cachedPopulationRef, helicoptersRef, helicopterIdRef, helicopterSpawnTimerRef, findHeliportsCallback, isMobile]);
+  }, [worldStateRef, gridVersionRef, cachedPopulationRef, helicoptersRef, helicopterIdRef, helicopterSpawnTimerRef, findHeliportsCallback]);
 
   return {
     updateAirplanes,
@@ -506,8 +306,3 @@ export function useAircraftSystems(
     findHeliportsCallback,
   };
 }
-
-
-
-
-

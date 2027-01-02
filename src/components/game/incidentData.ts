@@ -736,15 +736,15 @@ export function getFireDescription(fireType: FireType): string {
   return FIRE_DATA[fireType]?.description || '建筑起火，消防车正在赶往现场。';
 }
 
-// Get fire description based on tile coordinates (deterministic)
-export function getFireDescriptionForTile(x: number, y: number): string {
-  // Use coordinates to deterministically pick a fire type
-  const index = Math.abs((x * 31 + y * 17) % FIRE_TYPES.length);
-  return FIRE_DATA[FIRE_TYPES[index]].description;
+function fireForTile(x: number, y: number) {
+  const index = Math.abs(Math.round(x * 31 + y * 17) % FIRE_TYPES.length);
+  return FIRE_DATA[FIRE_TYPES[index]];
 }
 
-// Get fire name based on tile coordinates (deterministic)
+export function getFireDescriptionForTile(x: number, y: number): string {
+  return fireForTile(x, y).description;
+}
+
 export function getFireNameForTile(x: number, y: number): string {
-  const index = Math.abs((x * 31 + y * 17) % FIRE_TYPES.length);
-  return FIRE_DATA[FIRE_TYPES[index]].name;
+  return fireForTile(x, y).name;
 }

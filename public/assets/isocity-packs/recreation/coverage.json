@@ -1,0 +1,1475 @@
+{
+  "packId": "recreation",
+  "integrated": true,
+  "totals": {
+    "bakes": 296,
+    "rays": 672,
+    "placements": 268,
+    "triangles": {
+      "near": 417986,
+      "far": 77982
+    },
+    "bytes": {
+      "near": 35673318,
+      "far": 6370354
+    }
+  },
+  "coverage": [
+    {
+      "type": "basketball_courts",
+      "label": "篮球场",
+      "size": 2,
+      "sheet": "parks",
+      "row": 0,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:basketball_courts",
+      "status": "精建",
+      "use": "运球投篮",
+      "triangles": {
+        "near": 7044,
+        "far": 1352
+      },
+      "bytes": {
+        "near": 561744,
+        "far": 106384
+      },
+      "height": 0.4987
+    },
+    {
+      "type": "soccer_field_small",
+      "label": "社区足球场",
+      "size": 2,
+      "sheet": "parks",
+      "row": 1,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:soccer_field_small",
+      "status": "精建",
+      "use": "射门",
+      "triangles": {
+        "near": 4332,
+        "far": 970
+      },
+      "bytes": {
+        "near": 344340,
+        "far": 76712
+      },
+      "height": 0.5759
+    },
+    {
+      "type": "baseball_field_small",
+      "label": "小型棒球场",
+      "size": 3,
+      "sheet": "parks",
+      "row": 0,
+      "col": 4,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:baseball_field_small",
+      "status": "精建",
+      "use": "挥棒击球",
+      "triangles": {
+        "near": 3048,
+        "far": 860
+      },
+      "bytes": {
+        "near": 239696,
+        "far": 67172
+      },
+      "height": 0.5805
+    },
+    {
+      "type": "football_field",
+      "label": "美式橄榄球场",
+      "size": 6,
+      "sheet": "parks",
+      "row": 1,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:football_field",
+      "status": "精建",
+      "use": "踢定位球",
+      "triangles": {
+        "near": 11358,
+        "far": 476
+      },
+      "bytes": {
+        "near": 908640,
+        "far": 38080
+      },
+      "height": 1.1018
+    },
+    {
+      "type": "baseball_stadium",
+      "label": "双层棒球馆",
+      "size": 6,
+      "sheet": "parks",
+      "row": 1,
+      "col": 2,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:baseball_stadium",
+      "status": "精建",
+      "use": "入场上看台",
+      "portal": {
+        "u": 0,
+        "v": 2.93,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 15424,
+        "far": 2792
+      },
+      "bytes": {
+        "near": 1229776,
+        "far": 221732
+      },
+      "height": 1.1075
+    },
+    {
+      "type": "swimming_pool",
+      "label": "露天泳池",
+      "size": 2,
+      "sheet": "parks",
+      "row": 2,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:swimming_pool",
+      "status": "精建",
+      "use": "分泳道游泳",
+      "triangles": {
+        "near": 10856,
+        "far": 1916
+      },
+      "bytes": {
+        "near": 868480,
+        "far": 153280
+      },
+      "height": 0.4709
+    },
+    {
+      "type": "skate_park",
+      "label": "滑板公园",
+      "size": 1,
+      "sheet": "parks",
+      "row": 2,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:skate_park",
+      "status": "精建",
+      "use": "滑板上坡",
+      "triangles": {
+        "near": 658,
+        "far": 222
+      },
+      "bytes": {
+        "near": 52862,
+        "far": 17982
+      },
+      "height": 0.2394
+    },
+    {
+      "type": "bleachers_field",
+      "label": "风雨看台球场",
+      "size": 1,
+      "sheet": "parks",
+      "row": 2,
+      "col": 3,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:bleachers_field",
+      "status": "精建",
+      "use": "看台助威",
+      "triangles": {
+        "near": 1330,
+        "far": 478
+      },
+      "bytes": {
+        "near": 106400,
+        "far": 38240
+      },
+      "height": 0.4445
+    },
+    {
+      "type": "clay_tennis_court",
+      "label": "社区网球场",
+      "size": 2,
+      "sheet": "landmark-parks",
+      "row": 0,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:clay_tennis_court",
+      "status": "精建",
+      "use": "挥拍练球",
+      "triangles": {
+        "near": 7898,
+        "far": 1442
+      },
+      "bytes": {
+        "near": 631840,
+        "far": 115360
+      },
+      "height": 0.4885
+    },
+    {
+      "type": "twin_tennis_courts",
+      "label": "双联网球场",
+      "size": 2,
+      "sheet": "landmark-new1",
+      "row": 1,
+      "col": 2,
+      "file": "/assets/sprites_red_water_new_1.webp",
+      "id": "recreation:twin_tennis_courts",
+      "status": "精建",
+      "use": "分场练球",
+      "triangles": {
+        "near": 10600,
+        "far": 1096
+      },
+      "bytes": {
+        "near": 848000,
+        "far": 87680
+      },
+      "height": 0.4885
+    },
+    {
+      "type": "fountain_plaza",
+      "label": "广场喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 0,
+      "col": 0,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_plaza",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2446,
+        "far": 380
+      },
+      "bytes": {
+        "near": 195088,
+        "far": 29438
+      },
+      "height": 0.317
+    },
+    {
+      "type": "fountain_tiered",
+      "label": "层叠喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 1,
+      "col": 0,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_tiered",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 7568,
+        "far": 1106
+      },
+      "bytes": {
+        "near": 612618,
+        "far": 88184
+      },
+      "height": 0.5201
+    },
+    {
+      "type": "fountain_angel",
+      "label": "天使雕像喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 0,
+      "col": 2,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_angel",
+      "status": "基础",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 1937,
+        "far": 594
+      },
+      "bytes": {
+        "near": 164765,
+        "far": 49222
+      },
+      "height": 0.503
+    },
+    {
+      "type": "fountain_dolphin",
+      "label": "海豚喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 0,
+      "col": 3,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_dolphin",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 1509,
+        "far": 426
+      },
+      "bytes": {
+        "near": 124309,
+        "far": 34598
+      },
+      "height": 0.4188
+    },
+    {
+      "type": "fountain_lotus",
+      "label": "莲花喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 1,
+      "col": 3,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_lotus",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2370,
+        "far": 606
+      },
+      "bytes": {
+        "near": 201292,
+        "far": 46556
+      },
+      "height": 0.316
+    },
+    {
+      "type": "pond_koi",
+      "label": "锦鲤池",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 3,
+      "col": 0,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:pond_koi",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 1913,
+        "far": 473
+      },
+      "bytes": {
+        "near": 177349,
+        "far": 38321
+      },
+      "height": 0.1207
+    },
+    {
+      "type": "pond_lily",
+      "label": "睡莲池",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 3,
+      "col": 3,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:pond_lily",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2420,
+        "far": 1048
+      },
+      "bytes": {
+        "near": 205958,
+        "far": 83766
+      },
+      "height": 0.1207
+    },
+    {
+      "type": "waterfall_rock",
+      "label": "假山瀑布",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 2,
+      "col": 3,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:waterfall_rock",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 4154,
+        "far": 1138
+      },
+      "bytes": {
+        "near": 389892,
+        "far": 113980
+      },
+      "height": 0.4481
+    },
+    {
+      "type": "fountain_musical",
+      "label": "音乐喷泉",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 5,
+      "col": 4,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_musical",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 3110,
+        "far": 626
+      },
+      "bytes": {
+        "near": 276106,
+        "far": 48082
+      },
+      "height": 0.8305
+    },
+    {
+      "type": "fountain_three_tier",
+      "label": "三层圆泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 0,
+      "col": 1,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_three_tier",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 3830,
+        "far": 662
+      },
+      "bytes": {
+        "near": 300332,
+        "far": 52220
+      },
+      "height": 0.4116
+    },
+    {
+      "type": "fountain_geometric",
+      "label": "方柱喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 0,
+      "col": 4,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_geometric",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 1236,
+        "far": 476
+      },
+      "bytes": {
+        "near": 96808,
+        "far": 38672
+      },
+      "height": 0.4
+    },
+    {
+      "type": "fountain_ring",
+      "label": "环形水柱喷泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 1,
+      "col": 1,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_ring",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 4938,
+        "far": 490
+      },
+      "bytes": {
+        "near": 451502,
+        "far": 34538
+      },
+      "height": 0.4092
+    },
+    {
+      "type": "fountain_leaping_dolphin",
+      "label": "跃豚水幕",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 1,
+      "col": 2,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_leaping_dolphin",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2017,
+        "far": 554
+      },
+      "bytes": {
+        "near": 163913,
+        "far": 45134
+      },
+      "height": 0.4188
+    },
+    {
+      "type": "fountain_column",
+      "label": "石柱叠泉",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 1,
+      "col": 4,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_column",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2700,
+        "far": 528
+      },
+      "bytes": {
+        "near": 243528,
+        "far": 41500
+      },
+      "height": 0.5178
+    },
+    {
+      "type": "fountain_dome",
+      "label": "穹顶水宫",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 2,
+      "col": 0,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_dome",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 9860,
+        "far": 2020
+      },
+      "bytes": {
+        "near": 772002,
+        "far": 154570
+      },
+      "height": 0.9574
+    },
+    {
+      "type": "fountain_neon",
+      "label": "霓虹喷泉",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 2,
+      "col": 1,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_neon",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 7602,
+        "far": 654
+      },
+      "bytes": {
+        "near": 738844,
+        "far": 46992
+      },
+      "height": 0.8352
+    },
+    {
+      "type": "fountain_marble",
+      "label": "白石水庭",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 2,
+      "col": 2,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_marble",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 10274,
+        "far": 2456
+      },
+      "bytes": {
+        "near": 808896,
+        "far": 191670
+      },
+      "height": 1.0509
+    },
+    {
+      "type": "fountain_cascade",
+      "label": "拱形水幕喷泉",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 2,
+      "col": 4,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_cascade",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 5208,
+        "far": 886
+      },
+      "bytes": {
+        "near": 441134,
+        "far": 69548
+      },
+      "height": 0.8352
+    },
+    {
+      "type": "pond_bridge",
+      "label": "木桥小池",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 3,
+      "col": 1,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:pond_bridge",
+      "status": "精建",
+      "use": "过木桥",
+      "triangles": {
+        "near": 3296,
+        "far": 844
+      },
+      "bytes": {
+        "near": 277148,
+        "far": 68556
+      },
+      "height": 0.1663
+    },
+    {
+      "type": "pond_reed",
+      "label": "芦苇塘",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 3,
+      "col": 2,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:pond_reed",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2492,
+        "far": 640
+      },
+      "bytes": {
+        "near": 212532,
+        "far": 51940
+      },
+      "height": 0.121
+    },
+    {
+      "type": "pond_stepping_stones",
+      "label": "汀步水池",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 3,
+      "col": 4,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:pond_stepping_stones",
+      "status": "精建",
+      "use": "走汀步",
+      "triangles": {
+        "near": 1624,
+        "far": 792
+      },
+      "bytes": {
+        "near": 147088,
+        "far": 68762
+      },
+      "height": 0.1207
+    },
+    {
+      "type": "waterfall_pool",
+      "label": "山石小瀑",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 4,
+      "col": 0,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:waterfall_pool",
+      "status": "精建",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 2460,
+        "far": 604
+      },
+      "bytes": {
+        "near": 239572,
+        "far": 63860
+      },
+      "height": 0.2548
+    },
+    {
+      "type": "waterfall_steps",
+      "label": "石阶叠水",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 4,
+      "col": 1,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:waterfall_steps",
+      "status": "精建",
+      "use": "沿台阶游览",
+      "triangles": {
+        "near": 3638,
+        "far": 726
+      },
+      "bytes": {
+        "near": 320640,
+        "far": 58080
+      },
+      "height": 0.2675
+    },
+    {
+      "type": "waterfall_cliff",
+      "label": "崖壁瀑布",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 4,
+      "col": 2,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:waterfall_cliff",
+      "status": "精建",
+      "use": "岸边散步",
+      "triangles": {
+        "near": 1108,
+        "far": 380
+      },
+      "bytes": {
+        "near": 107880,
+        "far": 42240
+      },
+      "height": 0.5525
+    },
+    {
+      "type": "stream_shallow",
+      "label": "浅石溪流",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 4,
+      "col": 3,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:stream_shallow",
+      "status": "精建",
+      "use": "岸边散步",
+      "triangles": {
+        "near": 3584,
+        "far": 504
+      },
+      "bytes": {
+        "near": 416220,
+        "far": 55860
+      },
+      "height": 0.0367
+    },
+    {
+      "type": "stream_rapids",
+      "label": "山涧急流",
+      "size": 1,
+      "sheet": "decor-fountains",
+      "row": 4,
+      "col": 4,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:stream_rapids",
+      "status": "精建",
+      "use": "岸边散步",
+      "triangles": {
+        "near": 904,
+        "far": 544
+      },
+      "bytes": {
+        "near": 101180,
+        "far": 59060
+      },
+      "height": 0.056
+    },
+    {
+      "type": "splash_playground",
+      "label": "儿童戏水池",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 5,
+      "col": 0,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:splash_playground",
+      "status": "精建",
+      "use": "戏水滑梯",
+      "triangles": {
+        "near": 3543,
+        "far": 1724
+      },
+      "bytes": {
+        "near": 275633,
+        "far": 136810
+      },
+      "height": 0.4975
+    },
+    {
+      "type": "fountain_grid",
+      "label": "棋盘喷泉",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 5,
+      "col": 1,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_grid",
+      "status": "精建",
+      "use": "穿行喷泉间",
+      "triangles": {
+        "near": 3660,
+        "far": 396
+      },
+      "bytes": {
+        "near": 341344,
+        "far": 28128
+      },
+      "height": 0.3773
+    },
+    {
+      "type": "fountain_mist",
+      "label": "雾泉广场",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 5,
+      "col": 2,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_mist",
+      "status": "基础",
+      "use": "岸边或池边观赏",
+      "triangles": {
+        "near": 4910,
+        "far": 626
+      },
+      "bytes": {
+        "near": 486706,
+        "far": 48082
+      },
+      "height": 0.3441
+    },
+    {
+      "type": "fountain_color_jets",
+      "label": "彩色旱喷广场",
+      "size": 2,
+      "sheet": "decor-fountains",
+      "row": 5,
+      "col": 3,
+      "file": "/assets/city/fountains.webp",
+      "id": "recreation:fountain_color_jets",
+      "status": "精建",
+      "use": "穿行喷泉间",
+      "triangles": {
+        "near": 3306,
+        "far": 786
+      },
+      "bytes": {
+        "near": 275802,
+        "far": 54222
+      },
+      "height": 0.4587
+    },
+    {
+      "type": "park",
+      "label": "街心公园",
+      "size": 1,
+      "sheet": "normal",
+      "row": 1,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new.webp",
+      "id": "recreation:park",
+      "status": "精建",
+      "use": "落座或绕泉散步",
+      "triangles": {
+        "near": 3760,
+        "far": 748
+      },
+      "bytes": {
+        "near": 338244,
+        "far": 60580
+      },
+      "height": 0.3578
+    },
+    {
+      "type": "park_large",
+      "label": "双湖公园",
+      "size": 3,
+      "sheet": "normal",
+      "row": 1,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new.webp",
+      "id": "recreation:park_large",
+      "status": "精建",
+      "use": "过桥",
+      "triangles": {
+        "near": 5170,
+        "far": 1544
+      },
+      "bytes": {
+        "near": 449860,
+        "far": 125000
+      },
+      "height": 0.3981
+    },
+    {
+      "type": "tennis",
+      "label": "灯光网球场",
+      "size": 2,
+      "sheet": "normal",
+      "row": 1,
+      "col": 2,
+      "file": "/assets/sprites_red_water_new.webp",
+      "id": "recreation:tennis",
+      "status": "精建",
+      "use": "挥拍练球",
+      "triangles": {
+        "near": 7898,
+        "far": 1442
+      },
+      "bytes": {
+        "near": 631840,
+        "far": 115360
+      },
+      "height": 0.4885
+    },
+    {
+      "type": "playground_small",
+      "label": "小型游乐场",
+      "size": 1,
+      "sheet": "parks",
+      "row": 0,
+      "col": 2,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:playground_small",
+      "status": "精建",
+      "use": "滑梯、秋千",
+      "triangles": {
+        "near": 1030,
+        "far": 802
+      },
+      "bytes": {
+        "near": 82474,
+        "far": 64234
+      },
+      "height": 0.3875
+    },
+    {
+      "type": "playground_large",
+      "label": "大型游乐场",
+      "size": 2,
+      "sheet": "parks",
+      "row": 0,
+      "col": 3,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:playground_large",
+      "status": "精建",
+      "use": "双滑梯、秋千",
+      "triangles": {
+        "near": 5546,
+        "far": 1554
+      },
+      "bytes": {
+        "near": 454188,
+        "far": 124468
+      },
+      "height": 0.51
+    },
+    {
+      "type": "community_garden",
+      "label": "社区花园",
+      "size": 1,
+      "sheet": "parks",
+      "row": 5,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:community_garden",
+      "status": "精建",
+      "use": "照料花坛",
+      "triangles": {
+        "near": 3776,
+        "far": 608
+      },
+      "bytes": {
+        "near": 390880,
+        "far": 48640
+      },
+      "height": 0.1332
+    },
+    {
+      "type": "pond_park",
+      "label": "池塘公园",
+      "size": 1,
+      "sheet": "parks",
+      "row": 5,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:pond_park",
+      "status": "精建",
+      "use": "过桥",
+      "triangles": {
+        "near": 3126,
+        "far": 664
+      },
+      "bytes": {
+        "near": 272798,
+        "far": 54748
+      },
+      "height": 0.3073
+    },
+    {
+      "type": "park_gate",
+      "label": "公园大门",
+      "size": 1,
+      "sheet": "park-gate",
+      "row": 0,
+      "col": 0,
+      "file": "/assets/city/park_gate.webp",
+      "id": "recreation:park_gate",
+      "status": "精建",
+      "use": "通行，无停留任务",
+      "triangles": {
+        "near": 836,
+        "far": 384
+      },
+      "bytes": {
+        "near": 74354,
+        "far": 30794
+      },
+      "height": 0.4399
+    },
+    {
+      "type": "greenhouse_garden",
+      "label": "温室花园",
+      "size": 2,
+      "sheet": "parks",
+      "row": 3,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:greenhouse_garden",
+      "status": "精建",
+      "use": "入温室照料花木",
+      "portal": {
+        "u": 0,
+        "v": 0.35,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 7154,
+        "far": 1226
+      },
+      "bytes": {
+        "near": 707444,
+        "far": 100744
+      },
+      "height": 0.5659
+    },
+    {
+      "type": "mini_golf_course",
+      "label": "迷你高尔夫",
+      "size": 3,
+      "sheet": "parks",
+      "row": 2,
+      "col": 2,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:mini_golf_course",
+      "status": "精建",
+      "use": "推杆",
+      "triangles": {
+        "near": 6806,
+        "far": 3934
+      },
+      "bytes": {
+        "near": 536044,
+        "far": 309392
+      },
+      "height": 0.3322
+    },
+    {
+      "type": "go_kart_track",
+      "label": "卡丁车赛道",
+      "size": 6,
+      "sheet": "parks",
+      "row": 2,
+      "col": 4,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:go_kart_track",
+      "status": "精建",
+      "use": "驾驶卡丁车",
+      "triangles": {
+        "near": 5166,
+        "far": 2506
+      },
+      "bytes": {
+        "near": 411504,
+        "far": 201664
+      },
+      "height": 0.2289
+    },
+    {
+      "type": "amphitheater",
+      "label": "露天剧场",
+      "size": 2,
+      "sheet": "parks",
+      "row": 3,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:amphitheater",
+      "status": "精建",
+      "use": "看台助威",
+      "triangles": {
+        "near": 4982,
+        "far": 806
+      },
+      "bytes": {
+        "near": 410548,
+        "far": 64480
+      },
+      "height": 0.4918
+    },
+    {
+      "type": "roller_coaster_small",
+      "label": "小型过山车",
+      "size": 4,
+      "sheet": "parks",
+      "row": 4,
+      "col": 4,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:roller_coaster_small",
+      "status": "精建",
+      "use": "乘过山车",
+      "triangles": {
+        "near": 12794,
+        "far": 1206
+      },
+      "bytes": {
+        "near": 1052750,
+        "far": 99810
+      },
+      "height": 1.1196
+    },
+    {
+      "type": "campground",
+      "label": "林间营地",
+      "size": 1,
+      "sheet": "parks",
+      "row": 3,
+      "col": 4,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:campground",
+      "status": "精建",
+      "use": "篝火旁小坐",
+      "triangles": {
+        "near": 2390,
+        "far": 818
+      },
+      "bytes": {
+        "near": 212734,
+        "far": 74098
+      },
+      "height": 0.2632
+    },
+    {
+      "type": "cabin_house",
+      "label": "林间木屋",
+      "size": 1,
+      "sheet": "parks",
+      "row": 3,
+      "col": 3,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:cabin_house",
+      "status": "精建",
+      "use": "进屋落座",
+      "portal": {
+        "u": 0,
+        "v": 0.21749999999999997,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 2338,
+        "far": 610
+      },
+      "bytes": {
+        "near": 201988,
+        "far": 50428
+      },
+      "height": 0.4762
+    },
+    {
+      "type": "mountain_lodge",
+      "label": "山间旅舍",
+      "size": 2,
+      "sheet": "parks",
+      "row": 5,
+      "col": 3,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:mountain_lodge",
+      "status": "精建",
+      "use": "进屋落座",
+      "portal": {
+        "u": 0,
+        "v": 0.35,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 4822,
+        "far": 986
+      },
+      "bytes": {
+        "near": 400412,
+        "far": 80952
+      },
+      "height": 0.7164
+    },
+    {
+      "type": "mountain_trailhead",
+      "label": "登山步道入口",
+      "size": 3,
+      "sheet": "parks",
+      "row": 5,
+      "col": 4,
+      "file": "/assets/sprites_red_water_new_parks.webp",
+      "id": "recreation:mountain_trailhead",
+      "status": "精建",
+      "use": "步道往返",
+      "triangles": {
+        "near": 4433,
+        "far": 1003
+      },
+      "bytes": {
+        "near": 462347,
+        "far": 97963
+      },
+      "height": 1.2881
+    },
+    {
+      "type": "woodland_pond",
+      "label": "林间湖公园",
+      "size": 2,
+      "sheet": "landmark-new1",
+      "row": 1,
+      "col": 0,
+      "file": "/assets/sprites_red_water_new_1.webp",
+      "id": "recreation:woodland_pond",
+      "status": "精建",
+      "use": "沿湖散步或落座",
+      "triangles": {
+        "near": 4202,
+        "far": 882
+      },
+      "bytes": {
+        "near": 429696,
+        "far": 79144
+      },
+      "height": 0.3527
+    },
+    {
+      "type": "carnival_park",
+      "label": "城市嘉年华",
+      "size": 3,
+      "sheet": "landmark-water1",
+      "row": 4,
+      "col": 4,
+      "file": "/assets/sprites_red_water1.webp",
+      "id": "recreation:carnival_park",
+      "status": "精建",
+      "use": "骑木马",
+      "triangles": {
+        "near": 17732,
+        "far": 1980
+      },
+      "bytes": {
+        "near": 1507878,
+        "far": 161138
+      },
+      "height": 0.9105
+    },
+    {
+      "type": "ferris_wheel",
+      "label": "摩天轮",
+      "size": 2,
+      "sheet": "landmark-rides",
+      "row": 0,
+      "col": 3,
+      "file": "/assets/city/rides_large.webp",
+      "id": "recreation:ferris_wheel",
+      "status": "精建",
+      "use": "乘摩天轮",
+      "triangles": {
+        "near": 9500,
+        "far": 1568
+      },
+      "bytes": {
+        "near": 792190,
+        "far": 128770
+      },
+      "height": 1.7764
+    },
+    {
+      "type": "observation_tower",
+      "label": "高空观景塔",
+      "size": 2,
+      "sheet": "landmark-rides",
+      "row": 1,
+      "col": 2,
+      "file": "/assets/city/rides_large.webp",
+      "id": "recreation:observation_tower",
+      "status": "精建",
+      "use": "升至观景层",
+      "portal": {
+        "u": 0,
+        "v": 0.43949999999999995,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 3446,
+        "far": 1346
+      },
+      "bytes": {
+        "near": 290184,
+        "far": 107236
+      },
+      "height": 2.764
+    },
+    {
+      "type": "log_flume",
+      "label": "激流勇进",
+      "size": 5,
+      "sheet": "landmark-rides",
+      "row": 4,
+      "col": 0,
+      "file": "/assets/city/rides_large.webp",
+      "id": "recreation:log_flume",
+      "status": "精建",
+      "use": "乘船冲坡",
+      "triangles": {
+        "near": 8118,
+        "far": 1734
+      },
+      "bytes": {
+        "near": 768876,
+        "far": 160476
+      },
+      "height": 0.6245
+    },
+    {
+      "type": "river_rapids",
+      "label": "峡谷漂流",
+      "size": 6,
+      "sheet": "landmark-rides",
+      "row": 4,
+      "col": 1,
+      "file": "/assets/city/rides_large.webp",
+      "id": "recreation:river_rapids",
+      "status": "精建",
+      "use": "圆筏漂流",
+      "triangles": {
+        "near": 8664,
+        "far": 1768
+      },
+      "bytes": {
+        "near": 813370,
+        "far": 156314
+      },
+      "height": 0.4435
+    },
+    {
+      "type": "stadium",
+      "label": "城市体育场",
+      "size": 6,
+      "sheet": "normal",
+      "row": 2,
+      "col": 3,
+      "file": "/assets/sprites_red_water_new.webp",
+      "id": "recreation:stadium",
+      "status": "精建",
+      "use": "入场上看台",
+      "portal": {
+        "u": 0,
+        "v": 2.93,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 30688,
+        "far": 3006
+      },
+      "bytes": {
+        "near": 2452820,
+        "far": 239592
+      },
+      "height": 1.2618
+    },
+    {
+      "type": "amusement_park",
+      "label": "主题游乐园",
+      "size": 10,
+      "sheet": "normal",
+      "row": 5,
+      "col": 4,
+      "file": "/assets/sprites_red_water_new.webp",
+      "id": "recreation:amusement_park",
+      "status": "精建",
+      "use": "乘园内过山车",
+      "triangles": {
+        "near": 31254,
+        "far": 4378
+      },
+      "bytes": {
+        "near": 2858340,
+        "far": 355568
+      },
+      "height": 1.5063
+    },
+    {
+      "type": "modern_football_stadium",
+      "label": "现代足球场",
+      "size": 6,
+      "sheet": "landmark-new1",
+      "row": 2,
+      "col": 3,
+      "file": "/assets/sprites_red_water_new_1.webp",
+      "id": "recreation:modern_football_stadium",
+      "status": "精建",
+      "use": "入场上看台",
+      "portal": {
+        "u": 0,
+        "v": 2.93,
+        "lift": 0.014,
+        "width": 0.13,
+        "height": 0.1525
+      },
+      "triangles": {
+        "near": 32272,
+        "far": 3630
+      },
+      "bytes": {
+        "near": 2579540,
+        "far": 289512
+      },
+      "height": 1.1875
+    },
+    {
+      "type": "central_sports_park",
+      "label": "中央运动公园",
+      "size": 3,
+      "sheet": "landmark-new1",
+      "row": 1,
+      "col": 1,
+      "file": "/assets/sprites_red_water_new_1.webp",
+      "id": "recreation:central_sports_park",
+      "status": "精建",
+      "use": "射门",
+      "triangles": {
+        "near": 7918,
+        "far": 1556
+      },
+      "bytes": {
+        "near": 732156,
+        "far": 124036
+      },
+      "height": 0.3233
+    }
+  ]
+}

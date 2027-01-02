@@ -12,6 +12,7 @@
  */
 
 import type { Tile } from '@/types/game';
+import { parcelSizes } from '../types/sports';
 import { planBusLines, type BusLine } from './busNetwork';
 
 export type InterchangeRailKind = 'high_speed' | 'rail' | 'metro';
@@ -37,16 +38,16 @@ export interface InterchangeHub {
 /** 总站与轨道站占地之间允许的最大间距（曼哈顿格数） */
 export const INTERCHANGE_MAX_GAP = 2;
 
-const RAIL_STATION_KINDS: Record<string, { kind: InterchangeRailKind; size: number }> = {
-  grand_rail_terminal: { kind: 'high_speed', size: 2 },
-  rail_station: { kind: 'rail', size: 2 },
-  subway_station: { kind: 'metro', size: 1 },
+const RAIL_STATION_KINDS: Record<string, { kind: InterchangeRailKind; width: number; height: number }> = {
+  grand_rail_terminal: { kind: 'high_speed', ...parcelSizes.grand_rail_terminal },
+  rail_station: { kind: 'rail', ...parcelSizes.rail_station },
+  subway_station: { kind: 'metro', width: 1, height: 1 },
 };
 
 /** 两个轴对齐矩形占地之间的最小曼哈顿间距（重叠/相邻为 0 或 1） */
-function footprintGap(ax: number, ay: number, as: number, bx: number, by: number, bs: number): number {
-  const dx = Math.max(0, Math.max(bx - (ax + as - 1), ax - (bx + bs - 1)));
-  const dy = Math.max(0, Math.max(by - (ay + as - 1), ay - (by + bs - 1)));
+function footprintGap(ax: number, ay: number, as: number, bx: number, by: number, bw: number, bh: number): number {
+  const dx = Math.max(0, Math.max(bx - (ax + as - 1), ax - (bx + bw - 1)));
+  const dy = Math.max(0, Math.max(by - (ay + as - 1), ay - (by + bh - 1)));
   return dx + dy;
 }
 
@@ -70,8 +71,8 @@ export function findInterchangeHubs(grid: Tile[][], gridSize: number, lines?: Bu
     else linesByDepot.set(key, [line]);
   }
 
-  // 收集所有可运营的轨道站（仅类型原址格；2×2 站其余占地格为 empty）
-  const railStations: Array<{ x: number; y: number; kind: InterchangeRailKind; size: number }> = [];
+  // 收集所有可运营的轨道站（仅类型原址格；站台其余占地格为 empty）
+  const railStations: Array<{ x: number; y: number; kind: InterchangeRailKind; width: number; height: number }> = [];
   for (let y = 0; y < gridSize; y++) {
     const row = grid[y];
     if (!row) continue;
@@ -80,7 +81,7 @@ export function findInterchangeHubs(grid: Tile[][], gridSize: number, lines?: Bu
       if (!tile) continue;
       const info = RAIL_STATION_KINDS[tile.building.type];
       if (!info || !isUsableStation(tile)) continue;
-      railStations.push({ x, y, kind: info.kind, size: info.size });
+      railStations.push({ x, y, ...info });
     }
   }
   if (railStations.length === 0) return [];
@@ -90,7 +91,7 @@ export function findInterchangeHubs(grid: Tile[][], gridSize: number, lines?: Bu
     const depot = depotLines[0].depot;
     const stations: InterchangeStation[] = [];
     for (const st of railStations) {
-      if (footprintGap(depot.x, depot.y, 2, st.x, st.y, st.size) > INTERCHANGE_MAX_GAP) continue;
+      if (footprintGap(depot.x, depot.y, 2, st.x, st.y, st.width, st.height) > INTERCHANGE_MAX_GAP) continue;
       stations.push({ x: st.x, y: st.y, kind: st.kind });
     }
     if (stations.length === 0) continue;

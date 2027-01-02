@@ -1,9 +1,9 @@
+import { planBerth, stepFeeder } from './portTraffic';
 import { speedMultiplierFor } from './speedMultiplier';
 import { useCallback } from 'react';
 import { Barge, WorldRenderState, TILE_WIDTH, TILE_HEIGHT } from './types';
 import {
   BARGE_COLORS,
-  BARGE_MIN_ZOOM,
   BARGE_SPEED_MIN,
   BARGE_SPEED_MAX,
   MAX_BARGES,
@@ -14,9 +14,6 @@ import {
   BARGE_DOCK_TIME_MAX,
   BARGE_CARGO_VALUE_MIN,
   BARGE_CARGO_VALUE_MAX,
-  BARGE_WAKE_SPAWN_INTERVAL,
-  WAKE_MAX_AGE,
-  WAKE_MIN_ZOOM_MOBILE,
 } from './constants';
 import { gridToScreen } from './utils';
 import {
@@ -34,7 +31,6 @@ export interface BargeSystemRefs {
 export interface BargeSystemState {
   worldStateRef: React.MutableRefObject<WorldRenderState>;
   isMobile: boolean;
-  visualHour: number;
   onBargeDelivery?: (cargoValue: number, cargoType: number) => void;
 }
 
@@ -43,7 +39,7 @@ export function useBargeSystem(
   systemState: BargeSystemState
 ) {
   const { bargesRef, bargeIdRef, bargeSpawnTimerRef } = refs;
-  const { worldStateRef, isMobile, visualHour, onBargeDelivery } = systemState;
+  const { worldStateRef, isMobile, onBargeDelivery } = systemState;
 
   // Find adjacent water tile for marina (2x2 building) callback
   const findAdjacentWaterTileForMarinaCallback = useCallback((marinaX: number, marinaY: number) => {
@@ -59,15 +55,9 @@ export function useBargeSystem(
 
   // Update barges - spawn from ocean edges, navigate to marinas, and return
   const updateBarges = useCallback((delta: number) => {
-    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
+    const { grid: currentGrid, gridSize: currentGridSize, speed: currentSpeed } = worldStateRef.current;
     
     if (!currentGrid || currentGridSize <= 0 || currentSpeed === 0) {
-      return;
-    }
-
-    // Clear barges if zoomed out too far
-    if (currentZoom < BARGE_MIN_ZOOM) {
-      bargesRef.current = [];
       return;
     }
 
@@ -94,9 +84,12 @@ export function useBargeSystem(
       const targetMarina = oceanMarinas[Math.floor(Math.random() * oceanMarinas.length)];
       const isContainerPort = targetMarina.type === 'port';
       
-      // Find the water tile adjacent to the marina (2x2) for docking position
+      const occupied = isContainerPort && bargesRef.current.some(ship =>
+        ship.targetMarinaX === targetMarina.x && ship.targetMarinaY === targetMarina.y);
+      // One vessel per quay. Confined water takes a local lighter.
+      const berth = isContainerPort && !occupied ? planBerth(currentGrid, targetMarina.x, targetMarina.y) : undefined;
       const waterTile = findAdjacentWaterTileForMarinaCallback(targetMarina.x, targetMarina.y);
-      if (waterTile) {
+      if (waterTile && !occupied) {
         const { screenX: targetScreenX, screenY: targetScreenY } = gridToScreen(waterTile.x, waterTile.y, 0, 0);
         
         // Calculate angle from spawn to target
@@ -106,7 +99,7 @@ export function useBargeSystem(
         );
         
         bargesRef.current.push({
-          id: bargeIdRef.current++,
+          id: bargeIdRef.current++, berth,
           x: spawnPoint.screenX,
           y: spawnPoint.screenY,
           angle: angle,
@@ -122,8 +115,6 @@ export function useBargeSystem(
           targetScreenY: targetScreenY + TILE_HEIGHT / 2,
           age: 0,
           color: BARGE_COLORS[Math.floor(Math.random() * BARGE_COLORS.length)],
-          wake: [],
-          wakeSpawnProgress: 0,
           cargoType: isContainerPort ? 0 : Math.floor(Math.random() * 3), // 0 = containers, 1 = bulk, 2 = tanker
           cargoValue: Math.floor(
             (BARGE_CARGO_VALUE_MIN + Math.random() * (BARGE_CARGO_VALUE_MAX - BARGE_CARGO_VALUE_MIN)) *
@@ -140,13 +131,8 @@ export function useBargeSystem(
 
     // Update existing barges
     bargesRef.current = bargesRef.current.filter((barge) => {
+      if (barge.berth) return stepFeeder(barge, currentGrid, delta * speedMultiplier, onBargeDelivery);
       barge.age += delta;
-      
-      // Update wake particles
-      const wakeMaxAge = isMobile ? 0.8 : WAKE_MAX_AGE;
-      barge.wake = barge.wake
-        .map(p => ({ ...p, age: p.age + delta, opacity: Math.max(0, 1 - p.age / wakeMaxAge) }))
-        .filter(p => p.age < wakeMaxAge);
       
       // Distance to target
       const distToTarget = Math.hypot(barge.x - barge.targetScreenX, barge.y - barge.targetScreenY);
@@ -203,7 +189,6 @@ export function useBargeSystem(
           if (distToTarget < 25) {
             barge.state = 'docked';
             barge.dockTime = 0;
-            barge.wake = []; // Clear wake when docked
           }
           break;
         }
@@ -290,244 +275,11 @@ export function useBargeSystem(
         // Update position
         barge.x = nextX;
         barge.y = nextY;
-        
-        // Add wake particles when moving
-        const wakeSpawnInterval = isMobile ? 0.08 : BARGE_WAKE_SPAWN_INTERVAL;
-        barge.wakeSpawnProgress += delta;
-        if (barge.wakeSpawnProgress >= wakeSpawnInterval) {
-          barge.wakeSpawnProgress -= wakeSpawnInterval;
-
-          // Add two wake particles behind the barge (wider wake for larger vessel)
-          const behindBarge = -12;
-          const wakeWidth = 8;
-          barge.wake.push({
-            x: barge.x + Math.cos(barge.angle) * behindBarge + Math.cos(barge.angle + Math.PI/2) * wakeWidth,
-            y: barge.y + Math.sin(barge.angle) * behindBarge + Math.sin(barge.angle + Math.PI/2) * wakeWidth,
-            age: 0,
-            opacity: 1
-          });
-          barge.wake.push({
-            x: barge.x + Math.cos(barge.angle) * behindBarge + Math.cos(barge.angle - Math.PI/2) * wakeWidth,
-            y: barge.y + Math.sin(barge.angle) * behindBarge + Math.sin(barge.angle - Math.PI/2) * wakeWidth,
-            age: 0,
-            opacity: 1
-          });
-        }
       }
       
       return true;
     });
   }, [worldStateRef, bargesRef, bargeIdRef, bargeSpawnTimerRef, findAdjacentWaterTileForMarinaCallback, isOverWaterCallback, isMobile, onBargeDelivery]);
 
-  // Draw barges with wakes
-  const drawBarges = useCallback((ctx: CanvasRenderingContext2D) => {
-    const { offset: currentOffset, zoom: currentZoom, grid: currentGrid, gridSize: currentGridSize } = worldStateRef.current;
-    const canvas = ctx.canvas;
-    const dpr = window.devicePixelRatio || 1;
-    
-    // Don't draw barges if zoomed out
-    if (currentZoom < BARGE_MIN_ZOOM) {
-      return;
-    }
-    
-    // Early exit if no barges
-    if (!currentGrid || currentGridSize <= 0 || bargesRef.current.length === 0) {
-      return;
-    }
-    
-    ctx.save();
-    ctx.scale(dpr * currentZoom, dpr * currentZoom);
-    ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
-    
-    const viewWidth = canvas.width / (dpr * currentZoom);
-    const viewHeight = canvas.height / (dpr * currentZoom);
-    const viewLeft = -currentOffset.x / currentZoom - 150;
-    const viewTop = -currentOffset.y / currentZoom - 150;
-    const viewRight = viewWidth - currentOffset.x / currentZoom + 150;
-    const viewBottom = viewHeight - currentOffset.y / currentZoom + 150;
-    
-    // Hide wakes on mobile when zoomed out
-    const showWakes = !isMobile || currentZoom >= WAKE_MIN_ZOOM_MOBILE;
-    
-    for (const barge of bargesRef.current) {
-      // Draw wake particles first (behind barge)
-      if (showWakes && barge.wake.length > 0) {
-        for (const particle of barge.wake) {
-          // Skip if outside viewport
-          if (particle.x < viewLeft || particle.x > viewRight || particle.y < viewTop || particle.y > viewBottom) {
-            continue;
-          }
-          
-          // Wake particles expand and fade over time (larger than boat wakes)
-          const size = 2 + particle.age * 3;
-          const opacity = particle.opacity * 0.5;
-          
-          ctx.fillStyle = `rgba(200, 220, 255, ${opacity})`;
-          ctx.beginPath();
-          ctx.arc(particle.x, particle.y, size, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      
-      // Skip barge rendering if outside viewport
-      if (barge.x < viewLeft || barge.x > viewRight || barge.y < viewTop || barge.y > viewBottom) {
-        continue;
-      }
-      
-      ctx.save();
-      ctx.translate(barge.x, barge.y);
-      ctx.rotate(barge.angle);
-      
-      // Barges are larger than boats
-      const scale = 0.9;
-      ctx.scale(scale, scale);
-      
-      // Draw foam/splash at stern when moving
-      if (barge.state !== 'docked') {
-        const foamOpacity = Math.min(0.6, barge.speed / 15);
-        ctx.fillStyle = `rgba(255, 255, 255, ${foamOpacity})`;
-        ctx.beginPath();
-        ctx.ellipse(-18, 0, 6, 4, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      
-      // Draw barge hull (large rectangular cargo ship shape)
-      ctx.fillStyle = barge.color;
-      ctx.beginPath();
-      // Hull - more rectangular than boats
-      ctx.moveTo(20, 0); // Bow
-      ctx.lineTo(15, -10); // Starboard bow
-      ctx.lineTo(-18, -10); // Starboard stern
-      ctx.lineTo(-20, -8); // Stern corner
-      ctx.lineTo(-20, 8); // Stern corner
-      ctx.lineTo(-18, 10); // Port stern
-      ctx.lineTo(15, 10); // Port bow
-      ctx.lineTo(20, 0); // Back to bow
-      ctx.closePath();
-      ctx.fill();
-      
-      // Hull outline
-      ctx.strokeStyle = '#1a1a1a';
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
-      
-      // Deck (lighter color)
-      ctx.fillStyle = '#555555';
-      ctx.fillRect(-15, -8, 30, 16);
-      
-      // Draw cargo based on type
-      if (barge.cargoType === 0) {
-        // Containers - stacked colorful boxes
-        const containerColors = ['#c0392b', '#27ae60', '#2980b9', '#f39c12'];
-        for (let row = 0; row < 2; row++) {
-          for (let col = 0; col < 3; col++) {
-            ctx.fillStyle = containerColors[(row * 3 + col) % containerColors.length];
-            ctx.fillRect(-12 + col * 8, -6 + row * 6, 7, 5);
-            ctx.strokeStyle = '#222';
-            ctx.lineWidth = 0.3;
-            ctx.strokeRect(-12 + col * 8, -6 + row * 6, 7, 5);
-          }
-        }
-      } else if (barge.cargoType === 1) {
-        // Bulk cargo - mound of material
-        ctx.fillStyle = '#8b7355';
-        ctx.beginPath();
-        ctx.moveTo(-12, 6);
-        ctx.quadraticCurveTo(-8, -4, 0, -5);
-        ctx.quadraticCurveTo(8, -4, 12, 6);
-        ctx.lineTo(-12, 6);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#5c4d3d';
-        ctx.lineWidth = 0.5;
-        ctx.stroke();
-      } else {
-        // Tanker - cylindrical tanks
-        ctx.fillStyle = '#3498db';
-        for (let i = 0; i < 2; i++) {
-          ctx.beginPath();
-          ctx.ellipse(-6 + i * 12, 0, 5, 6, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#2980b9';
-          ctx.lineWidth = 0.5;
-          ctx.stroke();
-        }
-      }
-      
-      // Bridge/wheelhouse at stern
-      ctx.fillStyle = '#ecf0f1';
-      ctx.fillRect(-16, -4, 6, 8);
-      ctx.strokeStyle = '#333';
-      ctx.lineWidth = 0.4;
-      ctx.strokeRect(-16, -4, 6, 8);
-      
-      // Windows on bridge
-      ctx.fillStyle = '#2c3e50';
-      ctx.fillRect(-15, -2, 4, 2);
-      
-      // Mast/antenna
-      ctx.strokeStyle = '#666';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(-13, -4);
-      ctx.lineTo(-13, -12);
-      ctx.stroke();
-      
-      // Navigation lights at night
-      const isNight = visualHour >= 20 || visualHour < 6;
-      if (isNight) {
-        // White masthead light
-        ctx.fillStyle = '#ffffff';
-        // PERF: Skip shadowBlur on mobile - very expensive
-        if (!isMobile) {
-          ctx.shadowColor = '#ffffcc';
-          ctx.shadowBlur = 15;
-        }
-        ctx.beginPath();
-        ctx.arc(-13, -13, isMobile ? 1.8 : 1.2, 0, Math.PI * 2);
-        ctx.fill();
-        
-        // Red port light (left side)
-        ctx.fillStyle = '#ff3333';
-        if (!isMobile) {
-          ctx.shadowColor = '#ff0000';
-          ctx.shadowBlur = 10;
-        }
-        ctx.beginPath();
-        ctx.arc(-15, 8, isMobile ? 1.2 : 0.8, 0, Math.PI * 2);
-        ctx.fill();
-        
-        // Green starboard light (right side)
-        ctx.fillStyle = '#33ff33';
-        if (!isMobile) {
-          ctx.shadowColor = '#00ff00';
-          ctx.shadowBlur = 10;
-        }
-        ctx.beginPath();
-        ctx.arc(-15, -8, isMobile ? 1.2 : 0.8, 0, Math.PI * 2);
-        ctx.fill();
-        
-        // Stern light (white)
-        ctx.fillStyle = '#ffffff';
-        if (!isMobile) {
-          ctx.shadowColor = '#ffffff';
-          ctx.shadowBlur = 8;
-        }
-        ctx.beginPath();
-        ctx.arc(-20, 0, isMobile ? 1 : 0.6, 0, Math.PI * 2);
-        ctx.fill();
-        
-        ctx.shadowBlur = 0;
-      }
-      
-      ctx.restore();
-    }
-    
-    ctx.restore();
-  }, [worldStateRef, bargesRef, visualHour, isMobile]);
-
-  return {
-    updateBarges,
-    drawBarges,
-  };
+  return { updateBarges };
 }

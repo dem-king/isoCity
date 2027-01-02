@@ -2,9 +2,10 @@
 
 import { useSyncExternalStore } from 'react';
 import type { Tool } from '@/types/game';
+import { isBuildTool } from '@/components/game/buildCatalog';
 
 const STORAGE_KEY = 'isocity_favorite_tools';
-const MAX_FAVORITES = 24;
+export const MAX_FAVORITES = 24;
 
 const EMPTY: Tool[] = [];
 let cached: Tool[] | null = null;
@@ -17,7 +18,7 @@ function readFromStorage(): Tool[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     cached = Array.isArray(parsed)
-      ? parsed.filter((item): item is Tool => typeof item === 'string').slice(0, MAX_FAVORITES)
+      ? [...new Set(parsed.filter(isBuildTool))].slice(0, MAX_FAVORITES)
       : EMPTY;
   } catch {
     cached = EMPTY;
@@ -55,13 +56,27 @@ export function isFavoriteTool(tool: Tool): boolean {
 
 /** 切换收藏状态；返回切换后是否已收藏 */
 export function toggleFavoriteTool(tool: Tool): boolean {
+  if (!isBuildTool(tool)) return false;
   const prev = readFromStorage();
   const exists = prev.includes(tool);
+  if (!exists && prev.length >= MAX_FAVORITES) return false;
   const next = exists
     ? prev.filter((item) => item !== tool)
-    : [tool, ...prev].slice(0, MAX_FAVORITES);
+    : [...prev, tool];
   write(next);
   return !exists;
+}
+
+/** 只有玩家主动调整时才移动已有的常用项。 */
+export function moveFavoriteTool(tool: Tool, target: Tool): void {
+  const prev = readFromStorage();
+  const from = prev.indexOf(tool);
+  const to = prev.indexOf(target);
+  if (from < 0 || to < 0 || from === to) return;
+  const next = prev.slice();
+  next.splice(from, 1);
+  next.splice(to, 0, tool);
+  write(next);
 }
 
 export function clearFavoriteTools(): void {

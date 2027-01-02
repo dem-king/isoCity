@@ -52,26 +52,25 @@ export function AdvisorsPanel() {
   
   return (
     <Dialog open={true} onOpenChange={() => setActivePanel('none')}>
-      <DialogContent className="max-w-[500px] max-h-[600px]">
-        <DialogHeader>
+      <DialogContent className="max-w-[500px] max-h-[min(600px,calc(100dvh_-_2rem))] flex flex-col overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle>{m(UI_LABELS.cityAdvisors)}</DialogTitle>
         </DialogHeader>
-        
-        <div className="space-y-4">
-          <Card className="flex items-center gap-4 p-4 bg-primary/10 border-primary/30">
-            <div 
-              className={`w-16 h-16 flex items-center justify-center text-3xl font-black rounded-md ${gradeColor} bg-primary/20`}
-            >
-              {grade}
-            </div>
-            <div>
-              <div className="text-foreground font-semibold">{m(UI_LABELS.overallCityRating)}</div>
-              <div className="text-muted-foreground text-sm">{m(UI_LABELS.ratingDescription)}</div>
-            </div>
-          </Card>
-          
-          <ScrollArea className="max-h-[350px]">
-            <div className="space-y-3">
+
+        <Card className="flex items-center gap-4 p-4 bg-primary/10 border-primary/30 shrink-0">
+          <div 
+            className={`w-16 h-16 flex items-center justify-center text-3xl font-black rounded-md ${gradeColor} bg-primary/20`}
+          >
+            {grade}
+          </div>
+          <div>
+            <div className="text-foreground font-semibold">{m(UI_LABELS.overallCityRating)}</div>
+            <div className="text-muted-foreground text-sm">{m(UI_LABELS.ratingDescription)}</div>
+          </div>
+        </Card>
+
+        <ScrollArea className="max-h-[min(350px,calc(100dvh_-_15rem))]">
+          <div className="space-y-3 pr-2">
               {advisorMessages.length === 0 ? (
                 <Card className="text-center py-8 text-muted-foreground bg-primary/10 border-primary/30">
                   <AdvisorIcon size={32} className="mx-auto mb-3 opacity-50" />
@@ -107,8 +106,7 @@ export function AdvisorsPanel() {
                 ))
               )}
             </div>
-          </ScrollArea>
-        </div>
+        </ScrollArea>
       </DialogContent>
     </Dialog>
   );

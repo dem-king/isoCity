@@ -2,12 +2,10 @@
 
 import { useSyncExternalStore } from 'react';
 import type { Tool } from '@/types/game';
+import { isBuildTool } from '@/components/game/buildCatalog';
 
 const STORAGE_KEY = 'isocity_recent_tools';
 const MAX_RECENT = 8;
-
-// 不写入"最近使用"的工具：选择/推土机属于模式控制，不算建造选择
-const IGNORED_TOOLS: ReadonlySet<Tool> = new Set<Tool>(['select', 'bulldoze']);
 
 const EMPTY: Tool[] = [];
 let cached: Tool[] | null = null;
@@ -20,7 +18,7 @@ function readFromStorage(): Tool[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     cached = Array.isArray(parsed)
-      ? parsed.filter((item): item is Tool => typeof item === 'string').slice(0, MAX_RECENT)
+      ? [...new Set(parsed.filter(isBuildTool))].slice(0, MAX_RECENT)
       : EMPTY;
   } catch {
     cached = EMPTY;
@@ -52,13 +50,40 @@ export function getRecentTools(): Tool[] {
   return readFromStorage();
 }
 
+function moveToFront(tools: Tool[], tool: Tool): Tool[] {
+  if (tools[0] === tool) return tools;
+  return [tool, ...tools.filter(item => item !== tool)].slice(0, MAX_RECENT);
+}
+
 /** 记录一次工具选择；同一工具会移动到最前，最多保留 8 个 */
 export function addRecentTool(tool: Tool): void {
-  if (IGNORED_TOOLS.has(tool)) return;
+  if (!isBuildTool(tool)) return;
   const prev = readFromStorage();
-  if (prev[0] === tool) return;
-  const next = [tool, ...prev.filter((item) => item !== tool)].slice(0, MAX_RECENT);
-  write(next);
+  const next = moveToFront(prev, tool);
+  if (next !== prev) write(next);
+}
+
+/**
+ * 按首次切换时的顺序轮换。setTool 仍会把每次选中的素材移到最近列表首位，
+ * 仅当选中项和更新后的列表都符合预期时才沿用原顺序。每个游戏实例独立持有。
+ */
+export function createRecentToolCycler(): (selected: Tool) => Tool | undefined {
+  let order: Tool[] = [];
+  let expected: Tool[] = [];
+  return selected => {
+    const recent = getRecentTools();
+    if (!recent.length) {
+      expected = [];
+      return undefined;
+    }
+    if (selected !== expected[0] || recent.length !== expected.length ||
+        recent.some((tool, i) => tool !== expected[i])) {
+      order = recent;
+    }
+    const next = order[(order.indexOf(selected) + 1) % order.length];
+    expected = moveToFront(recent, next);
+    return next;
+  };
 }
 
 export function clearRecentTools(): void {

@@ -6,9 +6,8 @@ import { MultiplayerContextProvider } from '@/context/MultiplayerContext';
 import Game from '@/components/Game';
 import { CoopModal } from '@/components/multiplayer/CoopModal';
 import { GameState } from '@/types/game';
-import { compressToUTF16 } from 'lz-string';
 import { useParams, useRouter } from 'next/navigation';
-import { saveGet, saveSet } from '@/lib/saveStorage';
+import { roomCityWithLocalFeed, saveGet, saveInitialCity, saveSet } from '@/lib/saveStorage';
 
 const STORAGE_KEY = 'isocity-game-state';
 const SAVED_CITIES_INDEX_KEY = 'isocity-saved-cities-index';
@@ -72,8 +71,7 @@ export default function CoopPage() {
     
     if (isHost && initialState) {
       try {
-        const compressed = compressToUTF16(JSON.stringify(initialState));
-        saveSet(STORAGE_KEY, compressed);
+        saveInitialCity(STORAGE_KEY, initialState);
         if (code) {
           saveCityToIndex(initialState, code);
         }
@@ -85,8 +83,7 @@ export default function CoopPage() {
       setStartFreshGame(true);
     } else if (initialState) {
       try {
-        const compressed = compressToUTF16(JSON.stringify(initialState));
-        saveSet(STORAGE_KEY, compressed);
+        saveInitialCity(STORAGE_KEY, roomCityWithLocalFeed(initialState));
         if (code) {
           saveCityToIndex(initialState, code);
         }

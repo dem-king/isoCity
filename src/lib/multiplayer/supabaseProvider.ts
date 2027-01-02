@@ -18,6 +18,8 @@ import {
   CitySizeLimitError,
 } from './database';
 import { msg } from 'gt-next';
+import { withoutCitizenFeed } from '@/lib/citySaveSnapshot';
+import { receivedRoomSnapshot } from '@/lib/multiplayer/snapshot';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -169,7 +171,7 @@ export class MultiplayerProvider {
                     type: 'broadcast',
                     event: 'state-sync',
                     payload: { 
-                      state: this.gameState, 
+                      state: withoutCitizenFeed(this.gameState),
                       to: key, 
                       from: this.peerId 
                     },
@@ -202,7 +204,7 @@ export class MultiplayerProvider {
       })
       // Broadcast: state sync from existing players (for new joiners)
       .on('broadcast', { event: 'state-sync' }, ({ payload }) => {
-        const { state, to, from } = payload as { state: MultiplayerGameState; to: string; from: string };
+        const { state, to, from } = payload as { state: unknown; to: string; from: string };
         // Only process if:
         // 1. It's meant for us
         // 2. We're NOT the creator (creators have the canonical state, should never be overwritten)
@@ -210,9 +212,11 @@ export class MultiplayerProvider {
         // 4. It's not from ourselves (extra safety)
         // 5. State is valid
         if (to === this.peerId && !this.isCreator && !this.hasReceivedInitialState && from !== this.peerId && state && this.options.onStateReceived) {
+          const city = receivedRoomSnapshot(state);
+          if (!city) return;
           this.hasReceivedInitialState = true;
-          this.gameState = state;
-          this.options.onStateReceived(state);
+          this.gameState = city;
+          this.options.onStateReceived(this.gameState);
         }
       });
 
@@ -243,7 +247,9 @@ export class MultiplayerProvider {
     this.channel.send({
       type: 'broadcast',
       event: 'action',
-      payload: fullAction,
+      payload: fullAction.type === 'fullState'
+        ? { ...fullAction, state: withoutCitizenFeed(fullAction.state) }
+        : fullAction,
     });
   }
 
@@ -257,7 +263,10 @@ export class MultiplayerProvider {
     const timeSinceLastSave = now - this.lastStateSave;
     
     if (timeSinceLastSave >= STATE_SAVE_INTERVAL) {
-      // Save immediately
+      // A late timer must not overwrite this newer edit with the previously queued map.
+      if (this.saveTimeout) clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+      this.pendingStateSave = null;
       this.saveStateToDatabase(state);
     } else {
       // Queue the save for later

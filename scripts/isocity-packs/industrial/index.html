@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IsoCity 工业、农业与水电设施</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#192f34;background:#f7f5ee;font:15px/1.5 system-ui,sans-serif;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;height:100dvh}
+header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer{padding:16px clamp(14px,3vw,48px)}
+header{justify-content:space-between;border-bottom:1px solid #d7dad2}
+b{font-size:19px;letter-spacing:.04em}
+small{display:block;color:#546864;letter-spacing:.04em}
+button,select{font:inherit;background:#fcfbf7;color:#213b40;border:1px solid #b4c0bb;border-radius:7px;cursor:pointer;padding:7px 12px}
+select{max-width:60vw}
+button:hover,select:hover{border-color:#37695e}
+button:disabled{opacity:.4;cursor:default}
+button.on{color:white;background:#23544b;border-color:#23544b}
+main{position:relative;min-width:0;min-height:0;overflow:hidden}
+canvas{display:block;touch-action:none}
+aside{position:absolute;pointer-events:none;top:16px;left:clamp(14px,3vw,48px);max-width:30%;color:#213b40}
+h1{font-size:clamp(18px,2.1vw,32px);margin:0 0 4px}
+figure{position:absolute;right:3%;top:12px;text-align:center;margin:0;font-size:12px;color:#496461;pointer-events:none}
+img{display:block;width:clamp(90px,13vw,179px);height:clamp(90px,13vw,179px);object-fit:contain}
+footer{justify-content:space-between}
+#hint{position:absolute;bottom:12px;left:3%;letter-spacing:0;font-size:12px}
+.night aside,.night main small,.night figure{color:#d8e6e9}
+#demo:not(:disabled){background:#23544b;border-color:#23544b;color:#fff}
+#motion{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);width:min(565px,94%);padding:11px 15px;border-radius:12px;background:rgba(248,248,241,.96);box-shadow:0 3px 20px #152b322b}
+#motion .row{justify-content:space-between;gap:6px;flex-wrap:nowrap}
+#motion button{padding:4px 10px;font-size:13px}
+#progress{width:100%;margin:12px 0 0;accent-color:#23544b;cursor:pointer}
+#phase{font-weight:550;font-size:14px}
+.playing aside{padding:10px 15px;background:#fcfbf7f0;border-radius:8px;max-width:90%;color:#213b40}
+.playing aside h1{font-size:20px;margin:0}
+.playing figure,.playing #feature,.playing #meta,.playing #hint{display:none}
+@media(max-width:720px){#motion{padding:10px;bottom:10px}#phase{font-size:12px}#motion button{font-size:12px;padding:4px 6px}.playing aside h1{font-size:16px}}
+@media(max-width:720px){header,footer{padding:10px 12px;gap:7px}b{font-size:16px}button,select{padding:6px 9px;font-size:13px}.row{gap:6px;max-width:100%}select{max-width:calc(100vw - 106px)}aside{max-width:60%;font-size:12px}#hint{display:none}figure{top:0}footer small{font-size:11px}}
+</style>
+<body>
+<header><div><b>IsoCity　生产与水电设施</b><small>52 种建筑与地块　/　22 个额外外观　·　独立预览</small></div>
+<div class="row"><button id="prev" aria-label="上一款">←</button><select aria-label="选择模型"></select><button id="next" aria-label="下一款">→</button></div></header>
+<main><aside><h1></h1><div id="feature"></div><small id="meta"></small></aside><figure><img alt="原始图集"><figcaption></figcaption></figure><small id="hint">拖动旋转　滚轮或双指缩放　右键平移　方向键切换</small>
+<div id="motion" hidden><div class="row"><button id="pause">暂停</button><span id="phase"></span><button id="pov">工人视角</button></div>
+<input id="progress" type="range" min="0" max="1000" value="0" aria-label="作业进度"></div></main>
+<footer><div class="row"><button id="demo">作业演示</button><button id="night">夜间</button><button id="far">远景模型</button><button id="mirror">镜像</button><button id="door">开门</button><button id="street">街面</button><button id="back">背面</button><button id="reset">复位</button></div>
+<small id="count"></small></footer>
+<script>/*INLINE*/</script>
+</body></html>

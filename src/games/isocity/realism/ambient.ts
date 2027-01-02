@@ -11,6 +11,7 @@
  */
 
 import type { Weather } from '../types/realism';
+import { roadTileKey } from './roadGraph';
 
 /** 时段活跃度：0（深夜空城）~ 1（高峰满负荷） */
 function hourActivity(hour: number, weekend: boolean): number {
@@ -105,10 +106,11 @@ export function segmentSpeedRatio(
   roadStates: Record<string, { speed: number; freeSpeed: number }> | null | undefined,
   x: number,
   y: number,
-  minRatio = 0.3
+  minRatio = 0.3,
+  level = 0
 ): number {
   if (!roadStates) return 1;
-  const st = roadStates[`${x},${y}`];
+  const st = roadStates[roadTileKey(x, y, level)];
   if (!st || !(st.freeSpeed > 0) || !(st.speed > 0)) return 1;
   return Math.max(minRatio, Math.min(1, st.speed / st.freeSpeed));
 }

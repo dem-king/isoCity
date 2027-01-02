@@ -13,6 +13,7 @@ import { computeUrbanLayer, computeSatisfaction, collectAccessibilityAnchors, ac
 import { migrateGameState } from '@/games/isocity/realism/state';
 import { compressGameState, decompressGameState } from '@/lib/shareState';
 import { captureBlueprint, applyBlueprintToState, validateBlueprintPlacement, addBlueprint, loadBlueprints, removeBlueprint, updateBlueprintMeta, saveBlueprints, BLUEPRINTS_STORAGE_KEY } from '@/games/isocity/blueprints';
+import { bindFreeBuildings, freeBuildings, siteTile } from '@/games/isocity/freeBuildings';
 import {
   runParkingLayer,
   buildingParkingDemand,
@@ -663,26 +664,68 @@ console.log('11) 蓝图库：捕获 / 印章放置 / 占用校验 / 本地多槽
   src[4][6] = makeTile('park', { zone: 'none' });
   src[5][6] = makeTile('water');
   src[6][6] = makeTile('bridge');
+  const paths = [[{ x: -.5, y: .22 }, { x: 0, y: .13 }, { x: .5, y: 0 }]];
+  src[3][3] = makeTile('fence_iron');
+  src[3][3].building.fencePaths = paths;
+  src[3][4] = makeTile('community_gate_main');
+  src[3][4].building.orientation = 1;
+  bindFreeBuildings(src, [{ ...makeTile('parking_lot_eco').building, id: 21, freeLot: [4.0625, 4.9375, Math.PI / 4] }]);
+  src[3][8].elevated = { type: 'avenue' };
+  src[4][8].elevated = { type: 'avenue', ramp: 'both', slopePart: 'high', axis: 'ew', flipped: true };
+  src[5][8].elevated = { type: 'avenue', ramp: 'both', slopePart: 'low', axis: 'ew', flipped: true };
+  src[6][8] = makeTile('road');
   // 选区：x=2..8, y=1..6 → 7×6
   const res = captureBlueprint({ grid: src, gridSize: size, originX: 2, originY: 1, width: 7, height: 6, name: '测试街区', note: '3级住宅+商店', cityName: 'SrcTown' });
   check('捕获蓝图成功且尺寸正确', res.ok && res.slot.width === 7 && res.slot.height === 6 && res.slot.tiles.length === 42, !res.ok ? res.reason : res.slot.tiles?.length);
   if (res.ok) {
     const bp = res.slot;
+    const parking = bp.freeBuildings?.[0];
+    const relative = [2.0625, 3.9375, Math.PI / 4];
+    check('蓝图独立记录停车场的精确位置和朝向', JSON.stringify(parking?.freeLot) === JSON.stringify(relative)
+      && !bp.tiles.some(t => t.building === 'parking_lot_eco'));
+    for (const x of [3, 4]) {
+      check('蓝图不能只选自由建筑的' + (x === 3 ? '边缘' : '中心'),
+        !captureBlueprint({ grid: src, gridSize: size, originX: x, originY: 5, width: 1, height: 1, name: '半个停车场' }).ok);
+    }
     const houseTile = bp.tiles.find((t) => t.dx === 1 && t.dy === 0); // src (3,1)
     check('蓝图保留建筑等级/人口/分区', !!houseTile && houseTile.building === 'house_small' && houseTile.level === 3 && houseTile.population === 42 && houseTile.zone === 'residential', houseTile);
     const bridgeTile = bp.tiles.find((t) => t.dx === 4 && t.dy === 5); // src (6,6)
     check('桥梁格被标记 skip 不复制', !!bridgeTile && bridgeTile.skip === true);
+    check('蓝图选区不能截断双向坡道', !captureBlueprint({ grid: src, gridSize: size, originX: 8, originY: 3, width: 1, height: 2, name: '半坡' }).ok);
     check('越界选区被拒绝', !captureBlueprint({ grid: src, gridSize: size, originX: 18, originY: 18, width: 5, height: 5, name: 'x' }).ok);
 
     // 放到空白城市
     const dstState: any = createInitialGameState(50, 'DstTown');
     dstState.gridSize = size;
     dstState.grid = makeGrid(size);
+    dstState.freeBuildings = [{ ...makeTile('house_small').building, id: 38, freeLot: [1, 1, 0] }];
+    bindFreeBuildings(dstState.grid, dstState.freeBuildings);
     dstState.devQueue = [{ tileX: 6, tileY: 6, zone: 'residential', building: 'house_small', score: 10, status: 'queued' }];
     const pasted = applyBlueprintToState(dstState, bp, 5, 5);
     check('空白地可放置蓝图', pasted.ok, !pasted.ok ? pasted.reason : '');
     if (pasted.ok) {
       const g2 = pasted.state.grid;
+      const placed = freeBuildings(g2)[1];
+      check('自由停车场随蓝图平移，不占用地形格',
+        JSON.stringify(placed?.freeLot) === JSON.stringify([7.0625, 8.9375, Math.PI / 4]) &&
+        placed.freeLot !== parking?.freeLot && g2[9][7].building.type === 'grass');
+      check('落章分配新编号，保留原城市和目标中已有实体', placed?.id === 39 && freeBuildings(g2)[0].id === 38 &&
+        siteTile(g2, 7.0625, 8.9375)?.building === placed && freeBuildings(dstState.grid).length === 1);
+      const again = applyBlueprintToState(pasted.state, bp, 12, 5);
+      check('重复粘贴保持各次副本独立并分配唯一编号', again.ok && freeBuildings(again.state.grid)[2]?.id === 40 &&
+        freeBuildings(again.state.grid)[2].freeLot !== placed?.freeLot && freeBuildings(g2).length === 2);
+      const stamp = { ...bp, width: 1, height: 1, tiles: [{ ...bp.tiles.find(t => t.building === 'road')!, dx: 0, dy: 0 }] };
+      check('落章不能压住已建停车场边缘', !validateBlueprintPlacement(pasted.state, { ...stamp, freeBuildings: undefined }, 7, 8).ok);
+      const clipped: typeof bp = { ...bp, freeBuildings: [{ ...parking!, freeLot: [2, 5, Math.PI / 4] }] };
+      check('拒绝越过蓝图边界的旋转建筑', !validateBlueprintPlacement(dstState, clipped, 5, 5).ok);
+      const blocked: typeof bp = { ...bp, tiles: bp.tiles.map(t => t.dx === 2 && t.dy === 3 ? { ...t, building: 'road' } : t) };
+      check('落章后普通道路不能穿过自由建筑', !validateBlueprintPlacement(dstState, blocked, 5, 5).ok);
+      check('蓝图平移后保留围栏折线和大门方向', JSON.stringify(g2[7][6].building.fencePaths) === JSON.stringify(paths)
+        && g2[7][7].building.orientation === 1 && g2[7][6].building.fencePaths !== paths);
+      const badFence = { ...bp, tiles: bp.tiles.map(t => t.fencePaths ? { ...t, fencePaths: [[]] } : t) };
+      check('蓝图拒绝空围栏折线', !validateBlueprintPlacement(dstState, badFence, 5, 5).ok);
+      check('蓝图还原双向坡道两段', g2[8][11].elevated?.slopePart === 'high' && g2[9][11].elevated?.slopePart === 'low');
+      check('蓝图不可覆盖已有高架', !validateBlueprintPlacement(pasted.state, { ...bp, width: 1, height: 1, tiles: [bp.tiles[0]] }, 11, 8).ok);
       const roadPasted = bp.tiles.find((t) => t.building === 'road');
       if (roadPasted) {
         check('道路被复制', g2[5 + roadPasted.dy][5 + roadPasted.dx].building.type === bp.tiles.find(t=>t.dx===roadPasted.dx&&t.dy===roadPasted.dy)!.building);
@@ -727,6 +770,15 @@ console.log('11) 蓝图库：捕获 / 印章放置 / 占用校验 / 本地多槽
       const bp2 = { ...res.slot, id: 'bp-test-1', thumbnail: '' };
       let list = addBlueprint(bp2);
       check('写入蓝图槽并持久化', list.length === 1 && loadBlueprints().length === 1 && !!store[BLUEPRINTS_STORAGE_KEY]);
+      const saved = loadBlueprints()[0].tiles;
+      check('蓝图存盘保留停车场偏移与朝向', JSON.stringify(loadBlueprints()[0].freeBuildings?.[0]?.freeLot)
+        === JSON.stringify([2.0625, 3.9375, Math.PI / 4]));
+      check('蓝图存盘保留自由围栏和门朝向', JSON.stringify(saved.find(t => t.building === 'fence_iron')?.fencePaths) === JSON.stringify(paths)
+        && saved.find(t => t.building === 'community_gate_main')?.orientation === 1);
+      const slopes = saved.filter(t => t.elevated?.ramp === 'both');
+      check('蓝图存盘保留双向坡道坡向和分段', slopes.length === 2 &&
+        slopes[0].elevated?.slopePart === 'high' && slopes[1].elevated?.slopePart === 'low' &&
+        slopes.every(t => t.elevated?.axis === 'ew' && t.elevated.flipped));
       list = updateBlueprintMeta('bp-test-1', { name: '改名街区', note: '新备注' });
       check('更新名称与备注', loadBlueprints()[0].name === '改名街区' && loadBlueprints()[0].note === '新备注');
       const many = [0, 1, 2, 3].map((i) => ({ ...bp2, id: `bp-${i}`, name: `街区${i}` }));
@@ -868,6 +920,19 @@ console.log('13) 停车写实：需求、供给、占用与换乘');
   clock9.hour = 9;
   clock9.dayOfWeek = 1;
   const baseSearch = cfg.modeChoice.carParkingMinutes;
+
+  // 专属车位仅服务自家，住户不参与公共车位分配，周围建筑也不能借用。
+  const homes = makeGrid(size);
+  for (const [i, type] of ['terrace_villa', 'pool_villa', 'mansion'].entries()) {
+    const home = makeParkedTile(type);
+    home.building.population = 4;
+    homes[5][i * 2] = home;
+  }
+  const villas = runParkingLayer(town, homes, size, { ...clock9, hour: 2 }, cfg);
+  check('入住别墅自带车和专属车位，不增加公共车位供需',
+    villas.state.totalCapacity === 0 && villas.state.lots.length === 0 &&
+    villas.state.totalDemand === 0 && villas.state.overflow === 0 &&
+    [0, 2, 4].every(x => villas.homeCarShareByFlat[5 * size + x] === 1));
 
   // ---- 场景一：没有停车场 ----
   const none = runParkingLayer(town, town.grid, size, clock9, cfg);

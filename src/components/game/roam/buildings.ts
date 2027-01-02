@@ -1,11 +1,34 @@
+import { buildingTiles, siteTile } from '@/games/isocity/freeBuildings';
 import * as THREE from 'three';
 import type { Tile } from '@/types/game';
 import { getBuildingSize } from '@/lib/simulation';
-import { isRoadType } from '@/lib/roadTypes';
+import { isCarRoadType, isRoadType } from '@/lib/roadTypes';
 import { isFenceType } from '@/games/isocity/types/decorations';
+import { isWall } from '@/games/isocity/districts';
+import { lotRadius } from '@/games/isocity/freeLots';
 import { isLandmarkBuildingType, LANDMARK_BY_TYPE } from '@/games/isocity/types/landmarks';
+import { isSchoolBuildingType } from '@/games/isocity/types/education';
 import { isPedestrianGateType } from '@/games/isocity/types/orientation';
-import type { TileRegion } from './landscape';
+import { shellKind, type DetailSite } from './detailBuildings';
+import { pitchOverview } from './assetPacks/recreation/overview';
+import { orchardOverview } from './assetPacks/industrial/crops';
+import { silhouette } from './modelSilhouette';
+import { modelFor, modelYaw } from './modelRegistry';
+import { gardenOverview } from './gardenModels';
+import { buildingLot, frontageAt, lotPoint, roadsideLot, type BuildingLot } from '../roadsideLots';
+import { buildingEntrance } from '../entrances';
+import { appearanceCell } from '../buildingSprite';
+import { footpathCells, isTreeSpecies, plantRow, plantTrees, treeSite, type TreeSite } from './vegetation';
+import type { InteriorSite } from './interiors';
+import { hasDriveway, villaCurb } from '../villaParking';
+import { ROAD_HALF_WIDTH, type TileRegion } from './landscape';
+import { foundationLevel } from '../terrainProjection';
+import { terrainLevel, TERRAIN_STEP_3D } from '@/games/isocity/terrain';
+import { cameraFloorLevel } from './camera';
+import { fenceProfile, fenceSegments } from './fenceSegments';
+import { onBank } from './riverBank';
+import { noise } from './landscapeTextures';
+import { constructionSite, createConstructionBatch, type ConstructionBatch, type ConstructionSite } from './construction';
 
 // All dimensions below are in tiles, with y at the bottom of each part.
 // A signed facade code encodes the architecture and whether the power is on.
@@ -15,6 +38,28 @@ const walls = [0xe8c69f, 0xf1dfc2, 0xe6e1d7, 0xc98e72, 0xa2b9bc, 0xbfc6bf];
 const roofs = [0x9d503b, 0xbb6845, 0x515e6a, 0x556e75, 0x714e47, 0x917561];
 const greens = [0x497e4e, 0x679850, 0x3e7752, 0x7d9e50, 0x548848, 0x91aa58];
 const quarterTurn = Math.PI / 2;
+
+// 车道与居民实际出发的路缘对齐。无车道时仍在前院留出车位。
+export function villaDriveway(grid: Tile[][], gx: number, gz: number) {
+  const lot = buildingLot(grid, gx, gz);
+  if (lot) {
+    const u = siteTile(grid, gx, gz)?.building.flipped ? -.4 : .4;
+    const street = roadsideLot(grid, gx, gz);
+    const front = street && frontageAt(grid, street, u);
+    const reach = front && isCarRoadType(front.kind) ? Math.max(0, front.distance - ROAD_HALF_WIDTH[front.kind]) : 0;
+    return { ...lotPoint(lot, u, .875), dx: lot.dx, dz: lot.dz, reach,
+      lift: foundationLevel(grid, gx, gz, 2, 2) * TERRAIN_STEP_3D, slope: 0 };
+  }
+  const curb = villaCurb(grid, gx, gz);
+  const u = curb ? curb.x - gx : 1, v = curb ? curb.y - gz : 2;
+  const dx = u < 0 ? -1 : u > 1 ? 1 : 0;
+  const dz = v < 0 ? -1 : v > 1 ? 1 : 0;
+  const x = gx + 0.5 + (dx ? dx * 0.875 : (u - 0.5) * 0.8);
+  const z = gz + 0.5 + (dz ? dz * 0.875 : (v - 0.5) * 0.8);
+  const road = curb && grid[curb.y][curb.x].building.type;
+  const reach = isRoadType(road) ? 0.5 - ROAD_HALF_WIDTH[road] : 0;
+  return { x, z, dx, dz, reach, lift: foundationLevel(grid, gx, gz, 2, 2) * TERRAIN_STEP_3D, slope: 0 };
+}
 
 function random(x: number, z: number, salt: number) {
   let n = Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(salt, 1274126177);
@@ -127,18 +172,33 @@ export function updateBuildingLights(group: THREE.Group, night: number): void {
   state.lamps.emissiveIntensity = state.night.value * 1.45;
 }
 
-export function createBuildings(grid: Tile[][], night: number, region: TileRegion = { x: 0, y: 0, size: grid.length }): THREE.Group {
+export function createBuildings(
+  grid: Tile[][], night: number, region: TileRegion = { x: 0, y: 0, size: grid.length }, sites?: DetailSite[],
+  rooms?: InteriorSite[], trees: TreeSite[] = [], registerWork?: (batch: ConstructionBatch) => void,
+): THREE.Group {
+  const works: ConstructionSite[] = [];
+  const proxies: { site: Pick<DetailSite, 'proxy'>; shape: Shape; start: number; end: number }[] = [];
   const group = new THREE.Group();
   group.name = 'City buildings';
   const parts: Record<Shape, number[]> = {
     wall: [], box: [], roof: [], crown: [], cone: [], drum: [], lamp: [], sail: [],
   };
   const facadeCodes: number[] = [];
-  // Extra in-plane rotation only for inclined beams (cranes and rides).
+  // Extra in-plane rotation only for inclined beams (windmills and rides).
   const beamTilts = new Map<number, number>();
+  const fenceRises = new Map<number, number>();
+  let base = 0;
+  // 未使用精细模型的远景体块按地块的局部坐标绘制。
+  let localLot: BuildingLot | undefined;
   function part(shape: Shape, x: number, y: number, z: number, w: number, h: number, d: number,
                 color: number, yaw = 0, facade = 0) {
-    parts[shape].push(x, y + h / 2, z, w, h, d, color, yaw);
+    if (localLot) {
+      const p = lotPoint(localLot, x - localLot.cx, z - localLot.cz);
+      x = p.x;
+      z = p.z;
+      yaw += localLot.yaw;
+    }
+    parts[shape].push(x, base + y + h / 2, z, w, h, d, color, yaw);
     if (shape === 'wall') facadeCodes.push(facade);
   }
   function box(x: number, y: number, z: number, w: number, h: number, d: number, color: number, yaw = 0) {
@@ -240,55 +300,84 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       boat(-0.08, -0.23, 0.44, false);
     }
   }
+  // A lot can emit several shape streams and leave through any category branch.
+  // Flush the ranges at the next lot boundary, excluding the permanent foundation.
+  const shapes = Object.keys(parts) as Shape[];
+  const starts = new Map<Shape, number>();
+  let pending: DetailSite | undefined;
+  let landscaped = false;
+  function finishLot() {
+    if (pending) for (const shape of shapes) {
+      const start = starts.get(shape)!, end = parts[shape].length / 8;
+      if (end > start) proxies.push({ site: pending, shape, start, end });
+    }
+    localLot = undefined;
+    pending = undefined;
+    landscaped = false;
+  }
   function tree(x: number, z: number, height: number, seed: number, type = '') {
-    if (type === 'tree_palm' || type === 'tree_coconut' || type === 'tree_banana') {
-      box(x, 0, z, 0.045, height, 0.045, 0x8b6842);
-      for (let i = 0; i < 5; i++) {
-        const yaw = i * 2 * Math.PI / 5 + seed;
-        part('crown', x + Math.cos(yaw) * 0.15, height - 0.076, z - Math.sin(yaw) * 0.15,
-          0.42, 0.11, 0.15, greens[i], yaw);
-      }
+    // Modelled gardens bring their own planting. Keep distant crowns in the
+    // shell batch so they disappear with it, never through an interior wall.
+    if (landscaped) {
+      box(x, 0, z, .026, height * .54, .026, 0x69543e);
+      part('crown', x, height * .27, z, height * .69, height * .73, height * .69, greens[Math.floor(seed * greens.length)]);
       return;
     }
-    const pine = /^tree_(pine|fir|spruce|cedar|redwood)$/.test(type) || (!type && seed < 0.23);
-    const color = type === 'tree_cherry' ? 0xe6a8b0 : type === 'tree_jacaranda' || type === 'tree_wisteria' ? 0xae94ca
-      : type === 'tree_dogwood' || type === 'tree_magnolia' ? 0xece3d6
-      : pine ? 0x3d7054 : greens[Math.floor(seed * greens.length)];
-    const radius = height * (type === 'tree_willow' ? 0.84 : 0.66);
-    box(x, 0, z, height * 0.105, height * 0.55, height * 0.105, 0x695343);
-    if (pine) {
-      part('cone', x, height * 0.2, z, radius, height * 0.66, radius, color);
-      part('cone', x, height * 0.47, z, radius * 0.77, height * 0.63, radius * 0.77, 0x568957);
-    } else {
-      part('crown', x, height * 0.29, z, radius, height * 0.83, radius, color, seed * 6);
-      if (height > 0.33) {
-        part('crown', x + radius * 0.22, height * 0.38, z - radius * 0.2,
-          radius * 0.78, height * 0.54, radius * 0.8, color, seed * 3);
-      }
-    }
+    trees.push(treeSite(x, z, base, height, seed, type));
   }
+  const paths = footpathCells(grid, region);
 
   const endY = Math.min(grid.length, region.y + region.size);
   const endX = Math.min(grid.length, region.x + region.size);
-  for (let gz = region.y; gz < endY; gz++) {
-    for (let gx = region.x; gx < endX; gx++) {
-      const tile = grid[gz][gx];
+  for (const tile of buildingTiles(grid, region.x, region.y, endX, endY)) {
+      finishLot();
+      const { x: gx, y: gz } = tile;
       const b = tile.building;
       const t = b.type;
       if (t === 'empty' || t === 'water' || t === 'rail' || isRoadType(t)) continue;
-      const rand = (salt: number) => random(gx, gz, salt);
+      base = terrainLevel(tile) * TERRAIN_STEP_3D;
+      const cell = b.freeLot && appearanceCell(b.freeLot);
+      const rand = (salt: number) => random(cell?.[0] ?? gx, cell?.[1] ?? gz, salt);
       const pick = (palette: number[], salt: number) => palette[Math.floor(rand(salt) * palette.length)];
 
       if (t === 'grass') {
-        if (tile.zone !== 'none') continue;
+        if (tile.zone !== 'none' || tile.terrainWater || terrainLevel(tile) > 7 || paths.has(gz * grid.length + gx)) continue;
         // A sparse undergrowth layer, deterministic across rebuilds. Empty
         // placeholders are excluded above, so trees never grow through lots.
         const street = rand(6) < 0.36 ? frontage(gx, gz, 1, 1) : undefined;
-        const patch = Math.sin(gx * 0.38 + gz * 0.16) + Math.sin(gz * 0.34 - gx * 0.12);
         if (street) {
-          tree(gx + street.dx * 0.38, gz + street.dz * 0.38, 0.27 + rand(4) * 0.09, rand(5));
-        } else if (rand(1) < (patch > 1.16 ? 0.31 : 0.018)) {
-          tree(gx + rand(2) * 0.56 - 0.28, gz + rand(3) * 0.56 - 0.28, 0.25 + 0.22 * rand(4), rand(5));
+          // 连续路缘每十米一株。弯角、路口和水边保留原来的单株落点。
+          const { dx, dz } = street;
+          const clear = (side: number) => {
+            const i = gx - side * dz, j = gz + side * dx;
+            return isRoadType(grid[j + dz]?.[i + dx]?.building.type) && !isRoadType(grid[j]?.[i]?.building.type) &&
+              !onBank(grid, gx, gz, i + dx, j + dz);
+          };
+          if (clear(-1) && clear(1)) {
+            const species = base > .5 || rand(5) < .23 ? 'tree_pine' : 'tree_oak';
+            for (const side of [-1, 1]) {
+              const x = gx + dx * .38 - side * dz * .25;
+              const z = gz + dz * .38 + side * dx * .25;
+              base = cameraFloorLevel(grid, x, z) * TERRAIN_STEP_3D;
+              tree(x, z, .27 + rand(12 + side) * .09, rand(15 + side), species);
+            }
+            continue;
+          }
+        }
+        const patch = noise(gx / 4.7 + 11, gz / 4.7);
+        if (street || rand(1) < .016 + .47 * THREE.MathUtils.smoothstep(patch, .58, .92)) {
+          const dx = street ? street.dx * .38 : rand(2) * .56 - .28;
+          const dz = street ? street.dz * .38 : rand(3) * .56 - .28;
+          // Only the dry centre is guaranteed to remain level on a bank.
+          const bank = onBank(grid, gx, gz, gx + Math.sign(dx), gz + Math.sign(dz));
+          const x = bank ? gx : gx + dx, z = bank ? gz : gz + dz;
+          base = cameraFloorLevel(grid, x, z) * TERRAIN_STEP_3D;
+          tree(x, z, street ? 0.27 + rand(4) * 0.09 : 0.25 + 0.22 * rand(4), rand(5), base > .5 ? 'tree_pine' : '');
+          if (!street && patch > .74 && Math.hypot(dx, dz) > .2 && rand(7) < .48 &&
+              !onBank(grid, gx, gz, gx - Math.sign(dx), gz - Math.sign(dz))) {
+            base = cameraFloorLevel(grid, gx - dx, gz - dz) * TERRAIN_STEP_3D;
+            tree(gx - dx, gz - dz, .16 + .14 * rand(8), rand(9), base > .5 ? 'tree_pine' : '');
+          }
         }
         continue;
       }
@@ -306,8 +395,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         continue;
       }
 
-      const { width, height } = getBuildingSize(t);
-      const x = gx + (width - 1) / 2, z = gz + (height - 1) / 2;
+      const { width, height } = getBuildingSize(t, grid, gx, gz);
+      const lot = buildingLot(grid, gx, gz);
+      const x = lot?.cx ?? gx + (width - 1) / 2, z = lot?.cz ?? gz + (height - 1) / 2;
       const s = Math.min(width, height);
       const level = THREE.MathUtils.clamp((b.level ?? 1) - 1, 0, 4);
       const power = b.powered && !b.abandoned ? 1 : -1;
@@ -318,41 +408,241 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         : b.style === 'sprites4-industrial' ? 0xb5785b : pick(walls, 1);
       const roof = chinese ? 0x465b62 : gothic ? charcoal : pick(roofs, 7);
 
-      if (t === 'tree' || t.startsWith('tree_') || t.startsWith('topiary_')) {
-        tree(x, z, 0.46 + rand(4) * 0.17, rand(3), t === 'tree' ? '' : t);
+      if (isTreeSpecies(t)) {
+        plantRow(trees, grid, paths, gx, gz, t, rand);
         continue;
       }
+      if (t === 'tree') {
+        // A planted tree remains visible when an alley is routed through it.
+        // Set the trunk back from the centre lines of both crossing paths.
+        const inset = paths.has(gz * grid.length + gx) ? .266 : 0;
+        base = cameraFloorLevel(grid, x + inset, z + inset) * TERRAIN_STEP_3D;
+        tree(x + inset, z + inset, 0.46 + rand(4) * 0.17, rand(3), base > .5 ? 'tree_pine' : '');
+        continue;
+      }
+      // 自由围栏沿折线贴地，不立整格的挡土墙，也不通过相邻格猜测朝向。
+      if (b.fencePaths && isWall(t)) {
+        const design = modelFor(b, gx, gz);
+        const profile = fenceProfile(t);
+        for (const span of fenceSegments(grid, gx, gz, b.fencePaths)) {
+          const { length, rise, yaw } = span;
+          base = span.base;
+          const start = parts.box.length / 8;
+          if (rise) fenceRises.set(parts.box.length, rise);
+          box(span.x, 0, span.z, length, profile.height, profile.depth, profile.color, yaw);
+          // 掠过格角时只补一小截接缝，不把二十米的完整栅栏模型挤到一米以内。
+          if (sites && design && length >= .05) {
+            const site: DetailSite = {
+              kind: 'asset', design, style: b.style, x: span.x, z: span.z, base, yaw,
+              fence: { length, rise }, powered: power > 0, proxy: [],
+            };
+            sites.push(site);
+            proxies.push({ site, shape: 'box', start, end: start + 1 });
+          }
+        }
+        continue;
+      }
+      // 同一建筑的每个构件和车位采用同一标高，低侧用挡土墙补齐。
+      base = foundationLevel(grid, gx, gz, width, height) * TERRAIN_STEP_3D;
+      if (base > 0) {
+        let low = base;
+        const radius = lot ? lotRadius(lot) + 1 : 0;
+        const left = lot ? Math.ceil(x - radius) : gx - 1, right = lot ? x + radius : gx + width;
+        const top = lot ? Math.ceil(z - radius) : gz - 1, bottom = lot ? z + radius : gz + height;
+        for (let j = top; j <= bottom; j++) for (let i = left; i <= right; i++) {
+          if (grid[j]?.[i]) low = Math.min(low, terrainLevel(grid[j][i]) * TERRAIN_STEP_3D);
+        }
+        if (base > low) box(x, low - base - .018, z, width - .04, base - low + .018, height - .04, 0x918a7f, lot?.yaw);
+      }
       if (t === 'construction_site' || (b.constructionProgress ?? 100) < 100) {
-        const progress = t === 'construction_site' ? 0.48 : (b.constructionProgress ?? 0) / 100;
-        const h = (0.16 + progress * 0.62) * s;
-        const floors = Math.ceil(h / 0.22);
-        for (let i = 0; i <= floors; i++) {
-          box(x, 0.012 + h * i / floors, z, 0.68 * s, 0.038, 0.62 * s, 0xb2b1a8);
-        }
-        for (const dx of [-0.28, 0.28]) for (const dz of [-0.24, 0.24]) {
-          box(x + dx * s, 0, z + dz * s, 0.047, h + 0.13, 0.047, steel);
-        }
-        const top = h + 0.41;
-        box(x - 0.4 * s, 0, z, 0.052, top, 0.052, 0xe9a330);
-        box(x - 0.16 * s, top - 0.07, z, 0.98 * s, 0.05, 0.06, 0xe9a330);
-        beam(x - 0.4 * s, top + 0.13, z, 0.64 * s, -0.16, 0.016, steel);
-        beam(x - 0.4 * s, top + 0.13, z, -0.22 * s, -0.16, 0.016, steel);
-        box(x - 0.4 * s, top, z, 0.026, 0.14, 0.026, 0xe9a330);
-        box(x + 0.22 * s, top - 0.28, z, 0.012, 0.23, 0.012, steel);
+        const yaw = modelYaw(grid, gx, gz, width, height);
+        works.push(constructionSite(tile, x, z, base, yaw, width, height, rand(83)));
         continue;
       }
 
+      const bay = hasDriveway(b) ? villaDriveway(grid, gx, gz) : undefined;
+      if (bay) {
+        const angle = Math.atan2(bay.dx, bay.dz);
+        const apron = bay.reach / 2;
+        box(bay.x + bay.dx * apron, 0, bay.z + bay.dz * apron, 0.18, 0.007, 0.25 + bay.reach, 0x93948e, angle);
+        for (const side of [-0.078, 0.078]) {
+          box(bay.x + side * bay.dz, 0.007, bay.z - side * bay.dx, 0.01, 0.003, 0.23, trim, angle);
+        }
+        box(bay.x - bay.dx * 0.094, 0.007, bay.z - bay.dz * 0.094, 0.115, 0.017, 0.022, stone, angle);
+      }
+
+      // Geometry must be identical for standalone previews and live chunks.
+      // Only registration of the swap ranges depends on the runtime index.
+      const entrance = buildingEntrance(grid, gx, gz);
+      const kind = shellKind(b, gx, gz);
+      if (kind) {
+        // Keep the characteristic silhouette from skyline altitude to the
+        // street. Align each entrance with the curb, including the second
+        // cell along each edge of a two-tile parcel.
+        const face = lot ?? bay ?? frontage(gx, gz, width, height)
+          ?? (isRoadType(grid[gz + height]?.[gx + width - 1]?.building.type) ? { dx: 0, dz: 1 }
+            : isRoadType(grid[gz + height - 1]?.[gx + width]?.building.type) ? { dx: 1, dz: 0 }
+            : isRoadType(grid[gz - 1]?.[gx + width - 1]?.building.type) ? { dx: 0, dz: -1 }
+            : isRoadType(grid[gz + height - 1]?.[gx - 1]?.building.type) ? { dx: -1, dz: 0 } : undefined);
+        const yaw = entrance?.yaw ?? lot?.yaw ?? (face ? Math.atan2(face.dx, face.dz) : (b.flipped ? quarterTurn : 0));
+        const mirror = entrance?.mirror ?? (lot && b.flipped ? -1 : 1);
+        const sin = Math.sin(yaw), cos = Math.cos(yaw);
+        const startWall = parts.wall.length / 8, startBox = parts.box.length / 8, startRoof = parts.roof.length / 8;
+        const shell = (u: number, v: number, y: number, w: number, h: number, d: number,
+                       paint: number, facade = 0) => {
+          const across = u * mirror;
+          part(facade ? 'wall' : 'box', x + across * cos + v * sin, y, z + v * cos - across * sin,
+            w, h, d, paint, yaw, facade * power);
+        };
+        if (kind === 'villa') {
+          shell(0, -.1, 0, 1.92, .012, 1.7, 0x7b984e);
+          shell(0, -.17, .012, 1.54, .009, 1.18, 0xdcd2bf);
+          shell(.24, .38, .021, .84, .008, .33, 0x38b5d4);
+          for (const [u, v, w, d, h] of [[-.46, -.28, .46, .83, .67], [.02, -.45, .6, .54, .74], [.52, -.48, .41, .43, .62]]) {
+            shell(u, v, .016, w, h - .046, d, 0xbfc6bf, GLASS);
+            shell(u, v, h - .03, w + .032, .03, d + .03, 0xefe9e2);
+          }
+          shell(.52, -.2, .016, .39, .33, .17, 0xbfc6bf, GLASS);
+        } else if (kind === 'cottage') {
+          shell(0, 0, .002, .56, .173, .50, 0xf0dfbf, HOUSE);
+          part('roof', x, .175, z, .57, .197, .623, 0x85513b, yaw + quarterTurn);
+          shell(-.153, -.095, .203, .075, .14, .073, 0x986252);
+          shell(0, .255, .014, .09, .111, .014, 0x8c5635);
+        } else if (kind === 'bistro') {
+          shell(0, 0, .002, .74, .235, .6, 0xe9d2b5, GLASS);
+          shell(0, 0, .237, .768, .036, .627, 0xb77d63);
+          shell(0, 0, .273, .705, .006, .566, 0x858380);
+          shell(0, .363, .178, .708, .036, .133, 0xb94446);
+          shell(0, .302, .259, .398, .061, .031, 0x8e3831);
+        } else if (kind === 'shop') {
+          shell(0, 0, .002, .74, .55, .46, 0x934e3b, HOUSE);
+          shell(0, 0, .552, .75, .02, .47, 0x8e5846);
+          shell(0, 0, .572, .72, .005, .44, 0x98948f);
+          shell(0, .27, .222, .68, .05, .1, 0x345941);
+          shell(.41, 0, .222, .1, .05, .37, 0x345941);
+        } else {
+          for (const [u, v, w, d, h] of [[.022, -.16, 1.2, .7, 2.257], [-.256, .444, .65, .51, 1.898]]) {
+            shell(u, v, 0, w, h, d, 0x537284, CURTAIN);
+            shell(u, v, h, w + .02, .028, d + .02, 0x9ca5aa);
+          }
+          shell(.35, -.15, 2.285, .23, .107, .37, 0xc0c7ca);
+          shell(.27, .42, .003, .42, .26, .43, 0x857663, GLASS);
+        }
+        if (sites) {
+          const site: DetailSite = { kind, style: b.style, entrance: entrance ?? undefined, x, z, base, yaw, mirror, powered: power > 0, proxy: [] };
+          sites.push(site);
+          if (entrance) rooms?.push({ entrance, detail: site, powered: site.powered, proxy: [], paint: plaster });
+          proxies.push({ site, shape: 'wall', start: startWall, end: parts.wall.length / 8 },
+            { site, shape: 'box', start: startBox, end: parts.box.length / 8 });
+          if (startRoof < parts.roof.length / 8) proxies.push({ site, shape: 'roof', start: startRoof, end: parts.roof.length / 8 });
+        }
+        continue;
+      }
+
+      const model = modelFor(b, gx, gz);
+      landscaped = !!model;
+      if (model) {
+        const yaw = entrance?.yaw ?? modelYaw(grid, gx, gz, width, height);
+        const mirror = entrance?.mirror ?? (b.flipped ? -1 : 1);
+        if (sites) {
+          const site: DetailSite = {
+            kind: 'asset', design: model, style: b.style, entrance: entrance ?? undefined,
+            x, z, base, powered: power > 0, yaw, mirror, proxy: [],
+          };
+          sites.push(site);
+          if (entrance) rooms?.push({ entrance, detail: site, powered: site.powered, proxy: [], paint: plaster });
+          pending = site;
+          for (const shape of shapes) starts.set(shape, parts[shape].length / 8);
+        }
+        if (pitchOverview(t, width, x, z, yaw, mirror, box)) continue;
+        // Narrow street furniture disappears from a building-scale volume
+        // filter. Use its measured dimensions here as well as at street level.
+        if (t.startsWith('bench_') || t.startsWith('bin_') || t === 'street_bollard' || t.startsWith('lamp_')) {
+          const c = Math.cos(yaw), sn = Math.sin(yaw);
+          const piece = (u:number,y:number,v:number,w:number,h:number,d:number,paint:number,lit=false) =>
+            part(lit ? 'lamp' : 'box', x + (u*c+v*sn)/20,y/20,z + (v*c-u*sn)/20,w/20,h/20,d/20,paint,yaw);
+          if (t.startsWith('bench_')) {
+            const bench = t === 'bench_concrete' ? stone : t === 'bench_metal' || t === 'bench_ornate' ? steel : 0x926443;
+            piece(0,.37,0,1.96,.1,.49,bench);
+            for (const sign of [-1,1]) piece(sign*.84,0,0,.105,.37,.45,steel);
+            if (t !== 'bench_concrete' && t !== 'bench_log') piece(0,.46,-.25,1.92,.49,.07,bench);
+          } else if (t.startsWith('lamp_')) {
+            const h = t === 'lamp_path' ? .95 : t === 'lamp_modern' ? 4.89 : 3.84;
+            piece(0,0,0,.125,h-.24,.125,steel);
+            piece(0,h-.3,0,t === 'lamp_double' ? 1.77 : .32,.3,.31,0xffdb94,true);
+          } else {
+            const n = t === 'bin_recycling' ? 3 : t === 'bin_dual' ? 2 : 1;
+            const w = t === 'street_bollard' ? .29 : n===3 ? .5 : .63;
+            const h = t === 'bin_metal' ? .85 : t === 'street_bollard' ? .97 : 1.06;
+            for (let i=0;i<n;i++) {
+              const u=(i-(n-1)/2)*(w+.04);
+              piece(u,0,0,w,h-.08,w,[steel,0x4c8965,0x5983ba][i]);
+              piece(u,h-.08,0,w+.025,.08,w+.025,charcoal);
+            }
+          }
+          continue;
+        }
+        // Open-air exhibits, piers, fences and parks already have regional
+        // geometry for their waterline, paths and connected edges.
+        const outdoors = model.id.startsWith('recreation:') || model.id.startsWith('garden:') ||
+          /pier|dock|mooring|boardwalk|sailing|lighthouse|water_tower|farm$|_field$|_patch$|orchard|vineyard|apiary/.test(t) ||
+          isFenceType(t) || isPedestrianGateType(t);
+        const volumes = outdoors ? undefined : silhouette(model);
+        if (volumes?.length) {
+          const c = Math.cos(yaw), s = Math.sin(yaw);
+          const themed = b.style && b.style !== 'sprites4';
+          for (const p of volumes) {
+            const facade = p.shape !== 'wall' ? 0 : p.skin === 'curtain' ? CURTAIN : p.skin === 'glass' ? GLASS :
+              model.id.startsWith('industrial:') ? WORKSHOP : p.h > .42 ? FLAT : HOUSE;
+            const paint = themed && p.shape === 'roof' ? roof : themed && facade ? plaster : p.color;
+            part(p.shape, x + p.x * mirror * c + p.z * s, p.y, z + p.z * c - p.x * mirror * s,
+              p.w, p.h, p.d, paint, yaw + mirror * p.yaw, facade * power);
+          }
+          if (entrance) {
+            // Door panels are thinner than a skyline mass. Keep a closed inset
+            // in the far batch at exactly the threshold used by pedestrians.
+            const { threshold, door } = entrance;
+            box(threshold.x + .005 * s, .01, threshold.z + .005 * c,
+              door === 'revolve' ? .18 : .125, .153, .014, 0x364b51, yaw);
+          }
+          continue;
+        }
+      }
+      if (t.startsWith('topiary_') || t === 'hedge_block' || t.startsWith('flower_') || t === 'fruit_orchard') {
+        const yaw = entrance?.yaw ?? modelYaw(grid, gx, gz, width, height);
+        const mirror = entrance?.mirror ?? (b.flipped ? -1 : 1);
+        const c = Math.cos(yaw), sn = Math.sin(yaw);
+        const planting = (shape: Shape, u: number, y: number, v: number, w: number, h: number, d: number,
+                          color: number, angle = 0) => {
+          part(shape, x + (u*mirror*c + v*sn)/20, y/20, z + (v*c - u*mirror*sn)/20,
+            w/20, h/20, d/20, color, yaw + mirror*angle);
+        };
+        if (t === 'fruit_orchard') orchardOverview(planting);
+        else gardenOverview(t, planting);
+        continue;
+      }
+
+      if (!entrance) localLot = lot;
       const design = isLandmarkBuildingType(t) ? LANDMARK_BY_TYPE[t] : undefined;
       const category = design?.group;
-      // 低矮作物以成行田垄区分，果园和蜂箱沿用现有树冠与箱体。
-      if (category === 'agriculture' && /_field$|_patch$|vineyard|fruit_orchard|apiary/.test(t)) {
+      // Only replace the ground storey. Keep roofs, upper floors, foundations
+      // and the driveway in the regional batches through every LOD transition.
+      const room = !model && rooms && entrance && { entrance, powered: power > 0, proxy: [], paint: plaster };
+      const startWall = parts.wall.length / 8, startBox = parts.box.length / 8;
+      function recordStorey() {
+        if (!room || !rooms) return;
+        rooms.push(room);
+        proxies.push({ site: room, shape: 'wall', start: startWall, end: parts.wall.length / 8 });
+        if (startBox < parts.box.length / 8) proxies.push({ site: room, shape: 'box', start: startBox, end: parts.box.length / 8 });
+      }
+      // 低矮作物以成行田垄区分，蜂箱沿用现有箱体。
+      if (category === 'agriculture' && /_field$|_patch$|vineyard|apiary/.test(t)) {
         const crop = t === 'wheat_field' ? 0xe4bd55 : t === 'sunflower_field' ? 0xf3cb32
           : t === 'pumpkin_patch' ? 0xde8032 : t === 'tomato_patch' ? 0xb64c3c : 0x769743;
         box(x, 0, z, 0.96, 0.024, 0.96, 0x94684a);
-        if (t === 'fruit_orchard' || t === 'apiary') {
+        if (t === 'apiary') {
           for (const dx of [-0.23, 0.23]) for (const dz of [-0.23, 0.23]) {
-            if (t === 'fruit_orchard') tree(x + dx, z + dz, 0.34, rand(4), 'tree_fruit');
-            else box(x + dx, 0.024, z + dz, 0.21, 0.18, 0.16, 0xe4b45c);
+            box(x + dx, 0.024, z + dz, 0.21, 0.18, 0.16, 0xe4b45c);
           }
         } else {
           for (let i = -2; i <= 2; i++) box(x + i * 0.18, 0.024, z, 0.13, 0.08 + rand(i) * 0.05, 0.88, crop);
@@ -372,6 +662,18 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         /barn|coop|pasture|pig_pen|stable|farmhouse|tractor_shed|watermill|smokehouse|winery/.test(t);
       if (t === 'house_small' || t === 'house_medium' || t === 'mansion' || farmstead ||
           t === 'cabin_house' || t === 'mountain_lodge' || (category === 'residential' && !apartment)) {
+        if (entrance) {
+          const { width: w, depth: d, yaw } = entrance;
+          const h = s > 1 || t === 'house_medium' ? .37 : .215;
+          part('wall', x, 0, z, w, .215, d, plaster, yaw, HOUSE * power);
+          box(entrance.threshold.x, 0, entrance.threshold.z, .125, .158, .016, charcoal, yaw);
+          recordStorey();
+          if (h > .215) part('wall', x, .215, z, w, h - .215, d, plaster, yaw, HOUSE * power);
+          part('roof', x, h, z, w + .075, .15 * Math.sqrt(s), d + .08, roof, yaw);
+          box(x + .17, h, z - .12, .05, .18, .056, 0x976651);
+          tree(x + .39 * s, z - .36 * s, .32 + .13 * rand(11), rand(12));
+          continue;
+        }
         const w = (0.51 + rand(5) * 0.15) * s, d = (0.43 + rand(6) * 0.12) * s;
         const h = s > 1 ? 0.4 : t === 'house_medium' ? 0.29 : rand(8) + level * 0.08 > 0.67 ? 0.24 : 0.16;
         const yaw = rand(9) > 0.5 ? quarterTurn : 0;
@@ -419,9 +721,11 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         const color = slender ? pick([0x4a697c, 0x507477, 0x254655, 0x638091], 6)
           : office ? pick([0xa3babe, 0xe4ded5, 0x71899a, 0xbecac8], 6) : plaster;
         const code = (slender ? CURTAIN : glazed ? GLASS : FLAT) * power;
-        const podium = variant === 4 ? 0.44 : twins ? 0.17 : 0.30;
+        const podium = entrance ? .26 : variant === 4 ? 0.44 : twins ? 0.17 : 0.30;
         const cornice = slender ? steel : trim;
-        part('wall', x, 0, z, 1.57, podium - 0.04, 1.47, 0xb3ada3, 0, GLASS * power);
+        part('wall', x, 0, z, entrance?.width ?? 1.57, podium - 0.04, entrance?.depth ?? 1.47, 0xb3ada3, entrance?.yaw ?? 0, GLASS * power);
+        recordStorey();
+        localLot = lot;
         box(x, podium - 0.04, z, 1.63, 0.04, 1.53, cornice);
 
         const top = podium + h;
@@ -486,10 +790,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         }
         continue;
       }
-      if (t.startsWith('planter_') || t.startsWith('flower_')) {
-        const potted = t.startsWith('planter_') || t === 'flower_pot';
-        const h = potted ? 0.16 : 0.04, w = potted ? 0.27 : 0.76;
-        part('drum', x, 0, z, w, h, w, potted ? 0xb06c49 : 0x547846);
+      if (t.startsWith('planter_')) {
+        const h = .16, w = .27;
+        part('drum', x, 0, z, w, h, w, 0xb06c49);
         for (let i = 0; i < 5; i++) part('crown', x + Math.cos(i * 1.26) * w * 0.3, h, z + Math.sin(i * 1.26) * w * 0.3,
           w * 0.45, 0.12, w * 0.45, t === 'planter_shrub' || i % 2 ? greens[i] : 0xe8a3ab);
         continue;
@@ -534,10 +837,15 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
         const gate = !isFenceType(t);
         const alongZ = gate ? b.orientation !== 1 : b.orientation === 1 ||
           grid[gz - 1]?.[gx]?.building.type === t || grid[gz + 1]?.[gx]?.building.type === t;
+        const railHeight = t === 'fence_chainlink' || t === 'hoarding_construction' ? 2.4 :
+          t === 'fence_iron' ? 1.75 : t === 'fence_bamboo' ? 1.81 :
+          t.startsWith('fence_') || t === 'balustrade_stone' ? 1.15 : 3.25;
         for (const sign of [-1, 1]) {
-          box(x + (alongZ ? 0 : sign * 0.4), 0, z + (alongZ ? sign * 0.4 : 0), 0.088, gate ? 0.39 : 0.17, 0.088, stone);
+          const post = gate ? .088 : .013;
+          box(x + (alongZ ? 0 : sign * 0.4), 0, z + (alongZ ? sign * 0.4 : 0), post, gate ? 0.39 : railHeight/20, post, stone);
         }
-        box(x, gate ? 0.34 : 0.005, z, alongZ ? 0.09 : 1, gate ? 0.067 : 0.128, alongZ ? 1 : 0.09,
+        const depth = gate || railHeight > 3 ? .09 : .009;
+        box(x, gate ? 0.34 : 0.005, z, alongZ ? depth : 1, gate ? 0.067 : railHeight/20-.005, alongZ ? 1 : depth,
           t === 'hedge_wall' ? 0x557c45 : gate ? 0xaa5441 : steel);
         continue;
       }
@@ -651,6 +959,18 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       }
 
       // Retail, civic and other service buildings.
+      if (entrance) {
+        const { width: w, depth: d, yaw } = entrance;
+        const restaurant = entrance.kind === 'restaurant';
+        const paint = restaurant ? 0xad4f43 : 0x427567;
+        part('wall', x, 0, z, w, .22, d, plaster, yaw, GLASS * power);
+        box(entrance.threshold.x, 0, entrance.threshold.z, .13, .158, .016, charcoal, yaw);
+        recordStorey();
+        box(x, .22, z, w + .045, .031, d + .045, paint, yaw);
+        box(x, .251, z, w - .045, .012, d - .045, 0x9b9792, yaw);
+        box(x - .13, .263, z, .13, .061, .12, 0xb7bdbd);
+        continue;
+      }
       const small = t.startsWith('food_') || t.startsWith('kiosk_') || t === 'security_booth' || t === 'farmers_market';
       const retail = small || t.startsWith('shop_') || t === 'mall' || category === 'commercial' || t === 'grand_department_store';
       const w = (small ? 0.39 : 0.77) * s, d = (small ? 0.36 : 0.62) * s;
@@ -666,7 +986,7 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       if (t === 'hospital') {
         box(x, h + 0.072, z, 0.62, 0.022, 0.21, accent);
         box(x, h + 0.072, z, 0.21, 0.024, 0.62, accent);
-      } else if (t === 'city_hall' || t === 'museum' || t === 'university' || design?.culturalVenue) {
+      } else if (t === 'city_hall' || t === 'museum' || isSchoolBuildingType(t) || design?.culturalVenue) {
         for (let i = -2; i <= 2; i++) {
           part('drum', x + i * w * 0.173, 0, z + d * 0.59, 0.093, h + 0.04, 0.093, stone);
         }
@@ -682,9 +1002,9 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       } else {
         box(x - w * 0.22, h + 0.071, z, 0.19, 0.066, 0.19, 0xb7bdbd);
       }
-    }
   }
 
+  finishLot();
   const state: Lighting = {
     night: { value: 0 },
     lamps: new THREE.MeshLambertMaterial({ emissive: 0xffbe72 }),
@@ -721,11 +1041,27 @@ export function createBuildings(grid: Tile[][], night: number, region: TileRegio
       scale.fromArray(data, i + 3);
       const tilt = shape === 'box' ? beamTilts.get(i) : undefined;
       rotation.setFromAxisAngle(tilt === undefined ? up : forward, tilt ?? data[i + 7]);
-      mesh.setMatrixAt(i / 8, matrix.compose(position, rotation, scale));
+      matrix.compose(position, rotation, scale);
+      if (shape === 'box' && fenceRises.size) matrix.elements[1] = fenceRises.get(i) ?? matrix.elements[1];
+      mesh.setMatrixAt(i / 8, matrix);
       mesh.setColorAt(i / 8, color.setHex(data[i + 6]));
+    }
+    for (const proxy of proxies) {
+      if (proxy.shape !== shape) continue;
+      const { site, start, end } = proxy;
+      const heights = new Float32Array(end - start);
+      for (let i = start; i < end; i++) heights[i - start] = mesh.instanceMatrix.array[16 * i + 13];
+      site.proxy.push({ mesh, start, heights });
     }
     mesh.computeBoundingSphere();
     group.add(mesh);
   }
+  if (works.length) {
+    const batch = createConstructionBatch(works);
+    group.add(batch.mesh);
+    if (registerWork) registerWork(batch);
+    else batch.update(grid, 0, 0);
+  }
+  plantTrees(group, trees);
   return group;
 }

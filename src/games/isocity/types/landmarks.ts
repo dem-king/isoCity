@@ -9,13 +9,15 @@
  */
 
 import { msg } from 'gt-next';
+import { pitches, parcels, depthOf } from './sports';
 import { CITY_BUILDINGS } from './cityBuildings';
+import { EDUCATION_DEFINITIONS } from './education';
 import { PARKING_DEFINITIONS } from './parking';
 import { TRANSIT_DEFINITIONS } from './transit';
 
 export type LandmarkGroup = 'skyscraper' | 'landmark' | 'residential' | 'commercial' | 'industrial'
-  | 'agriculture' | 'parks' | 'sports' | 'waterfront' | 'community' | 'research' | 'parking' | 'transit';
-export type LandmarkSheetId = 'water1' | 'new1' | 'dense' | 'modern' | 'farm' | 'shops' | 'parks' | 'rides' | 'parking' | 'transit';
+  | 'agriculture' | 'parks' | 'sports' | 'waterfront' | 'community' | 'research' | 'education' | 'parking' | 'transit';
+export type LandmarkSheetId = 'water1' | 'new1' | 'dense' | 'modern' | 'farm' | 'shops' | 'parks' | 'rides' | 'parking' | 'transit' | 'education';
 export const AGRICULTURE_KEYWORDS = ['farm', '农场', '农业', '牧场', '农田'];
 
 export interface LandmarkSheetConfig {
@@ -41,11 +43,13 @@ export const LANDMARK_SHEETS: Record<LandmarkSheetId, LandmarkSheetConfig> = {
     rowEdges: [0, 360, 687, 1024, 1366, 1709, 2048] },
   parks: { id: 'parks', src: '/assets/sprites_red_water_new_parks.png', cols: 5, rows: 6,
     rowEdges: [0, 365, 725, 1060, 1392, 1710, 2048] },
-  rides: { id: 'rides', src: '/assets/coaster/rides_large.png', cols: 5, rows: 6 },
+  rides: { id: 'rides', src: '/assets/city/rides_large.png', cols: 5, rows: 6 },
   // 停车场专用图集（scripts/generate-parking-sprites.mjs 生成）
   parking: { id: 'parking', src: '/assets/sprites_parking.png', cols: 5, rows: 6 },
   // 公共交通设施图集（scripts/generate-transit-sprites.mjs 生成）：公交站牌等
   transit: { id: 'transit', src: '/assets/sprites_transit.png', cols: 5, rows: 6 },
+  // 教育建筑图集（scripts/build-education-sheet.mjs 拼合）：幼儿园/中小学/职校/图书馆等，4 列 × 2 行
+  education: { id: 'education', src: '/assets/sprites_education.png', cols: 4, rows: 2 },
 };
 
 export interface LandmarkDefinition {
@@ -63,7 +67,7 @@ export interface LandmarkDefinition {
   /** 精灵单元格列（0 起始） */
   col: number;
   /** 占地边长（1 = 1x1，2 = 2x2，3 = 3x3） */
-  size: 1 | 2 | 3;
+  size: number;
   maxPop: number;
   maxJobs: number;
   pollution: number;
@@ -351,12 +355,12 @@ export const BASE_LANDMARK_DEFINITIONS = [
     name: msg('城市动物园'),
     culturalVenue: true,
     cost: 10000,
-    description: msg('2x2 城市动物园与亲子绿地，轻微净化环境'),
+    description: msg('4 公顷城市动物园与亲子绿地，轻微净化环境'),
     group: 'landmark',
     sheet: 'water1',
     row: 4,
     col: 2,
-    size: 2,
+    size: parcels.city_zoo,
     maxPop: 0,
     maxJobs: 70,
     pollution: -2,
@@ -386,12 +390,12 @@ export const BASE_LANDMARK_DEFINITIONS = [
     type: 'modern_football_stadium',
     name: msg('现代足球场'),
     cost: 14000,
-    description: msg('3x3 专业足球场，承办赛事，强力提振周边地价'),
+    description: msg('105 × 68 米专业足球场，承办赛事，强力提振周边地价'),
     group: 'landmark',
     sheet: 'new1',
     row: 2,
     col: 3,
-    size: 3,
+    size: pitches.modern_football_stadium,
     maxPop: 0,
     maxJobs: 120,
     pollution: 3,
@@ -404,12 +408,12 @@ export const BASE_LANDMARK_DEFINITIONS = [
     type: 'central_sports_park',
     name: msg('中央运动公园'),
     cost: 5000,
-    description: msg('2x2 含湖泊、球场与健身步道的中央公园，净化空气'),
+    description: msg('3x3 含湖泊、36 米五人制足球场与健身步道的中央公园，净化空气'),
     group: 'landmark',
     sheet: 'new1',
     row: 1,
     col: 1,
-    size: 2,
+    size: 3,
     maxPop: 0,
     maxJobs: 20,
     pollution: -5,
@@ -463,12 +467,12 @@ export const BASE_LANDMARK_DEFINITIONS = [
     name: msg('集装箱港口'),
     visitorVenue: true,
     cost: 12000,
-    description: msg('2x2 集装箱货运码头，须紧邻水域；远洋集装箱船会靠泊卸货，带来更高贸易收入'),
+    description: msg('200 米岸线集装箱货运码头，须紧邻水域；远洋集装箱船会靠泊卸货，带来更高贸易收入'),
     group: 'transit',
     sheet: 'water1',
     row: 5,
     col: 0,
-    size: 2,
+    size: parcels.container_port,
     maxPop: 0,
     maxJobs: 180,
     pollution: 6,
@@ -480,12 +484,12 @@ export const BASE_LANDMARK_DEFINITIONS = [
     name: msg('中央火车总站'),
     visitorVenue: true,
     cost: 11000,
-    description: msg('2x2 高铁站房，高铁动车组在此始发终到；需用「高铁轨道」连接另一座高铁站后开行动车组交路（跨水自动架设高铁高架桥）；紧邻公交总站可组成换乘枢纽'),
+    description: msg('240 米站台高铁站房，高铁动车组在此始发终到；需用「高铁轨道」连接另一座高铁站后开行动车组交路（跨水自动架设高铁高架桥）；紧邻公交总站可组成换乘枢纽'),
     group: 'transit',
     sheet: 'water1',
     row: 5,
     col: 1,
-    size: 2,
+    size: parcels.grand_rail_terminal,
     maxPop: 0,
     maxJobs: 150,
     pollution: 2,
@@ -532,7 +536,13 @@ export const BASE_LANDMARK_DEFINITIONS = [
   },
 ] as const satisfies readonly LandmarkDefinition[];
 
-export const LANDMARK_DEFINITIONS = [...BASE_LANDMARK_DEFINITIONS, ...CITY_BUILDINGS, ...PARKING_DEFINITIONS, ...TRANSIT_DEFINITIONS] as const;
+export const LANDMARK_DEFINITIONS = [
+  ...BASE_LANDMARK_DEFINITIONS,
+  ...CITY_BUILDINGS,
+  ...PARKING_DEFINITIONS,
+  ...TRANSIT_DEFINITIONS,
+  ...EDUCATION_DEFINITIONS,
+] as const;
 
 export type LandmarkBuildingType = (typeof LANDMARK_DEFINITIONS)[number]['type'];
 
@@ -566,6 +576,8 @@ export const LANDMARK_WORKPLACES = LANDMARK_TOOL_TYPES.filter(type => {
 export const LANDMARK_RECREATION = [
   ...getLandmarkToolsByCategory('parks'), ...getLandmarkToolsByCategory('sports'),
   'dune_beach', 'weathered_pier',
+  // 公共图书馆：社会教育/文化休闲目的地（行人可进入阅读）
+  'public_library',
 ] as const;
 
 /** 供 toolBuildingMap 展开：工具类型与放置的建筑类型一致 */
@@ -577,7 +589,7 @@ export const LANDMARK_TOOL_BUILDING_MAP: Record<LandmarkBuildingType, LandmarkBu
 export const LANDMARK_BUILDING_SIZES: Record<LandmarkBuildingType, { width: number; height: number }> = Object.fromEntries(
   LANDMARK_DEFINITION_LIST.map((definition) => [
     definition.type,
-    { width: definition.size, height: definition.size },
+    { width: definition.size, height: depthOf(definition.type, definition.size) },
   ])
 ) as Record<LandmarkBuildingType, { width: number; height: number }>;
 

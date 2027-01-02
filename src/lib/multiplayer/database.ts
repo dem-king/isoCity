@@ -33,7 +33,9 @@
 //   EXECUTE FUNCTION update_updated_at();
 
 import { createClient } from '@supabase/supabase-js';
-import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
+import { decompressFromEncodedURIComponent } from 'lz-string';
+import { withoutCitizenFeed } from '@/lib/citySaveSnapshot';
+import { receivedRoomSnapshot } from '@/lib/multiplayer/snapshot';
 import { MultiplayerGameState } from './types';
 import { serializeAndCompressForDBAsync } from '@/lib/saveWorkerManager';
 
@@ -96,7 +98,7 @@ export async function createGameRoom(
   if (!supabase) return false;
   try {
     // PERF: Both JSON.stringify and lz-string compression happen in the worker
-    const compressed = await serializeAndCompressForDBAsync(gameState);
+    const compressed = await serializeAndCompressForDBAsync(withoutCitizenFeed(gameState));
     
     // Check if city size exceeds limit before saving
     checkCitySize(compressed);
@@ -151,8 +153,8 @@ export async function loadGameRoom(
       return null;
     }
 
-    const gameState = JSON.parse(decompressed) as MultiplayerGameState;
-    return { gameState, cityName: data.city_name };
+    const gameState = receivedRoomSnapshot(JSON.parse(decompressed));
+    return gameState ? { gameState, cityName: data.city_name } : null;
   } catch (e) {
     console.error('[Database] Error loading room:', e);
     return null;
@@ -171,7 +173,7 @@ export async function updateGameRoom(
   if (!supabase) return false;
   try {
     // PERF: Both JSON.stringify and lz-string compression happen in the worker
-    const compressed = await serializeAndCompressForDBAsync(gameState);
+    const compressed = await serializeAndCompressForDBAsync(withoutCitizenFeed(gameState));
     
     // Check if city size exceeds limit before saving
     checkCitySize(compressed);

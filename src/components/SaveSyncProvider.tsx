@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { activateSaveOwner, deactivateSaveOwner, retrySaveSync } from '@/lib/saveStorage';
+import { LoaderCircle } from 'lucide-react';
 import { SaveSyncIndicator } from '@/components/SaveSyncIndicator';
 
 /**
@@ -72,21 +73,20 @@ export function SaveSyncProvider({ children }: { children: React.ReactNode }) {
 
   if (userId && loadError) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#060a11] px-5">
-        <div className="w-full max-w-[420px] rounded-sm border border-white/12 bg-[#0b111a]/95 p-8 text-center shadow-[0_32px_90px_-24px_rgba(0,0,0,0.85)]">
-          <div className="text-[10px] tracking-[0.32em] text-amber-200/70">SAVE SYNC</div>
-          <h2 className="mt-3 font-display text-2xl font-light tracking-[0.04em] text-white/95">
+      <div className="flex min-h-dvh items-center justify-center bg-gradient-to-b from-sky-200 to-sky-50 px-5 text-[#103466]">
+        <div className="w-full max-w-[420px] rounded-[26px] bg-white p-8 text-center shadow-[0_24px_92px_rgba(7,42,90,0.25)]">
+          <h2 className="text-2xl font-bold">
             暂时无法读取账号存档
           </h2>
-          <p className="mt-3 text-[13px] leading-relaxed text-white/50">{loadError}</p>
-          <p className="mt-2 text-[12px] leading-relaxed text-white/35">
-            请检查网络后重试；你的进度仍然安全保存在云端，不会丢失。
+          <p className="mt-3 text-[13px] leading-relaxed text-[#53708e]">{loadError}</p>
+          <p className="mt-2 text-[12px] leading-relaxed text-[#53708e]">
+            请检查网络后重试，或退出账号使用本机存档。
           </p>
           <div className="mt-6 flex items-center justify-center gap-3">
             <button
               type="button"
               onClick={retryLoad}
-              className="rounded-sm border border-amber-200/45 bg-amber-200/15 px-6 py-2.5 text-[12px] font-medium tracking-[0.18em] text-amber-50 transition-colors hover:border-amber-200/70 hover:bg-amber-200/25"
+              className="rounded-xl bg-[#1769ef] px-6 py-3 text-sm font-bold text-white hover:bg-[#105bd5]"
             >
               重试
             </button>
@@ -94,7 +94,7 @@ export function SaveSyncProvider({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={handleSignOut}
               disabled={signingOut}
-              className="rounded-sm border border-white/15 bg-white/[0.04] px-6 py-2.5 text-[12px] tracking-[0.18em] text-white/65 transition-colors hover:border-white/30 hover:text-white/90 disabled:opacity-50"
+              className="rounded-xl bg-blue-50 px-6 py-3 text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
             >
               {signingOut ? '退出中…' : '退出登录'}
             </button>
@@ -106,9 +106,9 @@ export function SaveSyncProvider({ children }: { children: React.ReactNode }) {
 
   if (!ready) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#060a11]">
-        <div className="flex items-center gap-3 text-xs tracking-[0.3em] text-white/40">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300/70" />
+      <div role="status" className="grid min-h-dvh place-content-center bg-gradient-to-b from-sky-200 to-sky-50">
+        <div className="flex items-center gap-3 text-sm font-medium text-[#103466]">
+          <LoaderCircle className="size-5 text-[#1769ef] motion-safe:animate-spin" aria-hidden />
           <span>{userId ? '正在加载账号存档...' : '加载存档中...'}</span>
         </div>
       </div>

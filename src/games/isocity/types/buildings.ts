@@ -2,7 +2,7 @@
  * IsoCity Building Types
  */
 
-import { DECOR_DEFINITION_LIST, type DecorBuildingType } from './decorations';
+import { DECOR_DEFINITION_LIST, type DecorBuildingType, type FencePaths } from './decorations';
 import { LANDMARK_DEFINITION_LIST, type LandmarkBuildingType } from './landmarks';
 import type { DecorOrientation } from './orientation';
 
@@ -50,6 +50,14 @@ export type BridgeOrientation = 'ns' | 'ew';
 export type BridgeTrackType = 'road' | 'rail' | 'hsr';
 
 export interface Building {
+  /** 自由围栏在本格内的折线，以格心为原点。缺省时沿用按格自动拼接。 */
+  fencePaths?: FencePaths;
+  /** 手动选址点相对逻辑地块中心的偏移。扩城、读档后仍可沿同一条街投影。 */
+  streetAim?: [number, number];
+  /** 手建地块的世界中心 X、Z 和正面朝向（弧度）。与地形格无关。 */
+  freeLot?: [number, number, number];
+  /** 以世界坐标轴区分同一交叉口上的两条街道。 */
+  roadNames?: Partial<Record<'x' | 'y', string>>;
   type: BuildingType;
   level: number;
   population: number;
@@ -62,6 +70,8 @@ export interface Building {
   constructionProgress: number;
   abandoned: boolean;
   flipped?: boolean;
+  /** 直线跨水的单行道及地面匝道，桥面与引道共用绘制方向。 */
+  roadDirection?: 'north' | 'south' | 'east' | 'west';
   /** 朝向敏感设施的方向：0=南北向，1=东西向；缺省时自动按相邻道路推断 */
   orientation?: DecorOrientation;
   /** 轨道等级（仅 type='rail' 有效）：缺省为普通铁路；'high_speed' 为无砟高铁专用轨道 */

@@ -16,7 +16,7 @@ export const BUILDING_NAMES: Record<string, string> = {
   avenue: '林荫大道',
   cobblestone_road: '鹅卵石路',
   dirt_road: '泥土路',
-  road_ramp: '匝道',
+  road_ramp: '地面匝道',
   community_road: '小区车行道',
   community_path: '宅间步道',
   fire_lane: '消防通道',

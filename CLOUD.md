@@ -1,7 +1,7 @@
-# VM Environment Setup - Isometric City
+# VM Environment Setup - IsoCity
 
 ## Overview
-This repository contains an isometric city-building game built with Next.js, React 19, TypeScript, and TailwindCSS. The project uses Radix UI components for the interface and includes sprite-based rendering for buildings, vehicles, and other game elements.
+This repository contains a 3D city-building game built with Next.js, React 19, TypeScript, and TailwindCSS. The project uses Radix UI components for the interface and uses Three.js and WebGL 2 for the city scene.
 
 ## Pre-installed Tools
 The VM came with the following tools already installed:
@@ -82,8 +82,8 @@ npm run dev
 - One high severity npm vulnerability detected (would require `npm audit fix`)
 - Linting shows some React Hooks immutability warnings in game systems
 - No backend/database setup required - frontend-only application
-- Game assets include isometric sprites for water, buildings, vehicles, and effects
+- Game assets include 3D models and sprite sheets for tool thumbnails
 
 ## Summary
 
-The VM environment is fully configured and ready to run the isometric city game. All core functionality (build, dev server) works correctly. The project can be developed, built, and deployed without any additional setup.
+The VM environment is fully configured and ready to run IsoCity. All core functionality (build, dev server) works correctly. The project can be developed, built, and deployed without any additional setup.

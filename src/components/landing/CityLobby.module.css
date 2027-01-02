@@ -1,0 +1,438 @@
+/* Noto Sans SC Black, subset to the game title. See public/landing/OFL.txt. */
+@font-face {
+  font-family: 'City Title';
+  font-weight: 900;
+  font-display: swap;
+  src: url('/landing/title.woff2') format('woff2');
+}
+
+.lobby {
+  --ink: #103465;
+  --muted: #406285;
+  --blue: #1263e7;
+  --sky: #80cafa;
+  --horizon: #e4f8ff;
+  --sea: #32b5e5;
+  --mist: 244, 251, 255;
+  --inset: clamp(24px, 4.5vw, 100px);
+  height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  color: var(--ink);
+  background: var(--horizon);
+  font-family: var(--font-sans), 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.lobby[data-night="true"] {
+  --ink: #f1f8ff;
+  --muted: #bfd6fb;
+  --blue: #79cbff;
+  --sky: #071939;
+  --horizon: #476db4;
+  --sea: #073671;
+  --mist: 9, 29, 66;
+}
+
+.stage {
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: max(100%, 560px);
+  position: relative;
+  padding: max(30px, var(--safe-area-inset-top)) max(var(--inset), var(--safe-area-inset-right))
+    max(34px, var(--safe-area-inset-bottom)) max(var(--inset), var(--safe-area-inset-left));
+  overflow: hidden;
+}
+
+.skyline,
+.skyline > *,
+.lights {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.skyline {
+  z-index: -1;
+  background: linear-gradient(172deg, var(--sky), var(--horizon) 48%, var(--sea) 90%);
+}
+
+.stars {
+  display: none;
+  background-image:
+    radial-gradient(1.3px 1.3px at 28% 22%, white, transparent),
+    radial-gradient(1.5px 1.5px at 87% 68%, white, transparent),
+    radial-gradient(1px 1px at 73% 10%, white, transparent);
+  background-size: 154px 176px, 237px 179px, 122px 123px;
+  mask-image: linear-gradient(black, transparent 60%);
+}
+
+.clouds {
+  background:
+    url('/landing/cloud.webp') 105% 16% / 14% auto no-repeat,
+    url('/landing/cloud.webp') 40% 15% / 10% auto no-repeat,
+    url('/landing/cloud.webp') 2% 28% / 19% auto no-repeat,
+    url('/landing/cloud.webp') 65% 36% / 20% auto no-repeat,
+    url('/landing/cloud.webp') 18% 36% / 12% auto no-repeat;
+  opacity: .78;
+}
+
+.harbor {
+  --width: clamp(85vw, 146dvh, 93vw);
+  inset: 54% -1.5% auto auto;
+  width: var(--width);
+  aspect-ratio: 100 / 68;
+  transform: translateY(-50%);
+  background: url('/landing/harbor.webp') center / 100% 100% no-repeat;
+  mask-image: linear-gradient(to right, transparent 0, black 24%);
+}
+
+.lights {
+  display: none;
+  background: url('/landing/harbor-night.webp') center / 100% 100% no-repeat;
+}
+
+.haze {
+  background:
+    radial-gradient(ellipse 56% 70% at 9% 62%, rgba(var(--mist), 1) 3%, rgba(var(--mist), .96) 44%, rgba(var(--mist), 0) 78%),
+    linear-gradient(99deg, rgba(var(--mist), .7) 2%, rgba(var(--mist), .54) 23%, rgba(var(--mist), 0) 58%);
+}
+
+.balloon {
+  inset: 24% auto auto 46%;
+  width: clamp(48px, 4.75vw, 100px);
+  aspect-ratio: 372 / 512;
+  background: url('/landing/balloon.webp') center / contain no-repeat;
+  animation: float-balloon 8s ease-in-out infinite;
+}
+
+.plane {
+  inset: 9% auto auto 57%;
+  width: clamp(98px, 9.7vw, 206px);
+  aspect-ratio: 512 / 308;
+  background: url('/landing/plane.webp') center / contain no-repeat;
+  animation: fly 1.5s cubic-bezier(.16,.76,.35,1) both;
+}
+
+.plane svg {
+  position: absolute;
+  width: 160%;
+  height: 57%;
+  top: 71%;
+  right: 100%;
+  mask-image: linear-gradient(90deg, transparent, black);
+}
+
+.lobby[data-night="true"] .harbor { background: none; }
+.lobby[data-night="true"] .lights,
+.lobby[data-night="true"] .stars { display: block; }
+.lobby[data-night="true"] .clouds { opacity: .15; }
+.lobby[data-night="true"] :is(.plane, .balloon) { filter: brightness(.75) hue-rotate(-8deg); }
+
+.header, .tools, .brand, .actions, .options, .progress, .footer, .saveMode, .daylight,
+.stage button, .kicker {
+  display: flex;
+  align-items: center;
+}
+
+.header, .footer { justify-content: space-between; }
+
+.brand {
+  gap: 9px;
+  letter-spacing: -.055em;
+  font-size: clamp(24px, 2.15vw, 37px);
+  line-height: 1;
+  font-weight: 700;
+}
+
+.brand svg { width: 1.43em; }
+.tools { gap: 12px; }
+
+.stage button {
+  justify-content: center;
+  transition: background-color .18s, transform .2s, color .2s, box-shadow .2s;
+}
+
+.stage button:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 4px;
+}
+
+.stage button:disabled { opacity: .8; cursor: wait; }
+
+.circle {
+  width: 44px;
+  height: 44px;
+  color: #143769;
+  border: 1px solid rgba(255,255,255,.7);
+  border-radius: 50%;
+  background: rgba(255,255,255,.85);
+  box-shadow: 0 4px 14px rgba(22,79,148,.07);
+}
+
+.menu {
+  --size: clamp(64px, min(6.47vw, 11.6dvh), 128px);
+  position: relative;
+  margin: 35px 0 48px 4vw;
+  width: fit-content;
+  max-width: 100%;
+  animation: reveal .6s cubic-bezier(.15,.7,.27,1) both;
+}
+
+.kicker {
+  gap: 9px;
+  color: var(--blue);
+  font-weight: 700;
+  letter-spacing: .14em;
+  font-size: clamp(14px, 1.12vw, 18px);
+}
+
+.kicker::after {
+  content: '';
+  width: 58px;
+  height: 2px;
+  margin-left: 5px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, currentColor, transparent);
+  opacity: .55;
+}
+
+.menu h1 {
+  margin: .13em 0 .21em -.03em;
+  font: 900 var(--size)/1.21 'City Title', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  white-space: nowrap;
+  letter-spacing: -.012em;
+  transform: skewX(-5deg);
+  text-shadow: 0 .038em 0 rgba(255,255,255,.86), 0 .075em .07em rgba(12,66,131,.11);
+}
+
+.menu h1 span { color: var(--blue); }
+.lobby[data-night="true"] .menu h1 { text-shadow: 0 .055em 0 #092657; }
+
+.intro, .progress {
+  line-height: 1.65;
+  font-size: clamp(16px, 1.36vw, 23px);
+  font-weight: 500;
+  letter-spacing: .047em;
+  color: var(--muted);
+}
+
+.progress { gap: .55em; max-width: 24em; font-size: clamp(15px, 1.17vw, 19px); }
+.progress strong { color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.progress span { flex-shrink: 0; }
+.progress svg { color: var(--blue); flex-shrink: 0; }
+
+.actions, .options { width: clamp(370px, calc(var(--size) * 4.54), 524px); }
+.actions { margin-top: clamp(33px, 5dvh, 56px); gap: 4%; }
+.actions button {
+  gap: .62em;
+  height: clamp(60px, 7.6dvh, 78px);
+  border-radius: 19px;
+  font-size: clamp(18px, 1.48vw, 24px);
+  letter-spacing: .05em;
+  font-weight: 700;
+}
+
+.play {
+  flex: 1.25;
+  color: white;
+  border: 1px solid #1973f4;
+  background: linear-gradient(170deg, #318fff 0%, #1263ed 76%);
+  box-shadow: inset 0 2px 1px #ffffff42, 0 5px 0 #104cc0, 0 13px 25px #0f60e83d;
+}
+
+.coop {
+  flex: 1;
+  background: rgba(255,255,255,.94);
+  color: #184676;
+  border: 1px solid white;
+  box-shadow: 0 5px 0 #bddef5, 0 12px 23px #2061a51c;
+}
+
+.options {
+  margin-top: clamp(22px, 3.6dvh, 43px);
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--muted);
+  font-size: clamp(14px, 1.04vw, 17px);
+}
+
+.options button {
+  position: relative;
+  gap: .47em;
+  min-height: 44px;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.options button:first-child { justify-content: flex-start; }
+.options button:last-child { justify-content: flex-end; }
+.options button + button::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  width: 1px;
+  height: 16px;
+  background: currentColor;
+  opacity: .25;
+}
+.options button:nth-child(2)::before { left: -7%; }
+.options button:last-child::before { left: 7%; }
+.options svg { width: 1.3em; height: 1.3em; }
+.count { font-size: .85em; font-weight: 700; color: var(--blue); }
+
+.saveMode {
+  gap: 9px;
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 13px;
+  letter-spacing: .04em;
+}
+
+.saveMode span::before, .progress span::before {
+  content: '·';
+  margin-right: .55em;
+}
+
+.daylight {
+  padding: 5px;
+  border-radius: 40px;
+  background: rgba(255,255,255,.78);
+  color: #305075;
+  box-shadow: 0 4px 24px #0f4e8224;
+  backdrop-filter: blur(16px);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.daylight button {
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: 36px;
+}
+
+.daylight button[aria-pressed="true"] {
+  background: white;
+  color: #163861;
+  box-shadow: 0 2px 10px #0c487324;
+}
+
+.daylight button:first-child svg { color: #e98a0a; }
+.daylight button:last-child[aria-pressed="true"] svg { color: #4a64d6; fill: #6785ec; }
+
+@media (hover: hover) {
+  .circle:hover, .daylight button:hover { color: #1263e7; background-color: white; }
+  .actions button:hover { transform: translateY(-3px); filter: brightness(1.045); }
+  .options button:hover { color: var(--blue); }
+}
+.stage button:active { transform: translateY(2px); }
+
+@media (min-aspect-ratio: 17/9) {
+  .harbor { inset: 56% -2% auto auto; width: min(86vw, 153dvh); }
+  .haze { background: linear-gradient(92deg, rgb(var(--mist)) 5%, rgba(var(--mist), .83) 28%, rgba(var(--mist), .03) 63%); }
+  .menu { margin-left: 6vw; }
+}
+
+@media (max-aspect-ratio: 4/3) {
+  .harbor { width: max(105vw, 130dvh); right: -12%; top: 56%; }
+  .haze {
+    background:
+      radial-gradient(ellipse 29% 42% at 29% 60%, rgba(var(--mist), .94) 27%, transparent 85%),
+      linear-gradient(100deg, rgba(var(--mist),.98) 12%, rgba(var(--mist), .98) 37%, rgba(var(--mist), 0) 61%);
+  }
+  .menu { margin-left: 1.5vw; }
+}
+
+@media (max-width: 920px) and (orientation: landscape) {
+  .stage { min-height: max(100%, 375px); padding-block: 10px; }
+  .daylight button { padding: 6px 12px; min-height: 36px; }
+  .menu { --size: clamp(48px, 6.4vw, 54px); margin: 12px 0 8px; }
+  .actions, .options { width: min(340px, 46vw); }
+  .actions { margin-top: 24px; }
+  .actions button { height: 52px; border-radius: 16px; font-size: clamp(14px, 2.1vw, 17px); }
+  .options { margin-top: 14px; font-size: clamp(12px, 1.65vw, 14px); }
+  .intro { font-size: clamp(12px, 1.9vw, 14px); }
+  .progress { max-width: 46vw; font-size: 13px; }
+  .harbor { width: max(90vw, 110dvh); right: -9%; top: 64%; }
+  .plane { width: 9vw; left: 45%; top: 7%; }
+  .balloon { left: 44%; width: 35px; top: 28%; }
+  .haze { background: linear-gradient(100deg, rgba(var(--mist), .96) 15%, rgba(var(--mist), .87) 44%, transparent 61%); }
+}
+
+@media (max-aspect-ratio: 11/10), (max-width: 609px) {
+  .stage {
+    min-height: max(100%, 636px);
+    padding-top: max(16px, var(--safe-area-inset-top));
+    padding-bottom: max(14px, var(--safe-area-inset-bottom));
+    --inset: 5vw;
+  }
+  .brand { gap: 5px; font-size: 23px; }
+  .tools { gap: 7px; }
+  .tools > button:last-of-type { padding-inline: 12px; }
+  .circle { height: 40px; width: 40px; }
+  .skyline { background: linear-gradient(175deg, var(--sky), var(--horizon) 46%, var(--sea) 78%); }
+  .clouds { background-position: 119% 15%, 13% 11%, -12% 26%, 73% 41%, 12% 42%; background-size: 28%,12%,20%,27%,26%; }
+  .balloon { width: min(10vw, 74px); top: 35%; left: 8%; }
+  .plane { width: min(19vw, 124px); top: 29%; left: 31%; }
+  .harbor { top: 54%; right: 0; width: clamp(100vw, 87dvh, 154vw); }
+  .haze { background: linear-gradient(to bottom, transparent 53%, rgba(var(--mist),.05) 62%, rgba(var(--mist),.92) 81%, rgb(var(--mist)) 98%); }
+  .menu {
+    --size: min(13.45vw, 7.6dvh, 82px);
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    margin: clamp(13px, 3.2dvh, 48px) auto 16px;
+    text-align: center;
+  }
+  .kicker { font-size: 13px; gap: .45em; }
+  .kicker::after { display: none; }
+  .menu h1 { margin: .11em 0 .17em; }
+  .intro, .progress { max-width: 100%; font-size: clamp(13px, 3.4vw, 18px); }
+  .progress { margin-bottom: 5px; }
+  .actions, .options { width: min(100%, 430px); }
+  .actions { margin-top: auto; }
+  .actions button { height: 58px; border-radius: 17px; font-size: clamp(16px, 4vw, 20px); }
+  .options { margin-top: 17px; font-size: clamp(12px, 3.53vw, 16px); }
+  .daylight { font-size: 12px; padding: 3px; }
+  .daylight button { gap: 4px; padding: 6px 11px; }
+  .saveMode { font-size: 12px; gap: 5px; }
+  .saveMode span { display: none; }
+}
+@media (max-height: 740px) and (orientation: portrait) {
+  .menu { margin-block: 12px; --size: min(13.45vw, 7.3dvh); }
+  .harbor { top: 52%; width: clamp(100vw, 82dvh, 152vw); }
+  .actions button { height: 52px; }
+  .plane { top: 29%; }
+  .haze { background: linear-gradient(transparent 53%, rgba(var(--mist), .08) 60%, rgba(var(--mist), .97) 76%, rgb(var(--mist)) 96%); }
+}
+@media (max-width: 380px) {
+  .tools { gap: 5px; }
+  .tools > button:last-of-type { padding-inline: 9px; font-size: 12px; }
+  .brand { font-size: 19px; }
+  .actions button { gap: 6px; }
+  .stage { --inset: 4vw; }
+}
+@media (max-width: 345px) {
+  .tools { gap: 3px; }
+  .brand { gap: 2px; font-size: 17px; }
+}
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes float-balloon {
+  0%, 100% { transform: translateY(-6%); }
+  50% { transform: translateY(6%); }
+}
+@keyframes fly {
+  from { transform: translate(-65%, 26%); }
+  to { transform: translate(0, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu, .plane, .balloon { animation: none; }
+  .stage button { transition: none; }
+}

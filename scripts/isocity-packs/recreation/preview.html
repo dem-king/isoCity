@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>公园、体育场馆与水景 · IsoCity</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e6eeed;color:#173c38;font:14px/1.5 system-ui,sans-serif;--paper:#f9fbf8;--line:#c2d4d0;--accent:#006953;--dim:#516b67}
+body.dark{color:#e2f1e9;background:#152337;--paper:#202e40;--line:#3a495a;--dim:#b5c5ce;--accent:#24765d}
+main{height:100dvh;display:grid;grid-template-rows:auto 1fr auto}header,footer{display:flex;align-items:center;gap:12px;padding:17px 3.5vw;background:var(--paper)}header{border-bottom:1px solid var(--line);flex-wrap:wrap}
+footer{justify-content:center;flex-wrap:wrap;border-top:1px solid var(--line)}
+section{min-height:0;position:relative;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none}
+h1{font-size:18px;margin:0 auto 0 0;letter-spacing:.03em}small{display:block;color:var(--dim);font-size:12px;letter-spacing:.07em;margin-bottom:3px}
+aside,article{position:absolute;left:3.5vw;pointer-events:none}aside{top:22px}article{bottom:15px;color:var(--dim);font-size:12px}
+strong{font-size:26px;font-weight:600;display:block;margin-bottom:3px}aside small{letter-spacing:0}
+button,select{font:inherit;color:inherit;background:var(--paper);padding:9px 14px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+button:hover,select:hover{border-color:var(--accent)}button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:white}button:disabled{opacity:.42;cursor:default}
+#timeline{width:min(20vw,240px);accent-color:var(--accent)}
+#status{font-size:13px;font-weight:600;background:var(--paper);padding:4px 10px;border-radius:4px;display:inline-block}
+section img{position:absolute;right:3.5vw;bottom:15px;width:144px;max-width:18vw;border:1px solid var(--line);background:#d9e3de;border-radius:8px;padding:5px;pointer-events:none}
+@media(max-width:720px){header,footer{gap:6px;padding:10px 12px}button,select{padding:7px 10px}h1{width:100%;font-size:15px}h1 small{display:none}header select{flex:1;min-width:80px}aside{top:8px}article{max-width:67%;bottom:6px}strong{font-size:19px}}
+</style>
+<main>
+<header><h1><small>ISOCITY &nbsp; / &nbsp; RECREATION</small>公园、体育场馆与水景</h1>
+<button id="prev" aria-label="上一项">←</button><select aria-label="选择模型"></select><button id="next" aria-label="下一项">→</button></header>
+<section><canvas></canvas><aside><small id="meta"></small><strong></strong><small id="info"></small><span id="status"></span></aside>
+<article>拖动旋转 · 滚轮缩放 · 右键平移<br>独立预览，右下为原图</article><img alt="原始图集对照"></section>
+<footer><button id="visit">市民体验</button><button id="follow">跟拍</button>
+<button id="guest">切换市民</button><button id="pause">暂停</button><input id="timeline" type="range" min="0" max="1000" step="1" value="430" aria-label="行程进度">
+<button id="air">俯视</button><button id="eye">街面</button><button id="rear">背面</button>
+<button id="dark">夜间</button><button id="far">远景</button><button id="mirror">镜像</button><button id="door">开门</button></footer>
+</main>
+<script id="images" type="application/json">__IMAGES__</script>
+<script>__VIEWER__</script>
+</html>

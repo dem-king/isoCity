@@ -11,14 +11,6 @@ import {
 } from '../config/realism';
 import type { Season, Weather, WorldClock } from '../types/realism';
 
-/** 确定性伪随机：同一天的同一小时在任意设备上得到相同天气 */
-function hash32(a: number, b: number, c: number): number {
-  let h = (a | 0) * 374761393 + (b | 0) * 668265263 + (c | 0) * 2147483647;
-  h = (h ^ (h >>> 13)) * 1274126177;
-  h = h ^ (h >>> 16);
-  return (h >>> 0) / 4294967296;
-}
-
 export function dayIndexFromDate(year: number, month: number, day: number): number {
   return (year - START_YEAR) * 360 + (month - 1) * 30 + (day - 1);
 }
@@ -40,72 +32,82 @@ export function isWeekendOrHoliday(clock: Pick<WorldClock, 'dayOfWeek' | 'isHoli
   return clock.dayOfWeek === 5 || clock.dayOfWeek === 6 || clock.isHoliday;
 }
 
-const WEATHER_TABLE: Record<Season, Array<[Weather, number]>> = {
+// 每段的宽度是季节占比。把多云分布在晴天与雨、雪之间，暴雨只和雨相邻。
+// 段内强度随天气推进而变化，春雪较轻，冬雪可从零星发展到大雪。
+type WeatherBand = [weather: Weather, upper: number, startIntensity: number, endIntensity: number];
+const WEATHER_BANDS: Record<Season, WeatherBand[]> = {
   spring: [
-    ['clear', 0.42],
-    ['cloudy', 0.26],
-    ['rain', 0.24],
-    ['storm', 0.06],
-    ['snow', 0.02],
+    ['snow',   0.02, 0.45, 0.32],
+    ['cloudy', 0.15, 0.32, 0.08],
+    ['clear',  0.57, 0,    0],
+    ['cloudy', 0.70, 0.08, 0.32],
+    ['rain',   0.94, 0.32, 0.78],
+    ['storm',  1,    0.78, 1],
   ],
   summer: [
-    ['clear', 0.48],
-    ['cloudy', 0.14],
-    ['rain', 0.14],
-    ['storm', 0.1],
-    ['heatwave', 0.14],
+    ['heatwave', 0.14, 1,    0.55],
+    ['clear',    0.62, 0,    0],
+    ['cloudy',   0.76, 0.08, 0.32],
+    ['rain',     0.90, 0.32, 0.78],
+    ['storm',    1,    0.78, 1],
   ],
   autumn: [
-    ['clear', 0.4],
-    ['cloudy', 0.28],
-    ['rain', 0.24],
-    ['storm', 0.08],
+    ['clear',  0.40, 0,    0],
+    ['cloudy', 0.68, 0.08, 0.32],
+    ['rain',   0.92, 0.32, 0.78],
+    ['storm',  1,    0.78, 1],
   ],
   winter: [
-    ['clear', 0.28],
-    ['cloudy', 0.28],
-    ['rain', 0.1],
-    ['storm', 0.04],
-    ['snow', 0.3],
+    ['snow',   0.30, 0.96, 0.32],
+    ['cloudy', 0.44, 0.32, 0.08],
+    ['clear',  0.72, 0,    0],
+    ['cloudy', 0.86, 0.08, 0.32],
+    ['rain',   0.96, 0.32, 0.78],
+    ['storm',  1,    0.78, 1],
   ],
 };
 
-function pickWeather(season: Season, u: number): Weather {
-  const table = WEATHER_TABLE[season];
-  let acc = 0;
-  for (const [weather, p] of table) {
-    acc += p;
-    if (u < acc) return weather;
-  }
-  return table[table.length - 1][0];
+// 每小时最多移动 1/11，小于最窄的过渡带（冬季普通雨占 0.10）。
+const FRONT_HOURS = 11;
+
+function frontPhase(index: number): number {
+  let h = Math.imul(index, 374761393) + Math.imul(911, 2147483647);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-const WEATHER_INTENSITY_BASE: Record<Weather, number> = {
-  clear: 0,
-  cloudy: 0.2,
-  rain: 0.55,
-  storm: 0.9,
-  snow: 0.65,
-  heatwave: 0.8,
-};
+function weatherPosition(absoluteHour: number): number {
+  const time = absoluteHour / FRONT_HOURS;
+  const index = Math.floor(time);
+  const a = frontPhase(index);
+  const delta = frontPhase(index + 1) - a;
+  // 沿圆周短弧插值，再折回 [0, 1]。跨午夜连续，插值中段也保持均匀分布。
+  const phase = a + (delta - Math.round(delta)) * (time - index);
+  return 2 * Math.abs(phase - Math.round(phase));
+}
 
-/** 由日期+小时确定的天气状态（每次整点可能切换，小时内保持稳定） */
 export function weatherForHour(
   year: number,
   month: number,
   day: number,
   hour: number,
-  tick: number
+  _tick: number
 ): { weather: Weather; weatherIntensity: number } {
   const season = seasonFromMonth(month);
-  const dateIdx = dayIndexFromDate(year, month, day);
-  const u = hash32(dateIdx * 31 + 7, hour * 17 + 3, 911);
-  const weather = pickWeather(season, u);
-  const jitter = hash32(dateIdx + 101, hour + 53, 277) * 0.2 - 0.1;
-  const intensity = Math.max(0, Math.min(1, WEATHER_INTENSITY_BASE[weather] + (weather === 'clear' ? 0 : jitter)));
-  // tick 参与是为了让同一小时不同 tick 的调用保持确定性（结果不变）
-  void tick;
-  return { weather, weatherIntensity: Math.round(intensity * 100) / 100 };
+  const position = weatherPosition(dayIndexFromDate(year, month, day) * 24 + hour);
+  // 季节表在换季时切换，边界几小时渐收至四季共有的晴/云区，避免春雪直接切成热浪。
+  const seasonHour = ((month % 3) * 30 + day - 1) * 24 + hour;
+  const margin = Math.min(seasonHour, 90 * 24 - 1 - seasonHour) / FRONT_HOURS;
+  const value = Math.max(0.44 - margin, Math.min(0.67 + margin, position));
+  let lower = 0;
+  for (const [weather, upper, from, to] of WEATHER_BANDS[season]) {
+    if (value <= upper) {
+      const intensity = from + (to - from) * (value - lower) / (upper - lower);
+      return { weather, weatherIntensity: Math.round(intensity * 100) / 100 };
+    }
+    lower = upper;
+  }
+  return { weather: 'clear', weatherIntensity: 0 };
 }
 
 export function computeClock(

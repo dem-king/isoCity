@@ -95,6 +95,8 @@ async function main() {
   check('B3 迁移后本机游客键已清空', storage.getItem('isocity-game-state') === null && storage.getItem('isocity-city-c1') === null);
   check('B4 已登录读取到账号缓存', saveGet('isocity-game-state') === 'guest-state' && saveGet('isocity-city-c1') === 'city-c1-data');
   check('B5 状态快照为 cloud/synced', getSaveSyncSnapshot().mode === 'cloud' && getSaveSyncSnapshot().status === 'synced');
+  const announcedAfterActivate = getSaveSyncSnapshot().announcedSyncedAt;
+  check('B6 登录载入存档后提示一次「已同步」', typeof announcedAfterActivate === 'number');
 
   // ---------- C. 写入合并与同步 ----------
   saveSet('isocity-game-state', 'state-v2');
@@ -103,6 +105,11 @@ async function main() {
   const flushed = await flushSavesNow(3000);
   check('C1 连续写入全部同步完成', flushed === true);
   check('C2 云端只保留最后一次写入', cloudRows('user-A')['isocity-game-state'] === 'state-v4');
+  // 常规自动存档成功只刷新 lastSyncedAt，不应再次触发「已同步」提示
+  check(
+    'C2b 后台自动存档成功不重新触发提示',
+    getSaveSyncSnapshot().announcedSyncedAt === announcedAfterActivate && typeof getSaveSyncSnapshot().lastSyncedAt === 'number'
+  );
   saveRemove('isocity-city-c1');
   check('C3 删除操作同步完成', (await flushSavesNow(3000)) === true && cloudRows('user-A')['isocity-city-c1'] === undefined);
   check('C4 本机缓存同步删除', saveGet('isocity-city-c1') === null);
@@ -146,11 +153,18 @@ async function main() {
     await flushSavesNow(200);
   }
   check('F5 重试耗尽后状态为 error 且保留待同步项', getSaveSyncSnapshot().status === 'error' && getSaveSyncSnapshot().pending >= 1);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const announcedBeforeRecovery = getSaveSyncSnapshot().announcedSyncedAt;
   mockCloud.failMode = 'none';
   retrySaveSync();
   const recovered = await flushSavesNow(3000);
   check('F6 恢复网络后手动重试成功', recovered === true && cloudRows('user-A')['isocity-game-state'] === 'offline-v5');
   check('F7 重试成功后状态回到 synced', getSaveSyncSnapshot().status === 'synced' && getSaveSyncSnapshot().pending === 0);
+  check(
+    'F8 失败恢复成功后重新提示一次「已同步」',
+    typeof getSaveSyncSnapshot().announcedSyncedAt === 'number' && getSaveSyncSnapshot().announcedSyncedAt !== announcedBeforeRecovery
+  );
+  const announcedAfterRecovery = getSaveSyncSnapshot().announcedSyncedAt;
 
   // ---------- G. 切回页面时从云端拉取其它设备的更新 ----------
   mockCloud.rows.push({ owner_id: 'user-A', save_key: 'isocity-city-c9', value: 'from-other-device', updated_at: '' });
@@ -162,6 +176,7 @@ async function main() {
   const refreshed = await refreshSavesFromServer();
   check('G1 刷新拉到其它设备的新存档', refreshed === true && saveGet('isocity-city-c9') === 'from-other-device');
   check('G2 刷新同时更新索引', saveGet('isocity-saved-cities-index') === '[{"id":"c1"},{"id":"c9"}]');
+  check('G2b 后台刷新不触发「已同步」提示', getSaveSyncSnapshot().announcedSyncedAt === announcedAfterRecovery);
 
   // 有未同步写入时，刷新不应覆盖本机
   mockCloud.failMode = 'writes';

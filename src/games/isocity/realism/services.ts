@@ -1,3 +1,4 @@
+import { activeBuildingTiles, freeBuildings } from '../freeBuildings';
 /**
  * L2 环境与设施层（ISOCITY_REALISM_PLAN.md §3.3 / §3.6）
  *
@@ -8,6 +9,7 @@
  * - 水电供需：总量供需比不足时按片区确定性轮流限电/限水
  */
 
+import type { ActiveRows } from './activeRows';
 import type { BuildingType } from '../types/buildings';
 import type { ServiceCoverage, Tile, ZoneType } from '@/types/game';
 import type {
@@ -18,9 +20,11 @@ import type {
 } from '../types/realism';
 import { ROAD_TYPE_META, isCarRoadType } from '@/lib/roadTypes';
 import type { RealismConfig } from '../config/realism';
+import { EDUCATION_BUILDING_TYPES, getEducationProfile } from '../types/education';
 import {
   buildRoadGraph,
   dijkstraMinutes,
+  layeredFlatOf,
   nearestRoadNode,
   type RoadGraph,
 } from './roadGraph';
@@ -52,6 +56,10 @@ const SERVICE_TYPE_BY_BUILDING: Partial<Record<BuildingType, ServiceNodeType>> =
   school: 'education',
   university: 'education',
 };
+// 幼儿园/中小学/职校/特殊教育/国际学校/公共图书馆同样是教育服务节点
+for (const type of EDUCATION_BUILDING_TYPES) {
+  SERVICE_TYPE_BY_BUILDING[type as BuildingType] = 'education';
+}
 
 const POWER_SOURCE_SET = new Set<string>(['power_plant', 'nuclear_plant', 'green_energy_plant']);
 const WATER_SOURCE_SET = new Set<string>(['water_tower', 'water_treatment', 'water_recycling', 'desalination_plant']);
@@ -68,9 +76,10 @@ function buildServiceGraph(
   grid: Tile[][],
   size: number,
   roadStates: Record<string, { speed: number }> | undefined,
-  weatherFactor: number
+  weatherFactor: number,
+  rows?: ActiveRows
 ): RoadGraph {
-  return buildRoadGraph(grid, size, roadStates as never, weatherFactor, 'service');
+  return buildRoadGraph(grid, size, roadStates as never, weatherFactor, 'service', rows);
 }
 
 /**
@@ -82,83 +91,81 @@ export function computeServiceNodes(
   size: number,
   roadStates: Record<string, { speed: number }> | undefined,
   clock: WorldClock,
-  config: RealismConfig
+  config: RealismConfig,
+  rows?: ActiveRows
 ): ServiceNode[] {
   const weatherFactor = config.features.weather ? config.weatherSpeedFactor[clock.weather] : 1;
-  const graph = buildServiceGraph(grid, size, roadStates, weatherFactor);
+  const graph = buildServiceGraph(grid, size, roadStates, weatherFactor, rows);
   const nodes: ServiceNode[] = [];
 
-  for (let y = 0; y < size; y++) {
-    const row = grid[y];
-    if (!row) continue;
-    for (let x = 0; x < size; x++) {
-      const tile = row[x];
-      if (!tile) continue;
-      const type = SERVICE_TYPE_BY_BUILDING[tile.building.type as BuildingType];
-      if (!type) continue;
-      if (!isOperational(tile)) continue;
+  for (const tile of activeBuildingTiles(grid, rows)) {
+    const x = Math.round(tile.x), y = Math.round(tile.y);
+    const type = SERVICE_TYPE_BY_BUILDING[tile.building.type as BuildingType];
+    if (!type) continue;
+    if (!isOperational(tile)) continue;
 
-      const level = Math.max(1, tile.building.level || 1);
-      const baseCap = config.serviceCapacityByType[type] ?? 0;
-      const capacity = Math.round(baseCap * (1 + 0.25 * (level - 1)));
-      const maxEta = config.serviceMaxEtaByType[type] ?? 15;
-      const node: ServiceNode = {
-        x,
-        y,
-        type,
-        capacity,
-        load: 0,
-        etaCache: new Map<string, number>(),
-        validUntilTick: clock.tick + config.serviceCacheTicks,
-        eta: capacity <= 0 ? 0 : 1,
-        level,
-        id: `${type}:${x},${y}`,
-      };
+    const level = Math.max(1, tile.building.level || 1);
+    // 教育建筑按学段区分服务容量与可接受通学时间（幼儿园服务圈小、高中/大学服务圈大）
+    const educationProfile = getEducationProfile(tile.building.type);
+    const baseCap = educationProfile?.serviceCapacity ?? config.serviceCapacityByType[type] ?? 0;
+    const capacity = Math.round(baseCap * (1 + 0.25 * (level - 1)));
+    const maxEta = educationProfile?.maxEtaMinutes ?? config.serviceMaxEtaByType[type] ?? 15;
+    const node: ServiceNode = {
+      x,
+      y,
+      type,
+      capacity,
+      load: 0,
+      etaCache: new Map<string, number>(),
+      validUntilTick: clock.tick + config.serviceCacheTicks,
+      eta: capacity <= 0 ? 0 : 1,
+      level,
+      id: `${type}:${tile.x},${tile.y}`,
+    };
 
-      if (capacity > 0 && graph.count > 0) {
-        const sourceNode = nearestRoadNode(graph, x, y, 8);
-        if (sourceNode >= 0) {
-          const res = dijkstraMinutes(graph, sourceNode, maxEta * 1.6);
-          const etaCache = node.etaCache as Map<string, number>;
-          const distByFlat = res.dist;
+    if (capacity > 0 && graph.count > 0) {
+      const sourceNode = nearestRoadNode(graph, x, y, 8);
+      if (sourceNode >= 0) {
+        const res = dijkstraMinutes(graph, sourceNode, maxEta * 1.6);
+        const etaCache = node.etaCache as Map<string, number>;
+        const distByFlat = res.dist;
 
-          // 路段节点 ETA
-          for (let i = 0; i < res.reached.length; i++) {
-            const nodeId = res.reached[i];
-            const flat = graph.flatOf[nodeId];
-            const d = distByFlat[flat];
-            if (d > maxEta * 1.6) continue;
-            const tx = flat % size;
-            const ty = (flat / size) | 0;
-            etaCache.set(`${tx},${ty}`, Math.round(d * 10) / 10);
-          }
+        // 路段节点 ETA
+        for (let i = 0; i < res.reached.length; i++) {
+          const nodeId = res.reached[i];
+          const flat = graph.flatOf[nodeId];
+          const d = distByFlat[layeredFlatOf(graph, nodeId)];
+          if (d > maxEta * 1.6) continue;
+          const tx = flat % size;
+          const ty = (flat / size) | 0;
+          etaCache.set(`${tx},${ty}`, Math.round(d * 10) / 10);
+        }
 
-          // 只访问可达道路周围的八邻格。接驳点不能继续中转，也不能覆盖道路自身的 ETA。
-          const additions = new Map<number, number>();
-          for (const nodeId of res.reached) {
-            const flat = graph.flatOf[nodeId];
-            const rx = flat % size, ry = Math.floor(flat / size);
-            const roadEta = etaCache.get(`${rx},${ry}`);
-            if (roadEta === undefined || roadEta + 0.5 > maxEta * 1.6) continue;
-            const eta = Math.round((roadEta + 0.5) * 10) / 10;
-            for (let ny = Math.max(0, ry - 1); ny <= Math.min(size - 1, ry + 1); ny++) {
-              for (let nx = Math.max(0, rx - 1); nx <= Math.min(size - 1, rx + 1); nx++) {
-                const target = ny * size + nx;
-                if (distByFlat[target] <= maxEta * 1.6) continue;
-                const neighbor = grid[ny]?.[nx];
-                if (!neighbor || neighbor.building.type === 'water') continue;
-                if (eta < (additions.get(target) ?? Infinity)) additions.set(target, eta);
-              }
+        // 只访问可达道路周围的八邻格。接驳点不能继续中转，也不能覆盖道路自身的 ETA。
+        const additions = new Map<number, number>();
+        for (const nodeId of res.reached) {
+          const flat = graph.flatOf[nodeId];
+          const rx = flat % size, ry = Math.floor(flat / size);
+          const roadEta = etaCache.get(`${rx},${ry}`);
+          if (roadEta === undefined || roadEta + 0.5 > maxEta * 1.6) continue;
+          const eta = Math.round((roadEta + 0.5) * 10) / 10;
+          for (let ny = Math.max(0, ry - 1); ny <= Math.min(size - 1, ry + 1); ny++) {
+            for (let nx = Math.max(0, rx - 1); nx <= Math.min(size - 1, rx + 1); nx++) {
+              const target = ny * size + nx;
+              if (distByFlat[target] <= maxEta * 1.6) continue;
+              const neighbor = grid[ny]?.[nx];
+              if (!neighbor || neighbor.building.type === 'water') continue;
+              if (eta < (additions.get(target) ?? Infinity)) additions.set(target, eta);
             }
           }
-          for (const [flat, eta] of additions) {
-            etaCache.set(`${flat % size},${Math.floor(flat / size)}`, eta);
-          }
+        }
+        for (const [flat, eta] of additions) {
+          etaCache.set(`${flat % size},${Math.floor(flat / size)}`, eta);
         }
       }
-
-      nodes.push(node);
     }
+
+    nodes.push(node);
   }
 
   // 同类型多个服务点按「最近 ETA」分配服务人口（避免重叠等时圈重复计数），
@@ -180,12 +187,18 @@ export function computeServiceNodes(
       if (!prev || eta < prev.eta) bestMap.set(key, { idx, eta });
     }
   }
+  const residents = new Map<number, number>();
+  for (const b of freeBuildings(grid)) {
+    if (!b.population) continue;
+    const key = Math.round(b.freeLot[1]) * size + Math.round(b.freeLot[0]);
+    residents.set(key, (residents.get(key) ?? 0) + b.population);
+  }
   for (const bestMap of bestByType.values()) {
     for (const [key, rec] of bestMap) {
       const comma = key.indexOf(',');
       const tx = parseInt(key.slice(0, comma), 10);
       const ty = parseInt(key.slice(comma + 1), 10);
-      const pop = grid[ty]?.[tx]?.building.population ?? 0;
+      const pop = (grid[ty]?.[tx]?.building.population ?? 0) + (residents.get(ty * size + tx) ?? 0);
       if (pop > 0) {
         // 热浪健康压力：中暑就诊激增，医院有效负载 ×1.15（η 下降→覆盖满意度下滑）
         const surge = config.features.weather && clock.weather === 'heatwave' && nodes[rec.idx].type === 'health' ? 1.15 : 1;
@@ -336,34 +349,29 @@ export function runEnvironmentLayer(
   windDelta.fill(0, 0, total);
 
   // ---------- 噪声源 ----------
-  for (let y = 0; y < size; y++) {
-    const row = grid[y];
-    if (!row) continue;
-    for (let x = 0; x < size; x++) {
-      const tile = row[x];
-      if (!tile) continue;
-      const flat = y * size + x;
-      const type = tile.building.type;
-      if (isCarRoadType(type) || type === 'bridge') {
-        const st = roadStates?.[`${x},${y}`];
-        const base = st?.noise ?? 6;
-        noiseRaw[flat] = Math.min(100, base);
-      } else {
-        const strength = config.buildingNoise[type] ?? 0;
-        if (strength > 0 && isOperational(tile)) {
-          noiseRaw[flat] += strength;
-          // 噪声源向外扩散（半径 2）
-          for (let dy = -2; dy <= 2; dy++) {
-            const ny = y + dy;
-            if (ny < 0 || ny >= size) continue;
-            for (let dx = -2; dx <= 2; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              const nx = x + dx;
-              if (nx < 0 || nx >= size) continue;
-              const d = Math.abs(dx) + Math.abs(dy);
-              if (d > 2) continue;
-              noiseRaw[ny * size + nx] += (strength * 0.3) / (1 + d);
-            }
+  for (const tile of activeBuildingTiles(grid)) {
+    const x = Math.round(tile.x), y = Math.round(tile.y);
+    const flat = y * size + x;
+    const type = tile.building.type;
+    if (isCarRoadType(type) || type === 'bridge') {
+      const st = roadStates?.[`${x},${y}`];
+      const base = st?.noise ?? 6;
+      noiseRaw[flat] = Math.min(100, base);
+    } else {
+      const strength = config.buildingNoise[type] ?? 0;
+      if (strength > 0 && isOperational(tile)) {
+        noiseRaw[flat] += strength;
+        // 噪声源向外扩散（半径 2）
+        for (let dy = -2; dy <= 2; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= size) continue;
+          for (let dx = -2; dx <= 2; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= size) continue;
+            const d = Math.abs(dx) + Math.abs(dy);
+            if (d > 2) continue;
+            noiseRaw[ny * size + nx] += (strength * 0.3) / (1 + d);
           }
         }
       }
@@ -450,29 +458,24 @@ export function applyUtilityRationing(
   size: number,
   services: ServiceCoverage,
   clock: WorldClock,
-  config: RealismConfig
+  config: RealismConfig,
+  rows?: ActiveRows
 ): UtilityRationResult {
   let population = 0;
   let jobs = 0;
   let powerSupply = 0;
   let waterSupply = 0;
 
-  for (let y = 0; y < size; y++) {
-    const row = grid[y];
-    if (!row) continue;
-    for (let x = 0; x < size; x++) {
-      const tile = row[x];
-      if (!tile) continue;
-      const b = tile.building;
-      if (b.population > 0) population += b.population;
-      if (b.jobs > 0) jobs += b.jobs;
-      if (isOperational(tile)) {
-        if (POWER_SOURCE_SET.has(b.type)) {
-          powerSupply += (config.powerSupply[b.type] ?? 0) * (1 + 0.15 * (Math.max(1, b.level) - 1));
-        }
-        if (WATER_SOURCE_SET.has(b.type)) {
-          waterSupply += (config.waterSupply[b.type] ?? 0) * (1 + 0.15 * (Math.max(1, b.level) - 1));
-        }
+  for (const tile of activeBuildingTiles(grid, rows)) {
+    const b = tile.building;
+    if (b.population > 0) population += b.population;
+    if (b.jobs > 0) jobs += b.jobs;
+    if (isOperational(tile)) {
+      if (POWER_SOURCE_SET.has(b.type)) {
+        powerSupply += (config.powerSupply[b.type] ?? 0) * (1 + 0.15 * (Math.max(1, b.level) - 1));
+      }
+      if (WATER_SOURCE_SET.has(b.type)) {
+        waterSupply += (config.waterSupply[b.type] ?? 0) * (1 + 0.15 * (Math.max(1, b.level) - 1));
       }
     }
   }

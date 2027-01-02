@@ -51,7 +51,6 @@ interface MultiplayerContextValue {
   initialState: MultiplayerGameState | null;
   
   // Callback for when remote actions are received
-  onRemoteAction: ((action: GameAction) => void) | null;
   setOnRemoteAction: (callback: ((action: GameAction) => void) | null) => void;
   
   // Update the game state (any player can do this now)
@@ -78,7 +77,6 @@ export function MultiplayerContextProvider({
   const [error, setError] = useState<string | null>(null);
   const [initialState, setInitialState] = useState<MultiplayerGameState | null>(null);
   const [provider, setProvider] = useState<MultiplayerProvider | null>(null);
-  const [onRemoteAction, setOnRemoteAction] = useState<((action: GameAction) => void) | null>(null);
 
   const providerRef = useRef<MultiplayerProvider | null>(null);
   const onRemoteActionRef = useRef<((action: GameAction) => void) | null>(null);
@@ -87,7 +85,6 @@ export function MultiplayerContextProvider({
   const handleSetOnRemoteAction = useCallback(
     (callback: ((action: GameAction) => void) | null) => {
       onRemoteActionRef.current = callback;
-      setOnRemoteAction(callback);
     },
     []
   );
@@ -253,7 +250,6 @@ export function MultiplayerContextProvider({
     leaveRoom,
     dispatchAction,
     initialState,
-    onRemoteAction,
     setOnRemoteAction: handleSetOnRemoteAction,
     updateGameState,
     provider,

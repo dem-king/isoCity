@@ -33,7 +33,6 @@
   "13b2402c6c023ebc": "Aller à la page d'accueil",
   "13fcc02124829d6c": "Impossible de créer la pièce",
   "146b7a76457cbdc5": "Créer une ville coopérative",
-  "153aa8e9d1ddfa9d": "Rejoindre un parc coopératif",
   "1681a6233ff22e03": [
     "Code de salle : ",
     {
@@ -73,7 +72,6 @@
     "i": 1,
     "t": "div"
   },
-  "1a15d36ef2a49924": "Impossible de rejoindre le parc",
   "1b1481a79d72b160": "cargaison",
   "1d322b583a4b0247": "Augmente la demande commerciale (3x3)",
   "1e5fcd19bdbca49e": "Départ de sentier de randonnée (3x3)",
@@ -94,7 +92,6 @@
     }
   ],
   "265faf7d02352750": "Cette salle n'existe pas ou a peut-être expiré.",
-  "26830a19552c9fa6": "Construisez un parc d'attractions ensemble en temps réel",
   "26c08edf08a8fd43": "Agrandir la ville (+30 x 30)",
   "277949eda13391e5": "Commercial",
   "27b33d5e7ca06b25": "Stade",
@@ -103,7 +100,6 @@
   "2cfd6433e4b2a26a": "Activer les incendies et les catastrophes aléatoires",
   "2e46736f6530763d": "Petit parc",
   "2ee85b5d8a92b88c": "Rejoindre la ville",
-  "311b940a57c89ab6": "Fusionner le parc",
   "311dc7890d2b1d67": {
     "c": "En attente de l'état du jeu",
     "i": 1,
@@ -126,7 +122,6 @@
   "3ce15d2f4c961d10": "Pas encore assez de données. Continuez à jouer pour afficher les tendances historiques.",
   "3d7ab4b2285527d1": "Les caisses publiques viennent de s’alourdir. Vous recevez 1 000 000 $ !",
   "3e3047cbe8ba9923": "Supprime 15 cases de chaque côté. Les bâtiments situés en bordure seront supprimés.",
-  "3ec5d33df4d2ded1": "Configurez votre parc coopératif",
   "3fed752c6b827eb4": "Parc de skate",
   "40bad8960b093d63": "Basée sur le bonheur, la santé, l’éducation, la sécurité et l’environnement",
   "421db366df78606f": "Continuer à jouer",
@@ -178,8 +173,6 @@
   "4b6098b15618c700": "Métro",
   "4c059835fa726e47": "Copiez l’état de votre partie pour la partager ou la sauvegarder.",
   "4ca435219460c2ac": "Attraction à sensations (2x2)",
-  "4e0be86689616403": "Créer un parc",
-  "4f39d404387890b1": "Créer un nouveau parc",
   "4f7921f3fd81b8b8": "Les bâtiments ont besoin d’électricité, d’eau et d’une route avant de pouvoir être construits.",
   "50e2a364d74d785c": "Revenu net hebdomadaire",
   "5151b5e97cd737af": "Centre communautaire",
@@ -266,7 +259,6 @@
   "8b5e8de8f4c85850": "Enseignement supérieur (3x3)",
   "8b9192b9f5e25ab9": "Choisir le style visuel des bâtiments",
   "8cfe5cbc808ec9b6": "Gardez un œil sur la demande de zones. Une demande négative peut entraîner l’abandon de bâtiments.",
-  "8de7ba6ed1fcb79c": "Cette salle de parc n'existe pas ou a peut-être expiré.",
   "8e1b26faa1066903": [
     {
       "i": 1,
@@ -357,13 +349,11 @@
   "b7cc80c6e92b9484": "Sauvegardez plusieurs villes et passez de l'une à l'autre",
   "b821113430f5f0af": "Voie ferrée",
   "b8ffa77d868a668b": "Nom de la ville",
-  "b9b4a7ace7016881": "Rejoindre un parc coopératif",
   "bad59346a21883a3": "Aéroport",
   "bc1312ca9875c6db": "Rejoindre un autre salon",
   "bc57a3573b2d731a": "Conseillers municipaux",
   "bcfcdb828fb6febe": "Industriel",
   "bd81be63d5902150": "Rejoindre une ville coopérative",
-  "bec33fd7ba69166e": "Mon parc en coop",
   "bf03c9d6ae13442a": "Impossible de réduire davantage la ville : taille minimale atteinte.",
   "c1118dc21f1a3a70": "Terrain de football",
   "c374929bd865ac52": "Chalet de montagne (2x2)",
@@ -408,7 +398,6 @@
   "d8f8e96fe087aec3": "Stade de baseball",
   "d960080f10b5a21e": "Augmente tous les types de demande (2x2)",
   "da49b8271b9dffa0": "Supprimer",
-  "dd0edb8f248b398e": "Aller au menu Parcs",
   "dd6807c3c88471d5": "Ajoute 15 cases de chaque côté. Les bordures de terre sont prolongées en terre, les bordures d’eau sont prolongées en eau.",
   "de19414adf212a36": "ABCDE",
   "ded883367c8ddcb0": "Ouvrir l’outil de test des sprites",
@@ -454,14 +443,12 @@
   "e9574dcabfdab036": "Quitter sans sauvegarder",
   "e9f3a9337aab62c6": "Hebdomadaire",
   "eaa9e68396589c20": "Construire des voies ferrées",
-  "eb953578bc301d65": "Nom du parc",
   "ec8a07c2ad1276af": {
     "c": "Connexion...",
     "i": 1,
     "t": "p"
   },
   "edb23f2758bbe9f9": "École",
-  "ede053d2c6c7789b": "Créer un parc coopératif",
   "eeca902329b200e6": "Chalet de montagne",
   "efd9775f35548e44": "Copié !",
   "f037be5184516560": "Aire de jeux pour enfants",
@@ -477,11 +464,6 @@
   "f704e9e58929074b": "Informations sur la ville",
   "f8107da5171f54fc": "Incendie",
   "f86d1b3defd75cea": "Aucun",
-  "f92a9c50b06c1e0a": {
-    "c": "Connexion au parc...",
-    "i": 1,
-    "t": "p"
-  },
   "fa51c4a3c559da90": "Ajouter 15 cases de chaque côté",
   "fb373c7e167e81f2": "Note globale de la ville",
   "fb6c8a01b4a60b2b": "Ville sauvegardée !",

@@ -5,7 +5,6 @@
 import { compressToUTF16, decompressFromUTF16, compressToEncodedURIComponent } from 'lz-string';
 
 type PendingRequest = {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   resolve: (value: any) => void;
   reject: (error: Error) => void;
   timeoutId: ReturnType<typeof setTimeout>;
@@ -20,7 +19,7 @@ const pendingRequests = new Map<number, PendingRequest>();
  * @returns true if worker was created, false if workers not supported
  */
 function initWorker(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') return false;
   if (worker) return true;
   
   try {
@@ -73,21 +72,25 @@ function initWorker(): boolean {
 }
 
 // A city is plain JSON. Keep property order and JSON's omission of undefined
-// fields, but never stringify the entire grid in one frame.
-async function cityJsonParts(state: object & { grid: unknown[] }): Promise<string[]> {
+// fields, but never stringify a large grid or building list in one frame.
+export async function cityJsonParts(state: object & { grid: unknown[] }): Promise<string[]> {
   const parts: string[] = ['{'];
   let start = performance.now();
   for (const [key, value] of Object.entries(state)) {
-    const json = key === 'grid' ? '[' : JSON.stringify(value);
+    const entries = (key === 'grid' || key === 'freeBuildings') && Array.isArray(value) ? value : null;
+    const json = entries ? '[' : JSON.stringify(value);
     if (json === undefined) continue;
     if (parts.length > 1) parts.push(',');
     parts.push(JSON.stringify(key), ':', json);
-    if (key !== 'grid') continue;
-    for (let y = 0; y < state.grid.length; y++) {
-      if (y) parts.push(',');
-      parts.push(JSON.stringify(state.grid[y]) ?? 'null');
+    if (!entries) continue;
+    // 地形按行，手建建筑按批。去掉每批数组的外层方括号以保持原始 JSON 字节不变。
+    const stride = key === 'grid' ? 1 : 128;
+    for (let i = 0; i < entries.length; i += stride) {
+      if (i) parts.push(',');
+      parts.push(stride === 1 ? JSON.stringify(entries[i]) ?? 'null'
+        : JSON.stringify(entries.slice(i, i + stride)).slice(1, -1));
       // Avoid throttled background timers when the tab isn't visible.
-      if ((y % 32 === 31 || performance.now() - start >= 4) &&
+      if (((i / stride) % 32 === 31 || performance.now() - start >= 4) &&
           (typeof document === 'undefined' || !document.hidden)) {
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         start = performance.now();

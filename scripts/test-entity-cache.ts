@@ -6,9 +6,9 @@ import {
   findPedestrianDestinations, findResidentialBuildings,
 } from '@/components/game/gridFinders';
 import { PEDESTRIAN_SPAWN_BATCH_SIZE, SEAPLANE_MIN_BAY_SIZE } from '@/components/game/constants';
-import { buildViewGrid, getViewBuildingSize, setViewRotationState, worldToView } from '@/components/game/viewRotation';
+import { getBuildingSize } from '@/lib/simulation';
 import { getPedestrianCandidates } from '@/components/game/pedestrianCandidates';
-import { createBuildingOriginFinder, createTileMetadataLookup } from '@/components/game/buildingHelpers';
+import { createBuildingOriginFinder } from '@/components/game/buildingHelpers';
 
 function city(size: number): Tile[][] {
   return Array.from({ length: size }, (_, y) => Array.from({ length: size }, (_, x): Tile => ({
@@ -22,7 +22,6 @@ function city(size: number): Tile[][] {
 
 // 3×4 水域经一个狭口通往西边界，东侧依次为游艇码头和栈桥。
 const world = { grid: city(10), gridSize: 10 };
-setViewRotationState(0, world.gridSize);
 for (let y = 2; y <= 5; y++) {
   for (let x = 1; x <= 3; x++) world.grid[y][x].building.type = 'water';
 }
@@ -40,12 +39,9 @@ world.grid[9][9].building.type = 'house_small';
 assert.strictEqual(getWaterFeatures(world).bays, coast.bays, '陆地建筑变化不应重建海湾');
 assert.strictEqual(getWaterFeatures(world).oceanMarinas, coast.oceanMarinas);
 
-for (const rotation of [1, 2, 3, 0]) {
-  setViewRotationState(rotation, world.gridSize);
-  const rotated = getWaterFeatures(world);
-  assert.deepEqual(rotated.spawnPoints, findOceanSpawnPoints(world.grid, world.gridSize));
-  assert.deepEqual(rotated.bays, findBays(world.grid, world.gridSize, 12));
-}
+const cachedCoast = getWaterFeatures(world);
+assert.deepEqual(cachedCoast.spawnPoints, findOceanSpawnPoints(world.grid, world.gridSize));
+assert.deepEqual(cachedCoast.bays, findBays(world.grid, world.gridSize, SEAPLANE_MIN_BAY_SIZE));
 
 // 联机增量更新和本地编辑都可能保留未变化的行。
 function edit(x: number, y: number, type: Tile['building']['type']) {
@@ -68,9 +64,8 @@ assert.deepEqual(getWaterFeatures(world).bays, []);
 world.grid = city(8);
 world.gridSize = 8;
 world.grid[7][2].building.type = 'water';
-setViewRotationState(0, world.gridSize);
 assert.equal(getWaterFeatures(world).spawnPoints[0].edge, 'south');
-console.log('✓ 水域连通、旋转、码头变更和存档切换');
+console.log('✓ 水域连通、码头变更和存档切换');
 
 const block = { grid: city(6), gridSize: 6 };
 assert.equal(getPedestrianCandidates(block), null, '无住宅时跳过整批生成');
@@ -102,51 +97,30 @@ block.grid[2][4].building.constructionProgress = 100;
 assert.deepEqual(getPedestrianCandidates(block)?.enterable, [{ x: 4, y: 2, buildingType: 'shop_medium' }]);
 console.log('✓ 行人候选复用、缺少起终点、竣工与废弃状态变更');
 
-const district = city(10);
-for (const [ox, oy, type, span] of [[1, 1, 'airport', 4], [6, 6, 'park_large', 3]] as const) {
-  for (let y = oy; y < oy + span; y++) {
-    for (let x = ox; x < ox + span; x++) district[y][x].building.type = x === ox && y === oy ? type : 'empty';
+// 用真实的长方形占地检查 3D 拾取和拆除共用的建筑定位。
+for (const type of ['airport', 'rail_station', 'park_large'] as const) {
+  const { width, height } = getBuildingSize(type);
+  const size = Math.max(width, height) + 2;
+  const district = city(size);
+  for (let y = 1; y <= height; y++) {
+    for (let x = 1; x <= width; x++) district[y][x].building.type = x === 1 && y === 1 ? type : 'empty';
   }
+  district[0][1].building.type = 'road';
+  district[height + 1][width].building.type = 'empty';
+  district[height][width + 1].building.type = 'empty';
+  const origin = createBuildingOriginFinder(district, size);
+  const expected = { originX: 1, originY: 1, buildingType: type };
+  assert.deepEqual(origin(1, 1), expected);
+  assert.deepEqual(origin(width, 1), expected);
+  assert.deepEqual(origin(1, height), expected);
+  assert.deepEqual(origin(width, height), expected);
+  assert.equal(origin(width + 1, height), null);
+  assert.equal(origin(width, height + 1), null);
+  assert.equal(origin(1, 0), null);
+  assert.equal(origin(-1, 0), null);
+  assert.equal(origin(size, size), null);
 }
-district[5][5].building.type = 'water';
-district[0][3].building.type = 'road';
-const origin = createBuildingOriginFinder(district, 10);
-assert.deepEqual(origin(4, 4), { originX: 1, originY: 1, buildingType: 'airport' });
-assert.deepEqual(origin(6, 6), { originX: 6, originY: 6, buildingType: 'park_large' });
-assert.equal(origin(3, 0), null);
-assert.equal(origin(-1, 0), null);
-for (const rotation of [0, 1, 2, 3] as const) {
-  const view = buildViewGrid(district, 10, rotation);
-  const lookup = createTileMetadataLookup(view, 10, type => getViewBuildingSize(type, rotation));
-  for (let wy = 0; wy < 10; wy++) {
-    for (let wx = 0; wx < 10; wx++) {
-      const { x, y } = worldToView(wx, wy, 10, rotation);
-      const metadata = lookup(x, y)!;
-      const airport = wx >= 1 && wx <= 4 && wy >= 1 && wy <= 4;
-      const park = wx >= 6 && wx <= 8 && wy >= 6 && wy <= 8;
-      assert.equal(metadata.isPartOfMultiTileBuilding, airport || park);
-      assert.equal(metadata.needsGreyBase, airport);
-      assert.equal(metadata.isPartOfParkBuilding, park);
-      assert.equal(metadata.needsGreenBaseForPark, park);
-      if (wx === 5 && wy === 4) assert.equal(metadata.needsGreenBaseOverWater, true);
-      if (view[y][x].building.type === 'airport') assert.equal(metadata.hasAdjacentRoad, true);
-    }
-  }
-}
-// 当前建筑以方形为主，单独模拟矩形建筑及其转向后的长宽，检查占位和边界截断。
-for (const [width, height] of [[3, 2], [2, 3]]) {
-  const rectangle = city(5);
-  rectangle[1][1].building.type = 'hospital';
-  rectangle[4][4].building.type = 'hospital';
-  const lookup = createTileMetadataLookup(rectangle, 5,
-    type => type === 'hospital' ? { width, height } : { width: 1, height: 1 });
-  assert.equal(lookup(width, height)?.isPartOfMultiTileBuilding, true);
-  assert.equal(lookup(width + 1, 1)?.isPartOfMultiTileBuilding, false);
-  assert.equal(lookup(1, height + 1)?.isPartOfMultiTileBuilding, false);
-  assert.equal(lookup(0, 4)?.isPartOfMultiTileBuilding, false);
-}
-assert.equal(createTileMetadataLookup(null, 10)(0, 0), null);
-console.log('✓ 建筑定位、四向占位、公园、临水地基、矩形与边界处理');
+console.log('✓ 机场、车站和公园的多格定位、相邻占位与边界处理');
 
 // 可选本地微基准，仅比较地点查询，不含寻路、绘制和模拟。使用新快照，
 // 每个样本都覆盖水域形状比较、住宅和目的地列表的重建成本。
@@ -162,7 +136,6 @@ if (process.argv.includes('--bench')) {
       }
     }
     sample.grid[4][shore].building.type = 'marina_docks_small';
-    setViewRotationState(0, n);
     function compare(name: string, before: () => number, after: () => number) {
       const oldTimes: number[] = [];
       const newTimes: number[] = [];

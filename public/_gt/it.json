@@ -33,7 +33,6 @@
   "13b2402c6c023ebc": "Vai alla Homepage",
   "13fcc02124829d6c": "Impossibile creare la stanza",
   "146b7a76457cbdc5": "Crea città cooperativa",
-  "153aa8e9d1ddfa9d": "Accesso al parco cooperativo",
   "1681a6233ff22e03": [
     "Codice stanza: ",
     {
@@ -73,7 +72,6 @@
     "i": 1,
     "t": "div"
   },
-  "1a15d36ef2a49924": "Impossibile unirsi al parco",
   "1b1481a79d72b160": "carico",
   "1d322b583a4b0247": "Aumenta la domanda commerciale (3x3)",
   "1e5fcd19bdbca49e": "Ingresso del sentiero escursionistico (3x3)",
@@ -94,7 +92,6 @@
     }
   ],
   "265faf7d02352750": "Questa stanza non esiste o potrebbe essere scaduta.",
-  "26830a19552c9fa6": "Costruisci un parco a tema insieme in tempo reale",
   "26c08edf08a8fd43": "Espandi città (+30x30)",
   "277949eda13391e5": "Commerciale",
   "27b33d5e7ca06b25": "Stadio",
@@ -103,7 +100,6 @@
   "2cfd6433e4b2a26a": "Attiva incendi e disastri casuali",
   "2e46736f6530763d": "Parco piccolo",
   "2ee85b5d8a92b88c": "Unisciti alla città",
-  "311b940a57c89ab6": "Unisci parco",
   "311dc7890d2b1d67": {
     "c": "In attesa dello stato di gioco",
     "i": 1,
@@ -126,7 +122,6 @@
   "3ce15d2f4c961d10": "Non ci sono ancora abbastanza dati. Continua a giocare per vedere gli andamenti storici.",
   "3d7ab4b2285527d1": "Le casse della città sono appena diventate molto più pesanti. Hai ricevuto 1.000.000 $!",
   "3e3047cbe8ba9923": "Rimuovi 15 caselle da ogni lato. Gli edifici ai margini verranno eliminati.",
-  "3ec5d33df4d2ded1": "Configura il tuo parco cooperativo",
   "3fed752c6b827eb4": "Skatepark",
   "40bad8960b093d63": "Basata su felicità, salute, istruzione, sicurezza e ambiente",
   "421db366df78606f": "Continua a giocare",
@@ -178,8 +173,6 @@
   "4b6098b15618c700": "Metropolitana",
   "4c059835fa726e47": "Copia lo stato della partita per condividerla o crearne un backup",
   "4ca435219460c2ac": "Attrazione adrenalinica (2x2)",
-  "4e0be86689616403": "Crea parco",
-  "4f39d404387890b1": "Crea nuovo parco",
   "4f7921f3fd81b8b8": "Gli edifici hanno bisogno di elettricità, acqua e strade prima che possano essere costruiti.",
   "50e2a364d74d785c": "Saldo settimanale",
   "5151b5e97cd737af": "Centro comunitario",
@@ -266,7 +259,6 @@
   "8b5e8de8f4c85850": "Istruzione superiore (3x3)",
   "8b9192b9f5e25ab9": "Scegli lo stile grafico degli edifici",
   "8cfe5cbc808ec9b6": "Tieni d’occhio la domanda di zone. Un valore di domanda negativo può portare all’abbandono degli edifici.",
-  "8de7ba6ed1fcb79c": "Questa stanza del parco non esiste o potrebbe essere scaduta.",
   "8e1b26faa1066903": [
     {
       "i": 1,
@@ -357,13 +349,11 @@
   "b7cc80c6e92b9484": "Salva più città e passa da una all’altra",
   "b821113430f5f0af": "Ferrovia",
   "b8ffa77d868a668b": "Nome della città",
-  "b9b4a7ace7016881": "Entra in parco cooperativo",
   "bad59346a21883a3": "Aeroporto",
   "bc1312ca9875c6db": "Entra in un'altra stanza",
   "bc57a3573b2d731a": "Consiglieri comunali",
   "bcfcdb828fb6febe": "Industriale",
   "bd81be63d5902150": "Unisciti a Co-op City",
-  "bec33fd7ba69166e": "Il mio parco cooperativo",
   "bf03c9d6ae13442a": "Impossibile ridurre ulteriormente la città: è stata raggiunta la dimensione minima.",
   "c1118dc21f1a3a70": "Campo da calcio",
   "c374929bd865ac52": "Rifugio di montagna immerso nel verde (2x2)",
@@ -408,7 +398,6 @@
   "d8f8e96fe087aec3": "Stadio di baseball",
   "d960080f10b5a21e": "Aumenta tutti i tipi di domanda (2x2)",
   "da49b8271b9dffa0": "Elimina",
-  "dd0edb8f248b398e": "Vai al menu Parchi",
   "dd6807c3c88471d5": "Aggiunge 15 celle per lato. I bordi terrestri si estendono come terra, quelli acquatici come acqua.",
   "de19414adf212a36": "ABCDE",
   "ded883367c8ddcb0": "Apri la vista di test degli sprite",
@@ -454,14 +443,12 @@
   "e9574dcabfdab036": "Esci senza salvare",
   "e9f3a9337aab62c6": "Settimanale",
   "eaa9e68396589c20": "Costruisci binari ferroviari",
-  "eb953578bc301d65": "Nome del parco",
   "ec8a07c2ad1276af": {
     "c": "Connessione in corso...",
     "i": 1,
     "t": "p"
   },
   "edb23f2758bbe9f9": "Scuola",
-  "ede053d2c6c7789b": "Crea parco cooperativo",
   "eeca902329b200e6": "Rifugio di montagna",
   "efd9775f35548e44": "Copiato!",
   "f037be5184516560": "Parco giochi per bambini",
@@ -477,11 +464,6 @@
   "f704e9e58929074b": "Informazioni sulla città",
   "f8107da5171f54fc": "Vigili del Fuoco",
   "f86d1b3defd75cea": "Nessuno",
-  "f92a9c50b06c1e0a": {
-    "c": "Unione al parco...",
-    "i": 1,
-    "t": "p"
-  },
   "fa51c4a3c559da90": "Aggiungi 15 tessere per lato",
   "fb373c7e167e81f2": "Valutazione generale della città",
   "fb6c8a01b4a60b2b": "Città salvata!",

@@ -33,7 +33,6 @@
   "13b2402c6c023ebc": "Ir a la página principal",
   "13fcc02124829d6c": "Error al crear la sala",
   "146b7a76457cbdc5": "Crear ciudad cooperativa",
-  "153aa8e9d1ddfa9d": "Unirse al parque cooperativo",
   "1681a6233ff22e03": [
     "Código de sala: ",
     {
@@ -73,7 +72,6 @@
     "i": 1,
     "t": "div"
   },
-  "1a15d36ef2a49924": "No se pudo unir al parque",
   "1b1481a79d72b160": "carga",
   "1d322b583a4b0247": "Aumenta la demanda comercial (3x3)",
   "1e5fcd19bdbca49e": "Entrada a un sendero de excursión (3x3)",
@@ -94,7 +92,6 @@
     }
   ],
   "265faf7d02352750": "Esta sala no existe o puede haber caducado.",
-  "26830a19552c9fa6": "Construye un parque temático juntos en tiempo real",
   "26c08edf08a8fd43": "Expandir ciudad (+30x30)",
   "277949eda13391e5": "Comercial",
   "27b33d5e7ca06b25": "Estadio",
@@ -103,7 +100,6 @@
   "2cfd6433e4b2a26a": "Habilitar incendios y desastres aleatorios",
   "2e46736f6530763d": "Parque pequeño",
   "2ee85b5d8a92b88c": "Unirse a ciudad",
-  "311b940a57c89ab6": "Unir parque",
   "311dc7890d2b1d67": {
     "c": "Esperando estado del juego",
     "i": 1,
@@ -126,7 +122,6 @@
   "3ce15d2f4c961d10": "Todavía no hay suficientes datos. Sigue jugando para ver las tendencias históricas.",
   "3d7ab4b2285527d1": "Las arcas de tu tesorería pesan ahora mucho más. ¡Has recibido 1.000.000 $!",
   "3e3047cbe8ba9923": "Elimina 15 casillas de cada borde. Se eliminarán los edificios que haya en los bordes.",
-  "3ec5d33df4d2ded1": "Configura tu parque cooperativo",
   "3fed752c6b827eb4": "Skatepark",
   "40bad8960b093d63": "Se basa en felicidad, salud, educación, seguridad y medio ambiente",
   "421db366df78606f": "Continuar jugando",
@@ -178,8 +173,6 @@
   "4b6098b15618c700": "Metro",
   "4c059835fa726e47": "Copia el estado de la partida para compartirlo o hacer una copia de seguridad",
   "4ca435219460c2ac": "Atracción emocionante (2x2)",
-  "4e0be86689616403": "Crear parque",
-  "4f39d404387890b1": "Crear nuevo parque",
   "4f7921f3fd81b8b8": "Los edificios necesitan electricidad, agua y carreteras para poder empezar a construirse.",
   "50e2a364d74d785c": "Saldo semanal",
   "5151b5e97cd737af": "Centro comunitario",
@@ -266,7 +259,6 @@
   "8b5e8de8f4c85850": "Educación superior (3x3)",
   "8b9192b9f5e25ab9": "Elige el estilo visual de los edificios",
   "8cfe5cbc808ec9b6": "Controla la demanda de zonas. Una demanda negativa puede hacer que los edificios queden abandonados.",
-  "8de7ba6ed1fcb79c": "Esta sala de parque no existe o puede haber expirado.",
   "8e1b26faa1066903": [
     {
       "i": 1,
@@ -357,13 +349,11 @@
   "b7cc80c6e92b9484": "Guarda varias ciudades y cambia entre ellas",
   "b821113430f5f0af": "Vía férrea",
   "b8ffa77d868a668b": "Nombre de la ciudad",
-  "b9b4a7ace7016881": "Unirse a parque cooperativo",
   "bad59346a21883a3": "Aeropuerto",
   "bc1312ca9875c6db": "Unirse a otra sala",
   "bc57a3573b2d731a": "Asesores de la ciudad",
   "bcfcdb828fb6febe": "Industrial",
   "bd81be63d5902150": "Unirse a ciudad cooperativa",
-  "bec33fd7ba69166e": "Mi parque cooperativo",
   "bf03c9d6ae13442a": "No se puede reducir más la ciudad: se alcanzó el tamaño mínimo.",
   "c1118dc21f1a3a70": "Campo de fútbol",
   "c374929bd865ac52": "Refugio natural (2x2)",
@@ -408,7 +398,6 @@
   "d8f8e96fe087aec3": "Estadio de béisbol",
   "d960080f10b5a21e": "Aumenta todos los tipos de demanda (2x2)",
   "da49b8271b9dffa0": "Eliminar",
-  "dd0edb8f248b398e": "Ir al menú de parques",
   "dd6807c3c88471d5": "Agrega 15 casillas a cada lado. Los bordes de tierra se expanden como tierra y los bordes de agua se expanden como agua.",
   "de19414adf212a36": "ABCDE",
   "ded883367c8ddcb0": "Abrir la vista de prueba de sprites",
@@ -454,14 +443,12 @@
   "e9574dcabfdab036": "Salir sin guardar",
   "e9f3a9337aab62c6": "Semanal",
   "eaa9e68396589c20": "Construir vías férreas",
-  "eb953578bc301d65": "Nombre del parque",
   "ec8a07c2ad1276af": {
     "c": "Conectando...",
     "i": 1,
     "t": "p"
   },
   "edb23f2758bbe9f9": "Escuela",
-  "ede053d2c6c7789b": "Crear parque cooperativo",
   "eeca902329b200e6": "Refugio de Montaña",
   "efd9775f35548e44": "¡Copiado!",
   "f037be5184516560": "Parque infantil",
@@ -477,11 +464,6 @@
   "f704e9e58929074b": "Información de la ciudad",
   "f8107da5171f54fc": "Bomberos",
   "f86d1b3defd75cea": "Ninguno",
-  "f92a9c50b06c1e0a": {
-    "c": "Uniendo parque...",
-    "i": 1,
-    "t": "p"
-  },
   "fa51c4a3c559da90": "Añadir 15 casillas a cada borde",
   "fb373c7e167e81f2": "Valoración general de la ciudad",
   "fb6c8a01b4a60b2b": "¡Ciudad guardada!",

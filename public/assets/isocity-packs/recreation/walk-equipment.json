@@ -1,0 +1,336 @@
+{
+  "totals": {
+    "minDoorWidth": 1.68,
+    "minDoorHead": 2.23,
+    "maxFloorDelta": 0.008,
+    "types": 342,
+    "styles": 9,
+    "models": 447,
+    "near": 131,
+    "far": 101,
+    "opened": 153,
+    "onlyFar": 0,
+    "onlyRoom": 44,
+    "reuse": 272,
+    "doors": 224,
+    "indoor": 153,
+    "seat": 79,
+    "desk": 26,
+    "steps": 220320,
+    "routesBefore": 43,
+    "nearTriangles": [
+      2633615,
+      2646763
+    ],
+    "farTriangles": [
+      428355,
+      432752
+    ]
+  },
+  "cabins": [
+    {
+      "type": "737",
+      "pitch": 0.98,
+      "rows": 27,
+      "heights": [
+        0.45,
+        0.45,
+        0.45,
+        0.45
+      ],
+      "clearWidth": 0.922,
+      "head": 2.32
+    },
+    {
+      "type": "747",
+      "pitch": 0.98,
+      "rows": 55,
+      "heights": [
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45
+      ],
+      "clearWidth": 0.742,
+      "head": 2.32
+    },
+    {
+      "type": "777",
+      "pitch": 0.96,
+      "rows": 57,
+      "heights": [
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45
+      ],
+      "clearWidth": 0.802,
+      "head": 2.32
+    },
+    {
+      "type": "a380",
+      "pitch": 0.99,
+      "rows": 46,
+      "heights": [
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45,
+        0.45
+      ],
+      "clearWidth": 0.762,
+      "head": 2.32
+    },
+    {
+      "type": "g650",
+      "pitch": 1.45,
+      "rows": 8,
+      "heights": [
+        0.45,
+        0.45
+      ],
+      "clearWidth": 0.942,
+      "head": 1.91
+    }
+  ],
+  "street": [
+    {
+      "type": "bench_park",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 2424
+    },
+    {
+      "type": "bench_metal",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 2424
+    },
+    {
+      "type": "bench_ornate",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 2424
+    },
+    {
+      "type": "bench_concrete",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 2424
+    },
+    {
+      "type": "bench_log",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 2424
+    },
+    {
+      "type": "kiosk_photo",
+      "places": 1,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 1616
+    },
+    {
+      "type": "kiosk_arcade",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "arcade",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [],
+      "samples": 2424
+    },
+    {
+      "type": "kiosk_vr",
+      "places": 2,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "vr",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.449
+      ],
+      "samples": 2424
+    },
+    {
+      "type": "waterfront_cafe",
+      "places": 5,
+      "phases": [
+        "exiting_door",
+        "walking",
+        "walk",
+        "rest",
+        "approaching_home",
+        "entering_building",
+        "home"
+      ],
+      "seat": [
+        0.45
+      ],
+      "samples": 4848
+    }
+  ],
+  "parking": [
+    {
+      "type": "parking_lot",
+      "slots": 6,
+      "poses": 19296,
+      "minGap": 1.084,
+      "minRadius": 4.5
+    },
+    {
+      "type": "parking_lot_eco",
+      "slots": 16,
+      "poses": 51456,
+      "minGap": 2.154,
+      "minRadius": 4.499
+    },
+    {
+      "type": "ev_charging_lot",
+      "slots": 12,
+      "poses": 38592,
+      "minGap": 3.244,
+      "minRadius": 4.499
+    },
+    {
+      "type": "park_and_ride",
+      "slots": 16,
+      "poses": 51456,
+      "minGap": 1.832,
+      "minRadius": 4.499
+    }
+  ],
+  "stairs": [
+    {
+      "steps": 30,
+      "rise": 0.16,
+      "run": 0.58
+    },
+    {
+      "steps": 19,
+      "rise": 0.166,
+      "run": 0.255
+    },
+    {
+      "steps": 33,
+      "rise": 0.17,
+      "run": 0.255
+    },
+    {
+      "steps": 23,
+      "rise": 0.172,
+      "run": 0.255
+    },
+    {
+      "steps": 16,
+      "rise": 0.172,
+      "run": 0.255
+    },
+    {
+      "steps": 27,
+      "rise": 0.173,
+      "run": 0.255
+    }
+  ],
+  "roadWidths": {
+    "road": 7,
+    "road_oneway": 5.4,
+    "highway": 15.6,
+    "avenue": 11.4,
+    "road_ramp": 6,
+    "dirt_road": 5.8,
+    "pedestrian_path": 5.4,
+    "bike_lane": 3.6,
+    "cobblestone_road": 5.6,
+    "community_road": 4.6,
+    "community_path": 4.2,
+    "fire_lane": 5,
+    "garage_ramp": 4.8
+  }
+}

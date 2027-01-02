@@ -1,7 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
+import React, { useState, useRef } from 'react';
 import { msg, useMessages } from 'gt-next';
 import { useGame, DayNightMode } from '@/context/GameContext';
 import { RoadMaterial } from '@/lib/roadTheme';
@@ -11,11 +10,16 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
-import { SpriteTestPanel } from './SpriteTestPanel';
-import { SavedCityMeta } from '@/types/game';
+import { SavedCityMeta, type TerrainPreset } from '@/types/game';
+import { TerrainPresetPicker } from '../TerrainControls';
+import { CityImportDialog, CitySaveFiles } from '@/components/game/CitySaveFiles';
 import { isInfiniteMoney } from '@/lib/money';
 import type { RealismFeatureSwitches, RealismIntensity } from '@/games/isocity/types/realism';
-import { getActiveWaterMaterial, setActiveWaterMaterial, type WaterMaterial } from '@/components/game/constants';
+import {
+  setCitizenDanmakuEnabled, useCitizenDanmakuEnabled,
+  setCitizenFeedEnabled, setCitizenReminderMode, useCitizenEnglish,
+  useCitizenFeedEnabled, useCitizenFeedStatus, useCitizenReminderMode,
+} from '@/components/game/panels/citizenFeedStore';
 
 // Translatable UI labels
 const UI_LABELS = {
@@ -23,6 +27,8 @@ const UI_LABELS = {
   gameSettings: msg('Game Settings'),
   disasters: msg('Disasters'),
   disastersDesc: msg('Enable random fires and disasters'),
+  citizenFeed: msg('显示市民广场'),
+  citizenFeedDesc: msg('关闭后隐藏所有入口、提醒和弹幕，保留市民动态和关注列表。'),
   language: msg('Language'),
   languageDesc: msg('Choose your preferred language'),
   cityInformation: msg('City Information'),
@@ -53,18 +59,7 @@ const UI_LABELS = {
   startNewGame: msg('Start New Game'),
   confirmReset: msg('Are you sure? This will reset all progress.'),
   reset: msg('Reset'),
-  exportGame: msg('Export Game'),
-  exportGameDesc: msg('Copy your game state to share or backup'),
-  copied: msg('Copied!'),
-  copyGameState: msg('Copy Game State'),
-  importGame: msg('Import Game'),
-  importGameDesc: msg('Paste a game state to load it'),
-  pasteGameState: msg('Paste game state here...'),
-  invalidGameState: msg('Invalid game state. Please check and try again.'),
-  gameLoadedSuccess: msg('Game loaded successfully!'),
-  loadGameState: msg('Load Game State'),
   developerTools: msg('Developer Tools'),
-  openSpriteTestView: msg('Open Sprite Test View'),
   loadExampleState: msg('Load Example State'),
   dayNightMode: msg('Day/Night Mode'),
   dayNightModeDesc: msg('Override the time-of-day appearance without affecting time progression'),
@@ -134,8 +129,13 @@ function formatMoney(money: number): string {
 }
 
 export function SettingsPanel() {
-  const { state, setActivePanel, setDisastersEnabled, newGame, loadState, exportState, expandCity, shrinkCity, dayNightMode, setDayNightMode, roadMaterial, setRoadMaterial, getSavedCityInfo, restoreSavedCity, clearSavedCity, savedCities, saveCity, loadSavedCity, deleteSavedCity, renameSavedCity, setRealismIntensity, setRealismFeature, jumpToNextMorning, duskLock, toggleDuskLock } = useGame();
+  const { state, setActivePanel, setDisastersEnabled, newGame, loadState, importCity, expandCity, shrinkCity, dayNightMode, setDayNightMode, roadMaterial, setRoadMaterial, getSavedCityInfo, restoreSavedCity, clearSavedCity, savedCities, saveCity, loadSavedCity, deleteSavedCity, renameSavedCity, setRealismIntensity, setRealismFeature, jumpToNextMorning, duskLock, toggleDuskLock } = useGame();
   const { disastersEnabled, cityName, gridSize, id: currentCityId } = state;
+  const citizenFeedEnabled = useCitizenFeedEnabled();
+  const danmakuEnabled = useCitizenDanmakuEnabled();
+  const citizenEnglish = useCitizenEnglish();
+  const reminder = useCitizenReminderMode();
+  const { muted } = useCitizenFeedStatus(state.citizenFeed, state.id, state.tick);
   const realism = state.realism ?? { intensity: 'realistic' as RealismIntensity, features: {} as RealismFeatureSwitches };
   const realismFeatures: Array<[keyof RealismFeatureSwitches, string, string]> = [
     ['traffic', '交通', '作息出行 / 方式选择 / BPR 拥堵'],
@@ -148,86 +148,21 @@ export function SettingsPanel() {
     ['weather', '天气', '雨雪/热浪影响速度与需求'],
   ];
   const m = useMessages();
-  const searchParams = useSearchParams();
-  const router = useRouter();
   const [newCityName, setNewCityName] = useState(cityName);
+  const [preset, setPreset] = useState<TerrainPreset>('hills');
   const [showNewGameConfirm, setShowNewGameConfirm] = useState(false);
   const [saveCitySuccess, setSaveCitySuccess] = useState(false);
   const [cityToDelete, setCityToDelete] = useState<SavedCityMeta | null>(null);
   const [cityToRename, setCityToRename] = useState<SavedCityMeta | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [importValue, setImportValue] = useState('');
-  const [exportCopied, setExportCopied] = useState(false);
-  const [importError, setImportError] = useState(false);
-  const [importSuccess, setImportSuccess] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const firstSave = useRef<HTMLDivElement>(null);
   const [savedCityInfo, setSavedCityInfo] = useState(getSavedCityInfo());
-  const [waterMaterial, setWaterMaterialState] = useState<WaterMaterial>(() => getActiveWaterMaterial());
   
   // Refresh saved city info when panel opens
   React.useEffect(() => {
     setSavedCityInfo(getSavedCityInfo());
   }, [getSavedCityInfo]);
-  
-  // Initialize showSpriteTest from query parameter
-  const spriteTestFromUrl = searchParams?.get('spriteTest') === 'true';
-  const [showSpriteTest, setShowSpriteTest] = useState(spriteTestFromUrl);
-  const lastUrlValueRef = useRef(spriteTestFromUrl);
-  const isUpdatingFromStateRef = useRef(false);
-  
-  // Sync state with query parameter when URL changes externally
-  useEffect(() => {
-    const spriteTestParam = searchParams?.get('spriteTest') === 'true';
-    // Only update if URL value actually changed and we're not updating from state
-    if (spriteTestParam !== lastUrlValueRef.current && !isUpdatingFromStateRef.current) {
-      lastUrlValueRef.current = spriteTestParam;
-      setTimeout(() => setShowSpriteTest(spriteTestParam), 0);
-    }
-  }, [searchParams]);
-  
-  // Sync query parameter when showSpriteTest changes (but avoid loops)
-  useEffect(() => {
-    const currentParam = searchParams?.get('spriteTest') === 'true';
-    if (currentParam === showSpriteTest) return; // Already in sync
-    
-    isUpdatingFromStateRef.current = true;
-    lastUrlValueRef.current = showSpriteTest;
-    
-    const params = new URLSearchParams(searchParams?.toString() || '');
-    if (showSpriteTest) {
-      params.set('spriteTest', 'true');
-    } else {
-      params.delete('spriteTest');
-    }
-    const newUrl = params.toString() ? `?${params.toString()}` : window.location.pathname;
-    router.replace(newUrl, { scroll: false });
-    
-    // Reset flag after URL update
-    setTimeout(() => {
-      isUpdatingFromStateRef.current = false;
-    }, 0);
-  }, [showSpriteTest, searchParams, router]);
-  
-  const handleCopyExport = async () => {
-    const exported = exportState();
-    await navigator.clipboard.writeText(exported);
-    setExportCopied(true);
-    setTimeout(() => setExportCopied(false), 2000);
-  };
-  
-  const handleImport = () => {
-    setImportError(false);
-    setImportSuccess(false);
-    if (importValue.trim()) {
-      const success = loadState(importValue.trim());
-      if (success) {
-        setImportSuccess(true);
-        setImportValue('');
-        setTimeout(() => setImportSuccess(false), 2000);
-      } else {
-        setImportError(true);
-      }
-    }
-  };
   
   return (
     <Dialog open={true} onOpenChange={() => setActivePanel('none')}>
@@ -236,7 +171,8 @@ export function SettingsPanel() {
           <DialogTitle>{m(UI_LABELS.settings)}</DialogTitle>
         </DialogHeader>
         
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
+          <CitySaveFiles city={state} onImportClick={() => setImportOpen(true)} />
           <div>
             <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-3">{m(UI_LABELS.gameSettings)}</div>
             
@@ -250,6 +186,60 @@ export function SettingsPanel() {
                 onCheckedChange={setDisastersEnabled}
               />
             </div>
+
+            <div className="flex items-center justify-between gap-4 py-2">
+              <div className="min-w-0 flex-1">
+                <Label htmlFor="show-citizen-feed">{citizenEnglish ? 'Show City Square' : m(UI_LABELS.citizenFeed)}</Label>
+                <p id="show-citizen-feed-description" className="text-xs text-muted-foreground">
+                  {citizenEnglish ? 'Hiding the feed turns off badges, banners and floating posts. Posts and follows are kept.' : m(UI_LABELS.citizenFeedDesc)}
+                </p>
+              </div>
+              <Switch
+                id="show-citizen-feed"
+                aria-describedby="show-citizen-feed-description"
+                checked={citizenFeedEnabled}
+                onCheckedChange={setCitizenFeedEnabled}
+              />
+            </div>
+            {citizenFeedEnabled && (
+              <fieldset className="space-y-1.5 pb-2">
+                <legend className="text-sm font-medium">{citizenEnglish ? 'Citizen alerts' : '市民动态提醒'}</legend>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    ['badge', '仅角标', 'Badge only'],
+                    ['major', '仅重大弹条', 'Urgent only'],
+                    ['featured', '精选弹条', 'Highlights'],
+                  ] as const).map(([mode, zh, en]) => (
+                    <button key={mode} type="button" aria-pressed={mode === reminder}
+                      className="rounded-md border border-border px-1 py-2 text-xs hover:bg-secondary aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary"
+                      onClick={() => setCitizenReminderMode(mode)}>
+                      {citizenEnglish ? en : zh}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {muted
+                    ? (citizenEnglish ? 'Muted. Resume alerts in City Square.' : '已静音，可在市民广场内恢复提醒。')
+                    : reminder === 'badge'
+                      ? (citizenEnglish ? 'Only important posts count toward the badge.' : '仅在入口显示未读重点动态的数量。')
+                      : (citizenEnglish ? 'Banners appear at most once every 30 seconds, outside building mode.' : '弹条至少间隔 30 秒，建造时不弹出。')}
+                </p>
+              </fieldset>
+            )}
+            {citizenFeedEnabled && (
+              <div className="flex items-center justify-between gap-4 py-2">
+                <div className="min-w-0 flex-1">
+                  <Label htmlFor="show-citizen-danmaku">{citizenEnglish ? 'Floating hot posts' : '热门动态弹幕'}</Label>
+                  <p id="citizen-danmaku-description" className="text-xs text-muted-foreground">
+                    {citizenEnglish
+                      ? 'Popular posts drift across the map. Tap to read the discussion. Hidden while muted or building.'
+                      : '热帖会从地图上方飘过，点击可看讨论。静音或建造时隐藏。'}
+                  </p>
+                </div>
+                <Switch id="show-citizen-danmaku" aria-describedby="citizen-danmaku-description"
+                  checked={danmakuEnabled} onCheckedChange={setCitizenDanmakuEnabled} />
+              </div>
+            )}
 
             <div className="py-2 mt-1 border-t border-border/60 pt-3">
               <Label>写实引擎</Label>
@@ -364,8 +354,11 @@ export function SettingsPanel() {
             <Button
               variant="default"
               className="w-full mb-3"
-              onClick={() => {
-                saveCity();
+              onClick={async () => {
+                if (!await saveCity()) {
+                  alert('未能完成保存，请检查本机存储空间后重试。');
+                  return;
+                }
                 setSaveCitySuccess(true);
                 setTimeout(() => setSaveCitySuccess(false), 2000);
               }}
@@ -379,8 +372,9 @@ export function SettingsPanel() {
                 className="space-y-2 max-h-[200px] overflow-y-auto overscroll-y-contain"
                 style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
               >
-                {savedCities.map((city) => (
+                {savedCities.map((city, index) => (
                   <div
+                    ref={index === 0 ? firstSave : undefined}
                     key={city.id}
                     className={`p-3 rounded-md border transition-colors ${
                       city.id === currentCityId
@@ -546,6 +540,7 @@ export function SettingsPanel() {
           ) : (
             <div className="space-y-3">
               <p className="text-muted-foreground text-sm text-center">{m(UI_LABELS.confirmReset)}</p>
+              <TerrainPresetPicker value={preset} onChange={setPreset} />
               <Input
                 value={newCityName}
                 onChange={(e) => setNewCityName(e.target.value)}
@@ -563,7 +558,7 @@ export function SettingsPanel() {
                   variant="destructive"
                   className="flex-1"
                   onClick={() => {
-                    newGame(newCityName || '新城市', gridSize);
+                    newGame(newCityName || '新城市', undefined, preset);
                     setActivePanel('none');
                   }}
                 >
@@ -576,56 +571,8 @@ export function SettingsPanel() {
           <Separator />
           
           <div>
-            <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-3">{m(UI_LABELS.exportGame)}</div>
-            <p className="text-muted-foreground text-xs mb-2">{m(UI_LABELS.exportGameDesc)}</p>
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={handleCopyExport}
-            >
-              {exportCopied ? `✓ ${m(UI_LABELS.copied)}` : m(UI_LABELS.copyGameState)}
-            </Button>
-          </div>
-          
-          <div>
-            <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-3">{m(UI_LABELS.importGame)}</div>
-            <p className="text-muted-foreground text-xs mb-2">{m(UI_LABELS.importGameDesc)}</p>
-            <textarea
-              className="w-full h-20 bg-background border border-border rounded-md p-2 text-xs font-mono resize-none focus:outline-none focus:ring-1 focus:ring-ring"
-              placeholder={String(m(UI_LABELS.pasteGameState))}
-              value={importValue}
-              onChange={(e) => {
-                setImportValue(e.target.value);
-                setImportError(false);
-                setImportSuccess(false);
-              }}
-            />
-            {importError && (
-              <p className="text-red-400 text-xs mt-1">{m(UI_LABELS.invalidGameState)}</p>
-            )}
-            {importSuccess && (
-              <p className="text-green-400 text-xs mt-1">{m(UI_LABELS.gameLoadedSuccess)}</p>
-            )}
-            <Button
-              variant="outline"
-              className="w-full mt-2"
-              onClick={handleImport}
-              disabled={!importValue.trim()}
-            >
-              {m(UI_LABELS.loadGameState)}
-            </Button>
-          </div>
-          
-          <div>
             <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-3">{m(UI_LABELS.developerTools)}</div>
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => setShowSpriteTest(true)}
-            >
-              {m(UI_LABELS.openSpriteTestView)}
-            </Button>
-            <Button variant="outline" className="w-full mt-2" onClick={() => loadExampleState('example_state.json', loadState, setActivePanel)}>
+            <Button variant="outline" className="w-full" onClick={() => loadExampleState('example_state.json', loadState, setActivePanel)}>
               加载示例城市 1
             </Button>
             <Button variant="outline" className="w-full mt-2" onClick={() => loadExampleState('example_state_2.json', loadState, setActivePanel)}>
@@ -701,42 +648,14 @@ export function SettingsPanel() {
                 ))}
               </div>
             </div>
-
-            <div className="mt-4 pt-4 border-t border-border">
-              <Label>水面材质</Label>
-              <p className="text-muted-foreground text-xs mb-2">切换河流、湖泊与海湾的波纹纹理，全图即时生效</p>
-              <div className="flex rounded-md border border-border overflow-hidden">
-                {([
-                  ['waves', '蔚蓝海浪'],
-                  ['emerald', '碧绿波纹'],
-                  ['deep', '深蓝夜潮'],
-                ] as Array<[WaterMaterial, string]>).map(([material, label]) => (
-                  <button
-                    key={material}
-                    type="button"
-                    onClick={() => {
-                      setActiveWaterMaterial(material);
-                      setWaterMaterialState(material);
-                    }}
-                    className={`flex-1 px-3 py-2 text-sm font-medium transition-colors ${
-                      waterMaterial === material
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-background hover:bg-muted text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         </div>
       </DialogContent>
       
-      {showSpriteTest && (
-        <SpriteTestPanel onClose={() => {
-          setShowSpriteTest(false);
-          // Query param will be cleared by useEffect above
+      {importOpen && (
+        <CityImportDialog onImport={importCity} onClose={imported => {
+          setImportOpen(false);
+          if (imported) requestAnimationFrame(() => firstSave.current?.scrollIntoView({ block: 'center' }));
         }} />
       )}
     </Dialog>

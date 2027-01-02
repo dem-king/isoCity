@@ -20,6 +20,8 @@ export type RealismIntensity = 'casual' | 'realistic' | 'hardcore';
 export interface TileCoord {
   x: number;
   y: number;
+  /** 所在路网高度（每单位 7.2 米）。缺省 0 为地面，坡道按入口高度记录。 */
+  level?: import('../elevated').RoadLevel;
 }
 
 export interface WorldClock {
@@ -241,8 +243,10 @@ export type ParkingKindId =
 
 /** 单个停车场的运行状态（由 L1 停车层每 tick 更新，随存档持久化） */
 export interface ParkingLotState {
-  /** 地块原点 key：`${x},${y}` */
+  /** 独立停车场按实体编号标识，固定停车场按格坐标标识。 */
   key: string;
+  /** 独立停车场的 x/y 为地块中心，yaw 为朝向弧度。固定停车场用左上格。 */
+  yaw?: number;
   x: number;
   y: number;
   type: BuildingType;
@@ -257,7 +261,7 @@ export interface ParkingLotState {
   demand: number;
   /** 利用率 0..1 */
   utilization: number;
-  /** 是否接入道路（2 格内有可通车道路） */
+  /** 车道口是否接入可通行的道路，自行车棚允许慢行道 */
   connected: boolean;
   /** 是否正常运营（建成、未废弃、接路，且通电/充电/升降机要求满足） */
   operational: boolean;

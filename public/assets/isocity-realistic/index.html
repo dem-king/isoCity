@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IsoCity · 建筑图鉴</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--text:#202e2a;--muted:#607069;--line:#d6dbd5;--paper:#fbfbf8;--accent:#bb492b;--active:#1d483f;--wash:#e0eae4;--plate:#e7e9e4}
+body{margin:0;color:var(--text);background:var(--paper);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif}
+body.dark{color-scheme:dark;--text:#f1f1ea;--paper:#172026;--muted:#a9b5b4;--active:#f2dec0;--accent:#f1a665;--line:#35434d;--plate:#101b2c;--wash:#29383b}
+button,input{color:inherit;font:inherit}
+button{border:none;background:none;cursor:pointer;padding:0}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:hover{color:var(--accent)}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(298px,24vw,368px);height:100vh;height:100dvh}
+section{position:relative;min-width:0;background:var(--plate);overflow:hidden}
+header,.pair,.switches,.tools,.readout,.pager,.title,.filters,.row,.search{display:flex;align-items:center}
+header{position:absolute;inset:26px 30px auto;justify-content:space-between;pointer-events:none}
+header button,.switches{pointer-events:auto}
+.title{font-size:21px;font-weight:650;letter-spacing:-.8px;gap:10px}
+.title svg{width:28px;fill:var(--active)}
+.title span{border-left:1px solid var(--muted);padding-left:12px;letter-spacing:1px;font-size:13px;font-weight:500}
+.switches,.tools,.pager{gap:4px;padding:4px;border:1px solid color-mix(in srgb,var(--line),transparent 20%);background:color-mix(in srgb,var(--paper),transparent 6%);border-radius:11px}
+.switches button,.tools button,.pager button{padding:7px 12px;font-size:13px;border-radius:7px;white-space:nowrap}
+button[aria-pressed=true]{background:var(--active);color:var(--paper)}
+aside{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line);overflow:hidden}
+.banner{padding:31px 24px 14px}
+.eyebrow,.meta,.counter,.cost,#key{font:500 11px/1.5 ui-monospace,Menlo,monospace;letter-spacing:1px;color:var(--muted)}
+.eyebrow{display:flex;justify-content:space-between;color:var(--accent);font-weight:600;letter-spacing:1.9px}
+h1{font-size:25px;line-height:1.35;letter-spacing:.5px;font-weight:550;margin:16px 0 6px}
+#key{letter-spacing:.2px}
+.pair{flex-shrink:0;margin:0 24px 18px;position:relative;min-height:117px;height:24vh;max-height:233px;background:var(--plate);border-radius:10px;justify-content:center}
+.pair img{display:block;width:94%;height:90%;object-fit:contain;min-height:0}
+.pair span{position:absolute;left:12px;bottom:9px;font-size:11px;color:var(--muted)}
+.readout{justify-content:space-between;margin:0 24px 18px;padding:0 0 18px;border-bottom:1px solid var(--line)}
+.readout b{display:block;font:550 16px/1.6 ui-monospace,Menlo,monospace}
+.readout small{font-size:11px;color:var(--muted)}
+.filters{margin:0 20px 11px;gap:4px}
+.filters button{flex:1;padding:6px 0;font-size:13px;color:var(--muted);border-radius:7px;white-space:nowrap}
+.filters button[aria-pressed=true]{background:var(--wash);color:var(--active);font-weight:600}
+.search{margin:0 22px 10px;gap:6px;border:1px solid var(--line);border-radius:7px;padding:5px 10px;color:var(--muted)}
+input{padding:2px;min-width:0;width:100%;border:0;background:transparent;font-size:13px}
+#list{overflow:auto;min-height:0;padding:0 14px 20px;scrollbar-width:thin}
+.row{width:100%;padding:6px 10px;text-align:left;gap:13px;border-radius:8px;min-height:55px}
+.row img{width:46px;height:42px;object-fit:contain}
+.row span{flex:1}
+.row[aria-current=true]{background:var(--wash);color:var(--active);font-weight:600}
+.row[aria-current=true]::after{content:"";width:6px;height:6px;background:var(--accent);border-radius:50%}
+canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+canvas:active{cursor:grabbing}
+.bottom{position:absolute;bottom:24px;left:12px;right:12px;display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:none}
+.bottom>div{pointer-events:auto}
+.tools{flex-wrap:wrap;justify-content:center;box-shadow:0 6px 23px #182b2720}
+.tools i{width:1px;height:18px;background:var(--line)}
+.tip{font-size:12px;letter-spacing:.6px;color:var(--muted)}
+#fail{position:absolute;top:45%;text-align:center;left:10%;right:10%}
+#fail a{color:var(--active)}
+.proof aside,.proof header,.proof .bottom{display:none}
+.proof main{display:block}.proof section{height:100%}
+@media(max-width:980px){.tools button,.switches button{padding:6px 8px}header{inset:16px 15px auto}.title span{display:none}.bottom{bottom:15px}.tip{font-size:11px}}
+@media(max-width:760px){main{grid-template-columns:1fr;grid-template-rows:58% 42%}aside{border-left:none;border-top:1px solid var(--line);position:relative}
+.banner{padding:13px 15px 3px;width:calc(100% - 115px)}h1{font-size:18px;margin:3px 0 0}.eyebrow,.meta,#key{font-size:10px}
+.pair{position:absolute;top:9px;right:12px;width:95px;height:91px;min-height:0;margin:0}.pair span,.tip,.search{display:none}
+.readout{margin:0 0 4px 15px;width:calc(100% - 140px);padding:0 0 4px;border-bottom:none}.readout div{display:flex;align-items:center;gap:3px}
+.readout b,.readout small{font-size:10px}.filters{margin:0 12px 4px}.filters button{font-size:12px;padding:3px}
+.row{min-height:40px;padding:3px 9px;font-size:13px}.row img{height:36px}.title{font-size:17px}
+.tools,.switches{gap:1px;padding:3px}.tools button,.switches button{padding:5px 7px;font-size:12px}.bottom{left:4px;right:4px;bottom:9px}header{inset:10px 12px auto}.tools i{display:none}}
+@media(max-height:670px) and (min-width:761px){.banner{padding:13px 20px}.pair{max-height:130px}h1{margin-top:5px}.readout{padding-bottom:8px;margin-bottom:8px}}
+</style>
+</head>
+<body>
+<main>
+<section>
+<canvas aria-label="可旋转的建筑模型"></canvas>
+<header>
+<div class="title"><svg viewBox="0 0 30 32" aria-hidden="true"><path d="M1 8 15 0l14 8-14 8zM1 11l6 3.5v13L1 24zm8 4.5 5 3V32l-5-3zm7 3L29 11v13L16 32z"/></svg>IsoCity<span>建筑图鉴</span></div>
+<div class="switches"><button id="night">夜景</button><button id="power">供电</button><button id="far">远模</button><button id="export" title="下载当前几何和通用 PBR 材质">导出 GLB</button></div>
+</header>
+<div id="fail" hidden>此浏览器无法启动 WebGL 2。可直接查看<a href="comparison.jpg">图集对照</a>。</div>
+<div class="bottom">
+<div class="tools">
+<button id="iso">等距</button><button id="street">临街</button><button id="back">背面</button><i></i>
+<button id="mirror">镜像</button><button id="open" title="移除门扇或首层，展示室内预留空间">留门</button><button id="spin">旋转</button><i></i>
+<button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button>
+</div>
+<span class="tip" id="tip">拖动旋转　滚轮缩放　右键平移　← → 切换建筑</span>
+</div>
+</section>
+<aside>
+<div class="banner">
+<div class="eyebrow"><span id="category">ISOCITY</span><span id="count"></span></div>
+<h1></h1><div id="key"></div>
+</div>
+<div class="pair"><img id="reference" alt="原始二维图集对应单元"><span>原图</span></div>
+<div class="readout"><div><b id="size"></b><small>占地</small></div><div><b id="triangles"></b><small>三角形</small></div><div><b id="calls"></b><small>主通道绘制</small></div></div>
+<div class="filters"></div>
+<div class="search"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/></svg><input type="search" placeholder="查找名称、图格或建筑类型" aria-label="查找建筑"></div>
+<div id="list"></div>
+</aside>
+</main>
+<script src="references.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

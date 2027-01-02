@@ -5,7 +5,7 @@
  *  1. 停车需求随作息变化（通勤早高峰 / 午间购物 / 夜间居民停车），不是恒定值；
  *  2. 车位供给按「服务半径 + 距离衰减」分配给周边建筑，容量不足 → 停车满足率下降、
  *     产生「未满足需求」（违停 / 占道 / 巡游寻位）；
- *  3. 停车场必须接入道路（2 格内有可通车道路）、建成且满足通电要求才能运营；
+ *  3. 停车场必须接入道路、建成且满足通电要求才能运营；自行车棚也可接入慢行道；
  *     未接路的停车场不计入供给（信息面板会提示「未接入道路」）；
  *  4. 换乘停车场（P+R）要靠近地铁/火车站才生效：附近居民可开车到此换乘轨道进城，
  *     在 L1 模式选择里把自驾出行转成公共交通；
@@ -14,6 +14,8 @@
  * 每 tick（15 分钟）调用一次；占用率向目标值平滑过渡，避免瞬间跳变。
  */
 
+import { activeBuildingTiles, copyWorldGrid, freeBuildings, siteTile } from '@/games/isocity/freeBuildings';
+import type { ActiveRows } from './activeRows';
 import type { Tile } from '@/types/game';
 import type { GameState } from '../types/game';
 import type { BuildingType } from '../types/buildings';
@@ -29,13 +31,17 @@ import { isVehicleGateType } from '../types/orientation';
 import {
   getParkingSpec,
   isParkingBuildingType,
+  isVilla,
+  parkingSiteId,
   PARKING_BUILDING_TYPES,
   type ParkingBuildingType,
   type ParkingSpec,
 } from '../types/parking';
 import { LANDMARK_BY_TYPE } from '../types/landmarks';
+import { bindRoadsideLots, roadsideLot } from '@/components/game/roadsideLots';
+import { parkingEntrance } from '../transit/frontage';
 
-/** 停车场接入道路的最大距离（格，按占地外扩扫描） */
+/** 通用接路查询的默认半径。停车场按实际出入口判断。 */
 export const PARKING_ACCESS_RADIUS = 2;
 
 /** 经营类访客目的地（除员工通勤停车外，额外产生购物/游玩停车需求） */
@@ -131,7 +137,9 @@ export function buildingParkingDemand(
   if (population > 0) {
     const res = population * p.residentCarShare * homeParkingProfile(hour);
     total += res;
-    publicDemand += res * (1 - residentialSelfShare(population));
+    // 扣除院内新增的一个专属车位，空余容量不能供周边建筑使用。
+    const gap = res * (1 - residentialSelfShare(population));
+    publicDemand += isVilla(type) ? Math.max(0, gap - 1) : gap;
   }
 
   if (jobs > 0) {
@@ -193,6 +201,7 @@ export function normalizeParkingState(raw: unknown): ParkingState {
       const capacity = Math.max(0, Math.round(toFiniteNumber(lot.capacity, getParkingSpec(type)?.capacity ?? 0)));
       const occupied = Math.max(0, Math.min(capacity, toFiniteNumber(lot.occupied, 0)));
       lots.push({
+        ...(typeof lot.yaw === 'number' && Number.isFinite(lot.yaw) ? { yaw: lot.yaw } : {}),
         key: typeof lot.key === 'string' ? lot.key : `${x},${y}`,
         x,
         y,
@@ -229,7 +238,7 @@ export function normalizeParkingState(raw: unknown): ParkingState {
 // 道路接入与运营判定
 // ---------------------------------------------------------------------------
 
-/** 占地外扩 radius 格内是否存在可通行机动车的道路（含公路桥、车行门道） */
+/** 停车场按实际出入口判定。其他地块按占地外扩 radius 格搜索车行道路。 */
 export function hasRoadAccess(
   grid: Tile[][],
   gridSize: number,
@@ -239,6 +248,17 @@ export function hasRoadAccess(
   height: number,
   radius: number = PARKING_ACCESS_RADIUS
 ): boolean {
+  const b = siteTile(grid, x, y)?.building;
+  if (b && isParkingBuildingType(b.type)) {
+    const gate = parkingEntrance(grid, x, y, width);
+    if (b.freeLot) return !!gate;
+    return !!gate && gate.x >= x - radius && gate.x < x + width + radius &&
+      gate.y >= y - radius && gate.y < y + height + radius;
+  }
+  if (b?.freeLot) {
+    const front = roadsideLot(grid, x, y)?.front;
+    return !!front && isCarRoadType(front.kind);
+  }
   const x0 = Math.max(0, x - radius);
   const x1 = Math.min(gridSize - 1, x + width - 1 + radius);
   const y0 = Math.max(0, y - radius);
@@ -248,7 +268,7 @@ export function hasRoadAccess(
     if (!row) continue;
     for (let xx = x0; xx <= x1; xx++) {
       const b = row[xx]?.building;
-      if (!b) continue;
+      if (!b || row[xx].terrainSpan) continue;
       if (b.type === 'bridge') {
         if (!isRoadBridgeTrack(b.bridgeTrackType)) continue;
         return true;
@@ -266,11 +286,16 @@ function isBuiltOperational(tile: Tile): boolean {
   return true;
 }
 
-/** 地块到矩形占地的最短曼哈顿距离（重叠时为 0） */
-function rectDistance(px: number, py: number, rx: number, ry: number, size: number): number {
-  const dx = px < rx ? rx - px : px > rx + size - 1 ? px - (rx + size - 1) : 0;
-  const dy = py < ry ? ry - py : py > ry + size - 1 ? py - (ry + size - 1) : 0;
-  return dx + dy;
+/** 保留模拟层的曼哈顿服务半径，自由地块围绕实地中心计算，旋转不改变服务范围。 */
+export function parkingBounds(grid: Tile[][], x: number, y: number, size: number) {
+  const pose = siteTile(grid, x, y)?.building.freeLot;
+  const left = pose ? pose[0] - (size - 1) / 2 : x;
+  const top = pose ? pose[1] - (size - 1) / 2 : y;
+  return { left, top, right: left + size - 1, bottom: top + size - 1 };
+}
+
+export function parkingDistance(x: number, y: number, area: ReturnType<typeof parkingBounds>) {
+  return Math.max(0, area.left - x, x - area.right) + Math.max(0, area.top - y, y - area.bottom);
 }
 
 // ---------------------------------------------------------------------------
@@ -289,12 +314,15 @@ export interface ParkingLayerResult {
   parkAndRideByFlat: Uint8Array;
   /** 目的地附近是否有自行车停放点 */
   bikeParkingByFlat: Uint8Array;
-  /** 住宅自有车位率（≈拥车率）：小住宅 0.85 / 中密度 0.42 / 高层 0.24；非住宅格为 0 */
+  /** 住宅拥车率：别墅 1 / 小住宅 0.85 / 中密度 0.42 / 高层 0.24，非住宅格为 0 */
   homeCarShareByFlat: Float32Array;
 }
 
 interface LotRuntime {
-  tile: Tile;
+  key: string;
+  flat: number;
+  yaw?: number;
+  area: ReturnType<typeof parkingBounds>;
   x: number;
   y: number;
   type: ParkingBuildingType;
@@ -323,9 +351,10 @@ export function runParkingLayer(
   grid: Tile[][],
   size: number,
   clock: WorldClock,
-  config: RealismConfig
+  config: RealismConfig,
+  rows?: ActiveRows
 ): ParkingLayerResult {
-  const total = size * size;
+  const total = size * size + freeBuildings(grid).length;
   const stress = new Float32Array(total);
   const coverageByFlat = new Float32Array(total);
   const searchMinutesByFlat = new Float32Array(total);
@@ -333,69 +362,72 @@ export function runParkingLayer(
   const bikeParkingByFlat = new Uint8Array(total);
   const homeCarShareByFlat = new Float32Array(total);
   const baseSearch = config.modeChoice.carParkingMinutes;
-  for (let i = 0; i < total; i++) {
-    stress[i] = -1;
-    coverageByFlat[i] = 1;
-    searchMinutesByFlat[i] = baseSearch;
-  }
+  stress.fill(-1);
+  coverageByFlat.fill(1);
+  searchMinutesByFlat.fill(baseSearch);
 
   const demandTiles: DemandTile[] = [];
   const lotRuntimes: LotRuntime[] = [];
+  let parkingGrid: Tile[][] | undefined;
   const transitStops: Array<{ x: number; y: number }> = [];
   const weekend = clock.dayOfWeek === 5 || clock.dayOfWeek === 6 || clock.isHoliday;
   const p = config.parking;
 
   // ---------- 1) 扫描：停车场、需求建筑、轨道站点 ----------
-  for (let y = 0; y < size; y++) {
-    const row = grid[y];
-    if (!row) continue;
-    for (let x = 0; x < size; x++) {
-      const tile = row[x];
-      if (!tile) continue;
-      const b = tile.building;
-      const type = b.type;
-      if (!type || type === 'empty' || type === 'grass' || type === 'water') continue;
+  // 同一快照下独立建筑按实体数组顺序追加，两栋斜街建筑可对应同一地形格。
+  let freeIndex = size * size;
+  for (const tile of activeBuildingTiles(grid, rows)) {
+    const { x, y, building: b } = tile;
+    const flat = b.freeLot ? freeIndex++ : y * size + x;
+    const type = b.type;
+    if (!type || type === 'empty' || type === 'grass' || type === 'water') continue;
 
-      if (isParkingBuildingType(type)) {
-        const spec = getParkingSpec(type)!;
-        const sizePx = LANDMARK_BY_TYPE[type]?.size ?? 1;
-        const connected = hasRoadAccess(grid, size, x, y, sizePx, sizePx, PARKING_ACCESS_RADIUS);
-        const built = isBuiltOperational(tile);
-        const poweredOk = !spec.needsPower || b.powered;
-        const operational = built && connected && poweredOk;
-        lotRuntimes.push({
-          tile,
-          x,
-          y,
-          type,
-          spec,
-          size: sizePx,
-          capacity: spec.capacity,
-          connected,
-          operational,
-          isBike: spec.kind === 'bike',
-        });
-        continue;
+    if (isParkingBuildingType(type)) {
+      const spec = getParkingSpec(type)!;
+      const sizePx = LANDMARK_BY_TYPE[type]?.size ?? 1;
+      // 后面的开发层还会写入 grid。独立的数组键可防止把本步的临时布局
+      // 留给下一帧，同时允许建筑未变时复用前一帧的计算。
+      if (!parkingGrid) {
+        parkingGrid = state.roadNet ? copyWorldGrid(grid) : grid;
+        if (state.roadNet) bindRoadsideLots(parkingGrid, state.roadNet, state.grid);
       }
+      const connected = !!parkingEntrance(parkingGrid, x, y, sizePx);
+      const built = isBuiltOperational(tile);
+      const poweredOk = !spec.needsPower || b.powered;
+      const operational = built && connected && poweredOk;
+      lotRuntimes.push({
+        key: parkingSiteId(b, x, y), flat, yaw: b.freeLot?.[2],
+        area: parkingBounds(grid, x, y, sizePx),
+        x,
+        y,
+        type,
+        spec,
+        size: sizePx,
+        capacity: spec.capacity,
+        connected,
+        operational,
+        isBike: spec.kind === 'bike',
+      });
+      continue;
+    }
 
-      if (!isBuiltOperational(tile)) continue;
+    if (!isBuiltOperational(tile)) continue;
 
-      if (type === 'subway_station' || type === 'rail_station' || type === 'grand_rail_terminal') {
-        transitStops.push({ x, y });
-      }
+    if (type === 'subway_station' || type === 'rail_station' || type === 'grand_rail_terminal') {
+      transitStops.push({ x, y });
+    }
 
-      const pop = b.population || 0;
-      const jobs = b.jobs || 0;
-      if (pop <= 0 && jobs <= 0) continue;
-      // 住宅自有车位率（≈拥车率）：供交通层做「有没有车」约束
-      if (pop > 0) {
-        homeCarShareByFlat[y * size + x] = residentialSelfShare(pop);
-      }
-      const demand = buildingParkingDemand(type, pop, jobs, clock.hour, weekend, config);
-      if (demand.publicDemand > 0.01) {
-        const flat = y * size + x;
-        demandTiles.push({ flat, x, y, publicDemand: demand.publicDemand, population: pop });
-      }
+    const pop = b.population || 0;
+    const jobs = b.jobs || 0;
+    if (pop <= 0 && jobs <= 0) continue;
+    // 住宅自有车位率（≈拥车率）：供交通层做「有没有车」约束
+    if (pop > 0) {
+      homeCarShareByFlat[flat] = isVilla(type) ? 1 : residentialSelfShare(pop);
+    }
+    const demand = buildingParkingDemand(type, pop, jobs, clock.hour, weekend, config);
+    // 自家有车位的住户仍可使用附近的换乘停车场和自行车停放点。
+    if (demand.publicDemand > 0.01 || (pop > 0 && isVilla(type))) {
+      demandTiles.push({ flat, x, y, publicDemand: demand.publicDemand, population: pop });
     }
   }
 
@@ -406,7 +438,7 @@ export function runParkingLayer(
   for (const lot of lotRuntimes) {
     if (!lot.operational) continue;
     if (lot.spec.kind === 'parkAndRide') {
-      const nearTransit = transitStops.some((s) => rectDistance(s.x, s.y, lot.x, lot.y, lot.size) <= transitAccess);
+      const nearTransit = transitStops.some((s) => parkingDistance(s.x, s.y, lot.area) <= transitAccess);
       if (nearTransit) prActive.push(lot);
     } else if (lot.isBike) {
       bikeLots.push(lot);
@@ -415,12 +447,12 @@ export function runParkingLayer(
   let parkAndRideTrips = 0;
   if (prActive.length > 0 || bikeLots.length > 0) {
     for (const d of demandTiles) {
-      if (prActive.some((lot) => rectDistance(d.x, d.y, lot.x, lot.y, lot.size) <= p.parkAndRideRadius)) {
+      if (prActive.some((lot) => parkingDistance(d.x, d.y, lot.area) <= p.parkAndRideRadius)) {
         parkAndRideByFlat[d.flat] = 1;
         // 附近居民驾车到此换乘轨道：拦截一部分原本全程自驾的出行
         parkAndRideTrips += d.publicDemand * 0.35 * config.carOccupancy;
       }
-      if (bikeLots.some((lot) => rectDistance(d.x, d.y, lot.x, lot.y, lot.size) <= p.bikeParkRadius)) {
+      if (bikeLots.some((lot) => parkingDistance(d.x, d.y, lot.area) <= p.bikeParkRadius)) {
         bikeParkingByFlat[d.flat] = 1;
       }
     }
@@ -436,6 +468,7 @@ export function runParkingLayer(
   const radius = Math.max(1, p.catchmentRadius);
 
   for (const d of demandTiles) {
+    if (d.publicDemand <= 0.01) continue;
     totalDemand += d.publicDemand;
 
     // 车位不足时的额外寻位时间（0..searchStressMinutes）
@@ -444,7 +477,7 @@ export function runParkingLayer(
     for (let j = 0; j < lotRuntimes.length; j++) {
       const lot = lotRuntimes[j];
       if (lot.isBike || !lot.operational || lot.capacity <= 0) continue;
-      const dist = rectDistance(d.x, d.y, lot.x, lot.y, lot.size);
+      const dist = parkingDistance(d.x, d.y, lot.area);
       if (dist > radius) continue;
       // 距离越远步行越久，吸引力越低（1 格内 1.0，半径边缘约 0.25）
       const weight = Math.max(0.25, 1 - (dist / (radius + 1)) * 0.75);
@@ -476,7 +509,7 @@ export function runParkingLayer(
     let bikeDemand = 0;
     for (const d of demandTiles) {
       if (d.population <= 0) continue;
-      if (rectDistance(d.x, d.y, lot.x, lot.y, lot.size) > p.bikeParkRadius) continue;
+      if (parkingDistance(d.x, d.y, lot.area) > p.bikeParkRadius) continue;
       bikeDemand += d.population * 0.035 * (clock.hour >= 7 && clock.hour < 20 ? 1 : 0.35);
     }
     assigned[j] = bikeDemand;
@@ -489,8 +522,9 @@ export function runParkingLayer(
     for (const lot of prevLots) prevByKey.set(lot.key, lot);
   }
   const lots: ParkingLotState[] = lotRuntimes.map((lot, j) => {
-    const key = `${lot.x},${lot.y}`;
-    const prev = prevByKey.get(key);
+    const { key } = lot;
+    const prior = prevByKey.get(key);
+    const prev = prior?.type === lot.type && prior.x === lot.x && prior.y === lot.y ? prior : undefined;
     const prevOccupied = prev ? Math.max(0, Math.min(lot.capacity, prev.occupied)) : 0;
     const prevTurnover = prev ? prev.turnover : 0;
     const isBike = lot.isBike;
@@ -511,6 +545,7 @@ export function runParkingLayer(
 
     return {
       key,
+      ...(lot.yaw !== undefined ? { yaw: lot.yaw } : {}),
       x: lot.x,
       y: lot.y,
       type: lot.type as BuildingType,
@@ -542,9 +577,9 @@ export function runParkingLayer(
   }
 
   // 停车场所在格：把占用率写入同一「停车压力」字段（供停车压力图层着色：绿=空 → 红=满）
-  for (const lot of lots) {
+  for (const [j, lot] of lots.entries()) {
     if (lot.kind === 'bike') continue;
-    stress[lot.y * size + lot.x] = lot.operational ? lot.utilization : 0;
+    stress[lotRuntimes[j].flat] = lot.operational ? lot.utilization : 0;
   }
 
   const satisfactionRate = totalDemand > 0.01 ? Math.max(0, Math.min(1, served / totalDemand)) : 1;
@@ -575,18 +610,22 @@ export function runParkingLayer(
   };
 }
 
-/** 供测试/UI：按 key 找停车场状态 */
+/** 按建筑中心或固定建筑原点精确查找。 */
 export function findParkingLot(parking: ParkingState | undefined, x: number, y: number): ParkingLotState | undefined {
   if (!parking || !Array.isArray(parking.lots)) return undefined;
-  const key = `${x},${y}`;
-  return parking.lots.find((lot) => lot.key === key);
+  return parking.lots.find((lot) => lot.x === x && lot.y === y);
 }
 
 /** 供 UI：点击多格停车场的任意一格都能找到对应停车场（按占地范围匹配） */
 export function findParkingLotAt(parking: ParkingState | undefined, x: number, y: number): ParkingLotState | undefined {
   if (!parking || !Array.isArray(parking.lots)) return undefined;
+  const exact = findParkingLot(parking, x, y);
+  if (exact) return exact;
   for (const lot of parking.lots) {
-    if (x >= lot.x && x < lot.x + lot.size && y >= lot.y && y < lot.y + lot.size) return lot;
+    if (lot.yaw !== undefined) {
+      const dx = x - lot.x, dy = y - lot.y, c = Math.cos(lot.yaw), s = Math.sin(lot.yaw);
+      if (Math.max(Math.abs(dx * c - dy * s), Math.abs(dx * s + dy * c)) <= lot.size / 2) return lot;
+    } else if (x >= lot.x && x < lot.x + lot.size && y >= lot.y && y < lot.y + lot.size) return lot;
   }
   return undefined;
 }

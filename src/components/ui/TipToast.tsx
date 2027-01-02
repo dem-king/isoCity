@@ -17,44 +17,34 @@ export interface TipToastProps {
 function TipToastContent({ message, isVisible, onContinue, onSkipAll }: TipToastProps) {
   const gt = useGT();
   const m = useMessages();
-  const [isAnimating, setIsAnimating] = useState(false);
   const [shouldRender, setShouldRender] = useState(false);
 
   useEffect(() => {
     if (isVisible) {
-      setShouldRender(true);
-      // Small delay to trigger animation
-      const frame = requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          setIsAnimating(true);
-        });
-      });
+      const frame = requestAnimationFrame(() => setShouldRender(true));
       return () => cancelAnimationFrame(frame);
-    } else {
-      setIsAnimating(false);
-      // Wait for exit animation before unmounting
-      const timer = setTimeout(() => {
-        setShouldRender(false);
-      }, 300);
-      return () => clearTimeout(timer);
     }
+    // Keep the portal mounted through the exit transition.
+    const timer = setTimeout(() => setShouldRender(false), 300);
+    return () => clearTimeout(timer);
   }, [isVisible]);
 
-  if (!shouldRender) return null;
+  if (!isVisible && !shouldRender) return null;
 
   return (
     <div
       className={cn(
-        'fixed z-[9999] pointer-events-auto',
+        'fixed z-[45]',
         'transition-all duration-300 ease-out',
         // Mobile: top position below toolbar, full width with margins
         'top-20 left-3 right-3',
         // Desktop: bottom center position
-        'md:top-auto md:bottom-6 md:left-1/2 md:right-auto md:-translate-x-1/2',
-        isAnimating 
-          ? 'opacity-100 translate-y-0' 
-          : cn('opacity-0', 'max-md:-translate-y-4', 'md:translate-y-4')
+        'md:top-auto md:bottom-24 md:left-1/2 md:right-auto md:-translate-x-1/2',
+        isVisible && shouldRender
+          ? 'pointer-events-auto opacity-100 translate-y-0'
+          : 'pointer-events-none opacity-0 max-md:-translate-y-4 md:translate-y-4'
       )}
+      inert={!isVisible}
       style={{ position: 'fixed' }}
     >
       <div className="relative bg-card border border-sidebar-border rounded-sm shadow-lg overflow-hidden w-full md:w-auto md:max-w-md">
@@ -120,14 +110,8 @@ function TipToastContent({ message, isVisible, onContinue, onSkipAll }: TipToast
 }
 
 export function TipToast(props: TipToastProps) {
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   // Use portal to render at document body level to avoid z-index/overflow issues
-  if (!mounted || typeof document === 'undefined') {
+  if (typeof document === 'undefined') {
     return null;
   }
 

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IsoCity 步行视角复核</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#163836;font:15px/1.65 system-ui,"PingFang SC",sans-serif}main{max-width:1180px;margin:auto;padding:32px 26px 60px}h1{font-size:clamp(24px,4vw,36px);letter-spacing:-.03em;line-height:1.32;margin:6px 0}h2{font-size:22px;margin:34px 0 12px}p{margin:4px 0 14px;color:#51665f}header,nav,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;border-bottom:1px solid #becdc7;margin-bottom:24px;padding-bottom:19px}small{font-size:13px;font-weight:650;color:#46605b}a{color:#17665e;text-underline-offset:4px}button,input,select{background:white;border:1px solid #c5d3ce;color:inherit;padding:9px 13px;border-radius:6px;font:inherit;max-width:100%}button,select{cursor:pointer}button[aria-pressed=true]{background:#194e45;color:white;border-color:#194e45}input[type=search]{flex:1;min-width:140px}.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:17px 0}figure{margin:0}canvas{width:100%;display:block;background:#dfeae5;border-radius:6px}figcaption{font-size:13px;margin:6px 0;color:#526960}#gallery{width:100%;max-height:680px;object-fit:contain;display:block;margin:10px auto}summary{cursor:pointer;color:#195a51;font-weight:650}details{border-block:1px solid #cfdbd6;padding:14px 0}table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;position:sticky;top:0;background:#184940;color:white;font-weight:500;white-space:nowrap}td,th{padding:10px 12px;border-bottom:1px solid #dae3df}td:first-child{min-width:177px}td:nth-child(2){min-width:99px}td:last-child{min-width:230px}td:nth-child(3),td:nth-child(4){white-space:nowrap;font-variant-numeric:tabular-nums}td small{font-weight:400;display:block;font:12px/1.5 monospace}tr:nth-child(even){background:#e8eeea}.wrap{max-height:680px;overflow:auto;background:white;border-radius:7px;margin:14px 0}#note{margin:8px 0}#count{min-width:80px;text-align:right}#captions{color:#1a6357;font-size:16px;font-weight:600}nav{gap:7px}footer{margin-top:20px}@media(max-width:670px){main{padding:18px 14px}.views{grid-template-columns:1fr;gap:4px}header{gap:6px}.tools{gap:6px}button,input,select{font-size:14px;padding:8px}#count{text-align:left}td,th{padding:9px}h2{margin-top:20px}}
+</style>
+<main>
+<header><div><small>ISOCITY　 /　城市漫游</small><h1>从市民视角看城市尺度</h1></div><div>20 米 / 格　·　成年身高 1.784 米　·　眼高 1.64 米</div></header>
+<nav><select id="scene" aria-label="选择比较场景"></select><button id="prev" aria-label="上一处">←</button><button id="next" aria-label="下一处">→</button></nav>
+<div class="views"><figure><canvas id="old" width="648" height="402"></canvas><figcaption>开工快照</figcaption></figure><figure><canvas id="now" width="648" height="402"></canvas><figcaption>本轮模型</figcaption></figure></div>
+<div id="captions"></div>
+<p id="note">相机以人物或门槛为参照。楼层、座位和路径改变后，观察位置也会随之变化。</p>
+<details><summary>查看市民使用设施的九个场景</summary><a href="walk-use.webp"><img id="gallery" src="walk-use.webp" alt="拍照亭、游乐设备、长椅、滨水设施和滑梯"></a></details>
+<h2>逐项测量</h2>
+<p id="summary"></p>
+<div class="tools"><input type="search" id="query" placeholder="查名称、编号或用途" aria-label="查找模型"><select id="group" aria-label="模型分组"><option value="">全部分组</option></select><select id="action" aria-label="修改类别"><option value="">全部处理方式</option></select><span id="count" aria-live="polite"></span></div>
+<div class="wrap"><table><thead><tr><th>模型</th><th>本轮处理</th><th>原近景宽 × 深 × 高</th><th>新近景宽 × 深 × 高</th><th>实测位置及用途</th></tr></thead><tbody id="results"></tbody></table></div>
+<p>单位均为米。每条记录按模型编号去重。净宽、净高取打开入口的射线采样。工业装卸口包含车道。几何复用项可有行为或相机修正。批量绘制检查覆盖近远景、昼夜、镜像和四向，未做手机实机帧率测试。</p>
+<footer><nav><a href="walking.json">几何数据</a>　<a href="walk-equipment.json">设备与交通</a>　<a href="walk-batch.json">批量绘制</a>　<a href="walk-before.webp">开工全图</a>　<a href="walk-scene.webp">本轮全图</a></nav></footer>
+</main>
+<script>
+const data=__DATA__,el=id=>document.getElementById(id);
+const notes=[
+['独栋住宅','双扇门各宽 0.90 米，门扇高 2.22 米。'],
+['高层公寓','公寓住宅层调整到 3.2 或 3.3 米，电梯按新标高停层。'],
+['工业厂房','装卸通道旁保留人行净空，校准标线与门槛高度。'],
+['客厅','座面降到 0.45 米，重新布置茶几和电视。'],
+['办公室','显示器、键鼠、手指和视线对齐，桌面高 0.75 米。'],
+['餐厅','座面和餐桌同步降低，盘径 0.28 米。'],
+['教室','学生按座位走到课桌侧面，落座阅读。'],
+['门诊','候诊椅按 0.45 米座高重新布置。'],
+['夜间办公楼','活动门扇与固定上亮分开绘制。'],
+['瀑布步道','11 级改成 30 级，增加休息平台和两侧扶手。'],
+['滨水露台','市民从中央通道走到座椅旁落座，用完原路离场。'],
+['飞机客舱','五种客舱共用乘客地板基准，座面高 0.45 米。']];
+const photos=['walk-before.webp','walk-scene.webp'].map(url=>{const img=new Image();img.src=url;return img});
+notes.forEach(([title],i)=>el('scene').add(new Option(String(i+1).padStart(2,'0')+'　'+title,i)));
+function show(n){
+  const i=(n+notes.length)%notes.length;
+  el('scene').value=i;el('captions').textContent=notes[i][1];
+  photos.forEach((img,j)=>{if(img.naturalWidth)el(j?'now':'old').getContext('2d').drawImage(img,12+i%3*660,82+Math.floor(i/3)*458,648,402,0,0,648,402)});
+}
+el('scene').onchange=e=>show(Number(e.target.value));
+el('next').onclick=()=>show(Number(el('scene').value)+1);
+el('prev').onclick=()=>show(Number(el('scene').value)-1);
+const {near,onlyRoom,reuse}=data.totals;
+el('summary').textContent='近景改动 '+near+' 条，开门或室内单独改动 '+onlyRoom+' 条，几何复用 '+reuse+' 条。';
+for(const key of ['group','action'])for(const v of new Set(data.items.map(r=>r[key])))el(key).add(new Option(v,v));
+function list(){
+  const q=el('query').value.toLowerCase().trim(),group=el('group').value,action=el('action').value;
+  const rows=data.items.filter(r=>(!group||r.group===group)&&(!action||r.action===action)&&(r.id+r.type+r.label+r.evidence).toLowerCase().includes(q));
+  el('count').textContent=rows.length+' / '+data.items.length;
+  const body=el('results');body.replaceChildren();
+  for(const r of rows){
+    const tr=body.insertRow(),name=tr.insertCell();name.textContent=r.label;
+    const id=document.createElement('small');id.textContent=r.id;name.appendChild(id);
+    for(const text of [r.action,r.old.join(' × '),r.now.join(' × '),r.evidence])tr.insertCell().textContent=text;
+  }
+}
+for(const key of ['group','action','query'])el(key).oninput=list;
+list();show(4);Promise.all(photos.map(img=>img.decode())).then(()=>show(+el('scene').value));
+</script>
+</html>

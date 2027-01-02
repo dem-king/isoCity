@@ -1,18 +1,28 @@
 'use client';
 
-import React, { useRef, useState, useCallback, useEffect, useMemo } from 'react';
+import type { CameraFootprint } from './roam/scene';
+import React, { useRef, useCallback, useEffect, useMemo } from 'react';
 import { msg } from 'gt-next';
 import { useMessages } from 'gt-next';
 import { useGame } from '@/context/GameContext';
+import type { GameState } from '@/types/game';
 import { Card } from '@/components/ui/card';
-import { TILE_WIDTH, TILE_HEIGHT } from '@/components/game/types';
-import { ViewRotation, viewToWorld } from '@/components/game/viewRotation';
 import { isRoadType, ROAD_TYPE_META } from '@/lib/roadTypes';
+import { edgeEndpoints } from '@/games/isocity/roadNet/geometry';
+import { activeElevatedCurve, isElevatedRoadKind } from '@/games/isocity/elevated';
 import { isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
+import { EDUCATION_BUILDING_TYPES } from '@/games/isocity/types/education';
+import { isParcel, parcels, depthOf } from '@/games/isocity/types/sports';
+import { citySites, INITIAL_CITY_SIDE, terrainLevel } from '@/games/isocity/terrain';
+import { freeBuildings } from '@/games/isocity/freeBuildings';
+import { freeLotTouchesCell } from '@/games/isocity/freeLots';
+import { getBuildingSize } from '@/lib/buildingSize';
+import { BUILDING_STATS, COMMERCIAL_BUILDINGS, INDUSTRIAL_BUILDINGS, type BuildingType } from '@/games/isocity/types/buildings';
 
 // Service buildings for minimap color mapping
 const SERVICE_BUILDINGS = new Set([
-  'police_station', 'fire_station', 'hospital', 'school', 'university'
+  'police_station', 'fire_station', 'hospital', 'school', 'university',
+  ...EDUCATION_BUILDING_TYPES,
 ]);
 
 // Park buildings for minimap color mapping
@@ -28,31 +38,87 @@ const PARK_BUILDINGS = new Set([
 
 interface MiniMapProps {
   onNavigate?: (gridX: number, gridY: number) => void;
-  viewport?: { 
-    offset: { x: number; y: number }; 
-    zoom: number; 
-    canvasSize: { width: number; height: number } 
-  } | null;
-  /** Current camera view rotation (0-3) so the viewport indicator matches the rotated view */
-  viewRotation?: ViewRotation;
+  viewport?: CameraFootprint | null;
 }
 
-// Canvas-based Minimap - Memoized with throttled grid rendering
+function buildingColor(type: BuildingType) {
+  if (type === 'power_plant' || type === 'nuclear_plant' || type === 'green_energy_plant') return '#f97316';
+  if (type === 'water_tower' || type === 'water_treatment' || type === 'water_recycling' || type === 'desalination_plant') return '#06b6d4';
+  if (SERVICE_BUILDINGS.has(type)) return '#c084fc';
+  if (PARK_BUILDINGS.has(type)) return '#84cc16';
+  if (BUILDING_STATS[type]?.maxPop > 0) return '#22c55e';
+  if (COMMERCIAL_BUILDINGS.includes(type)) return '#38bdf8';
+  if (INDUSTRIAL_BUILDINGS.includes(type)) return '#f59e0b';
+  return undefined;
+}
+
+// Population and traffic changes replace the grid without changing the map.
+function sameMap(a: GameState['grid'] | null, b: GameState['grid']) {
+  if (!a || a.length !== b.length) return false;
+  const prevLots = freeBuildings(a), lots = freeBuildings(b);
+  if (prevLots.length !== lots.length) return false;
+  if (prevLots !== lots && lots.some((lot, i) => lot.type !== prevLots[i].type ||
+      lot.onFire !== prevLots[i].onFire || lot.freeLot !== prevLots[i].freeLot)) return false;
+  for (let y = 0; y < b.length; y++) {
+    if (a[y] === b[y]) continue;
+    for (let x = 0; x < b.length; x++) {
+      const prev = a[y][x], tile = b[y][x];
+      if (prev === tile) continue;
+      if (prev.zone !== tile.zone || prev.building.type !== tile.building.type ||
+          prev.building.onFire !== tile.building.onFire || prev.heightLevel !== tile.heightLevel ||
+          prev.terrainSpan !== tile.terrainSpan || prev.elevated !== tile.elevated ||
+          prev.roadEdgeId !== tile.roadEdgeId) return false;
+    }
+  }
+  return true;
+}
+
+function suggestedSite(state: Pick<GameState, 'grid' | 'gridSize' | 'terrainPreset' | 'citizenGridOffset' | 'selectedTool'>) {
+  const offset = state.citizenGridOffset ?? 0;
+  const n = state.gridSize - offset * 2;
+  if (!state.terrainPreset || n < INITIAL_CITY_SIDE) return;
+  const tool = state.selectedTool;
+  const sites = citySites(n);
+  const site = tool === 'airport' || tool === 'military_airport' ? sites.airport :
+    tool === 'container_port' ? sites.port :
+    tool === 'university' || tool === 'nuclear_plant' || tool === 'amusement_park' || tool === 'city_zoo' ? sites.campus : null;
+  if (!site || !isParcel(tool)) return;
+  const x = site.x + offset, y = site.y + offset;
+  const width = parcels[tool], height = depthOf(tool, width);
+  if (x < 0 || y < 0 || x + width > state.gridSize || y + height > state.gridSize) return;
+  for (let j = y; j < y + height; j++) for (let i = x; i < x + width; i++) {
+    const tile = state.grid[j][i];
+    if (tile.zone !== 'none' || tile.elevated || tile.terrainSpan || tile.heightLevel || freeLotTouchesCell(state.grid, i, j) ||
+        (tile.building.type !== 'grass' && tile.building.type !== 'tree')) return;
+  }
+  return { x, y, width, height };
+}
+
 // Translatable label
 const MINIMAP_LABEL = msg('Minimap');
 
-export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewRotation = 0 }: MiniMapProps) {
+export const MiniMap = React.memo(function MiniMap(props: MiniMapProps) {
   const { state } = useGame();
-  const { grid, gridSize, tick } = state;
+  return <CityMap state={state} {...props} />;
+});
+
+export function CityMapPreview({ state }: { state: GameState }) {
+  return <CityMap state={state} preview />;
+}
+
+function CityMap({ state, preview, onNavigate, viewport }: MiniMapProps & {
+  state: GameState;
+  preview?: boolean;
+}) {
+  const { grid, gridSize, roadNet, terrainPreset, citizenGridOffset, selectedTool } = state;
+  const size = Math.max(gridSize, 140);
+  const site = useMemo(() => !preview && onNavigate
+    ? suggestedSite({ grid, gridSize, terrainPreset, citizenGridOffset, selectedTool }) : undefined,
+    [preview, onNavigate, grid, gridSize, terrainPreset, citizenGridOffset, selectedTool]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const gridImageRef = useRef<ImageData | null>(null);
-  const lastGridRenderTickRef = useRef(-1);
   const lastGridRef = useRef<typeof grid | null>(null);
+  const lastNetRef = useRef(roadNet);
   const m = useMessages();
-  
-  // Pre-compute color map for faster lookups
-  const serviceBuildings = useMemo(() => SERVICE_BUILDINGS, []);
-  const parkBuildings = useMemo(() => PARK_BUILDINGS, []);
   
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -61,33 +127,39 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     
-    const size = 140;
     const scale = size / gridSize;
     
-    // Track if grid reference changed (indicates building placement or other grid modification)
-    const gridChanged = lastGridRef.current !== grid;
+    const redraw = lastNetRef.current !== roadNet || !sameMap(lastGridRef.current, grid);
     lastGridRef.current = grid;
-    
-    // Re-render grid portion every 10 ticks OR when grid changes (building placed, etc.)
-    // This ensures immediate updates when user places buildings while keeping CPU usage low
-    const shouldRenderGrid = lastGridRenderTickRef.current === -1 || 
-                             tick - lastGridRenderTickRef.current >= 10 ||
-                             gridChanged;
-    
-    if (shouldRenderGrid) {
-      lastGridRenderTickRef.current = tick;
-      
+    lastNetRef.current = roadNet;
+    if (redraw) {
       ctx.fillStyle = '#0b1723';
       ctx.fillRect(0, 0, size, size);
       
+      const lots: { x: number; y: number; w: number; h: number; color: string }[] = [];
+      const decks: { x: number; y: number; color: string }[] = [];
       for (let y = 0; y < gridSize; y++) {
+        let start = 0, previous = '';
         for (let x = 0; x < gridSize; x++) {
           const tile = grid[y][x];
-          const buildingType = tile.building.type;
+          // Occupied cells form a staircase. Draw the path itself over the terrain below.
+          const buildingType = tile.roadEdgeId && roadNet?.edges[tile.roadEdgeId] ? 'grass' : tile.building.type;
+          if (isElevatedRoadKind(tile.elevated)) {
+            decks.push({ x, y, color: ROAD_TYPE_META[tile.elevated.type].minimapColor });
+          }
           let color = '#2d5a3d';
           
           // Prioritized color checks using Set for common cases
-          if (buildingType === 'water') color = '#0ea5e9';
+          if (tile.terrainSpan === 'bridge') color = '#f9c272';
+          else if (tile.terrainSpan === 'tunnel') color = (x + y) % 2 ? '#f5cb92' : '#655d53';
+          else if (buildingType === 'water') color = '#0ea5e9';
+          else if ((buildingType === 'grass' || buildingType === 'tree') && tile.zone === 'none' && tile.heightLevel) {
+            const level = terrainLevel(tile);
+            const shade = Math.min(12, Math.max(-12, (level - terrainLevel(grid[y]?.[x - 1])) * 8));
+            const base = buildingType === 'tree' ? 23 : 32;
+            color = level >= 9 ? `hsl(200 16% ${80 + shade}%)` :
+              level >= 6 ? `hsl(63 9% ${49 + shade}%)` : `hsl(104 31% ${base + level * 2 + shade}%)`;
+          }
           else if (isRoadType(buildingType)) color = ROAD_TYPE_META[buildingType].minimapColor;
           // 可通行门道按路面着色，保持小地图上的道路连续不断线
           else if (isVehicleGateType(buildingType) || isPedestrianGateType(buildingType)) color = ROAD_TYPE_META.road.minimapColor;
@@ -99,129 +171,136 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
           else if (tile.zone === 'commercial') color = '#1d4ed8';
           else if (tile.zone === 'industrial' && buildingType !== 'grass') color = '#f59e0b';
           else if (tile.zone === 'industrial') color = '#b45309';
-          else if (buildingType === 'power_plant' || buildingType === 'nuclear_plant' || buildingType === 'green_energy_plant') color = '#f97316';
-          else if (buildingType === 'water_tower' || buildingType === 'water_treatment' || buildingType === 'water_recycling' || buildingType === 'desalination_plant') color = '#06b6d4';
-          else if (serviceBuildings.has(buildingType)) color = '#c084fc';
-          else if (parkBuildings.has(buildingType)) color = '#84cc16';
+          else if (buildingType !== 'grass') color = buildingColor(buildingType) ?? color;
           
-          ctx.fillStyle = color;
-          ctx.fillRect(x * scale, y * scale, Math.ceil(scale), Math.ceil(scale));
+          if (isParcel(buildingType) && tile.zone === 'none') {
+            if (!tile.building.onFire) {
+              if (buildingType === 'airport' || buildingType === 'military_airport') color = '#9bacc3';
+              else if (buildingType === 'container_port') color = '#e6b56f';
+              else if (color === '#2d5a3d') color = '#c084fc';
+            }
+            const w = parcels[buildingType];
+            lots.push({ x, y, w, h: depthOf(buildingType, w), color });
+          }
+          if (color !== previous) {
+            if (previous) {
+              ctx.fillStyle = previous;
+              ctx.fillRect(start * scale, y * scale, Math.ceil((x - start) * scale), Math.ceil(scale));
+            }
+            start = x;
+            previous = color;
+          }
         }
+        ctx.fillStyle = previous;
+        ctx.fillRect(start * scale, y * scale, Math.ceil((gridSize - start) * scale), Math.ceil(scale));
       }
-      
-      // Save the grid portion for quick viewport-only updates
-      gridImageRef.current = ctx.getImageData(0, 0, size, size);
-    } else if (gridImageRef.current) {
-      // Restore cached grid image, then just draw viewport
-      ctx.putImageData(gridImageRef.current, 0, 0);
-    }
-    
-    // Draw viewport rectangle (always updated)
-    if (viewport) {
-      const { offset, zoom, canvasSize } = viewport;
-      
-      const screenToGridForMinimap = (screenX: number, screenY: number) => {
-        const adjustedX = (screenX - offset.x) / zoom;
-        const adjustedY = (screenY - offset.y) / zoom;
-        const gridX = (adjustedX / (TILE_WIDTH / 2) + adjustedY / (TILE_HEIGHT / 2)) / 2;
-        const gridY = (adjustedY / (TILE_HEIGHT / 2) - adjustedX / (TILE_WIDTH / 2)) / 2;
-        return { gridX, gridY };
-      };
-      
-      // screenToGridForMinimap returns VIEW-space coords; the minimap image is
-      // drawn in WORLD orientation, so map the corners back through the rotation
-      // to get a (possibly rotated) viewport polygon in world space.
-      const toWorld = (p: { gridX: number; gridY: number }) => {
-        if (viewRotation === 0) return p;
-        const w = viewToWorld(p.gridX, p.gridY, gridSize, viewRotation);
-        return { gridX: w.x, gridY: w.y };
-      };
+      for (const lot of lots) {
+        ctx.fillStyle = lot.color;
+        ctx.fillRect(lot.x * scale, lot.y * scale, lot.w * scale, lot.h * scale);
+      }
+      for (const b of freeBuildings(grid)) {
+        const [cx, cz, yaw] = b.freeLot;
+        const side = getBuildingSize(b.type).width * scale;
+        ctx.save();
+        ctx.translate((cx + .5) * scale, (cz + .5) * scale);
+        ctx.rotate(-yaw);
+        ctx.fillStyle = b.onFire ? '#ef4444' : buildingColor(b.type) ?? '#c084fc';
+        ctx.fillRect(-side / 2, -side / 2, side, side);
+        ctx.restore();
+      }
 
-      const topLeft = toWorld(screenToGridForMinimap(0, 0));
-      const topRight = toWorld(screenToGridForMinimap(canvasSize.width, 0));
-      const bottomLeft = toWorld(screenToGridForMinimap(0, canvasSize.height));
-      const bottomRight = toWorld(screenToGridForMinimap(canvasSize.width, canvasSize.height));
-      
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(topLeft.gridX * scale, topLeft.gridY * scale);
-      ctx.lineTo(topRight.gridX * scale, topRight.gridY * scale);
-      ctx.lineTo(bottomRight.gridX * scale, bottomRight.gridY * scale);
-      ctx.lineTo(bottomLeft.gridX * scale, bottomLeft.gridY * scale);
-      ctx.closePath();
-      ctx.stroke();
+      if (roadNet || decks.length) {
+        ctx.save();
+        ctx.scale(scale, scale);
+        ctx.translate(0.5, 0.5);
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(0.9 / scale, 0.8);
+        if (roadNet) for (const edge of Object.values(roadNet.edges)) {
+          const ends = edgeEndpoints(roadNet, edge);
+          if (!ends) continue;
+          const { a, b, ctrl } = ends;
+          ctx.strokeStyle = ROAD_TYPE_META[edge.kind].minimapColor;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          if (ctrl) ctx.quadraticCurveTo(ctrl.x, ctrl.y, b.x, b.y);
+          else ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+        for (const { x, y, color } of decks) {
+          const span = activeElevatedCurve(grid, x, y);
+          if (!span) {
+            ctx.fillStyle = color;
+            ctx.fillRect(x - 0.5, y - 0.5, 1, 1);
+            continue;
+          }
+          // Each span covers less than one tile. Its chord is sufficient at this scale.
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(x + span.a.x, y + span.a.y);
+          ctx.lineTo(x + span.b.x, y + span.b.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
-  }, [grid, gridSize, viewport, tick, serviceBuildings, parkBuildings, viewRotation]);
+  }, [grid, gridSize, roadNet, size]);
 
-  const [isDragging, setIsDragging] = useState(false);
-  
-  const navigateToPosition = useCallback((e: React.MouseEvent<HTMLCanvasElement> | MouseEvent) => {
+  const navigateToPosition = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!onNavigate) return;
-    
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    
-    const rect = canvas.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const clickY = e.clientY - rect.top;
-    
-    const size = 140;
-    const scale = size / gridSize;
-    
-    const gridX = Math.floor(clickX / scale);
-    const gridY = Math.floor(clickY / scale);
-    
-    // Clamp to valid grid coordinates
-    const clampedX = Math.max(0, Math.min(gridSize - 1, gridX));
-    const clampedY = Math.max(0, Math.min(gridSize - 1, gridY));
-    
-    onNavigate(clampedX, clampedY);
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const tile = (fraction: number) => Math.max(0, Math.min(gridSize - 1, Math.floor(fraction * gridSize)));
+    onNavigate(tile((e.clientX - rect.left) / rect.width), tile((e.clientY - rect.top) / rect.height));
   }, [onNavigate, gridSize]);
 
-  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    setIsDragging(true);
-    navigateToPosition(e);
-  }, [navigateToPosition]);
+  if (preview) {
+    return <canvas ref={canvasRef} width={size} height={size} role="img" aria-label="城市地图预览"
+      className="size-24 shrink-0 rounded-md border border-white/10" />;
+  }
 
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (isDragging) {
-      navigateToPosition(e);
-    }
-  }, [isDragging, navigateToPosition]);
-
-  const handleMouseUp = useCallback(() => {
-    setIsDragging(false);
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    setIsDragging(false);
-  }, []);
-
-  // Handle mouse up outside the canvas
-  useEffect(() => {
-    if (isDragging) {
-      const handleGlobalMouseUp = () => setIsDragging(false);
-      window.addEventListener('mouseup', handleGlobalMouseUp);
-      return () => window.removeEventListener('mouseup', handleGlobalMouseUp);
-    }
-  }, [isDragging]);
-  
   return (
     <Card className="p-2.5 shadow-lg bg-card/90 border-border/70 backdrop-blur-sm">
       <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground font-semibold mb-2">
         {m(MINIMAP_LABEL)}
       </div>
-      <canvas
-        ref={canvasRef}
-        width={140}
-        height={140}
-        className="block rounded-md border border-border/60 cursor-pointer select-none"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseLeave}
-      />
+      <div className="relative overflow-hidden rounded-md border border-border/60">
+        <canvas
+          ref={canvasRef}
+          width={size}
+          height={size}
+          aria-label="城市小地图，点击或拖动移动镜头"
+          className="block size-[140px] cursor-pointer touch-none select-none"
+          onPointerDown={e => {
+            if (!e.isPrimary || e.button !== 0) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            navigateToPosition(e);
+          }}
+          onPointerMove={e => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) navigateToPosition(e);
+          }}
+        />
+        {site && <svg aria-hidden="true" viewBox={`0 0 ${gridSize} ${gridSize}`}
+          className="pointer-events-none absolute inset-0 size-full">
+          <rect {...site} fill="#ffc54940" stroke="#ffda78" strokeDasharray="4 2" vectorEffect="non-scaling-stroke" />
+          <circle cx={site.x + .5} cy={site.y + .5} r={gridSize / 53} fill="#ffda78" stroke="#473423" />
+        </svg>}
+        {/* Camera movement only changes this vector overlay, never the map bitmap. */}
+        {viewport && (
+          <svg aria-hidden="true" viewBox={`0 0 ${gridSize} ${gridSize}`}
+            className="pointer-events-none absolute inset-0 size-full">
+            <polygon points={viewport.corners
+              .map(p => `${p.gridX},${p.gridY}`).join(' ')}
+              fill="rgba(204,244,255,.15)" stroke="rgba(255,255,255,.92)"
+              strokeWidth="1.7" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+            {viewport.center && (
+              <path d="M0 -7 L5 5 L0 3 L-5 5 Z" fill="#fff" stroke="#11364b" strokeWidth="1.3" strokeLinejoin="round"
+                transform={`translate(${viewport.center.gridX} ${viewport.center.gridY}) rotate(${-45 - viewport.angle}) scale(${gridSize / 140})`} />
+            )}
+          </svg>
+        )}
+      </div>
+      {site && <button type="button" className="mt-1.5 w-full rounded bg-amber-400/15 py-1 text-xs text-amber-600 dark:text-amber-300"
+        onClick={() => onNavigate?.(site.x, site.y)}>定位建议落点</button>}
       <div className="mt-2 grid grid-cols-4 gap-1 text-[8px]">
         <div className="flex items-center gap-1">
           <div className="w-2 h-2 bg-green-500 rounded-sm" />
@@ -242,4 +321,4 @@ export const MiniMap = React.memo(function MiniMap({ onNavigate, viewport, viewR
       </div>
     </Card>
   );
-});
+}

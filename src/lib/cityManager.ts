@@ -2,6 +2,7 @@
 // Provides efficient caching and lookup for city-related operations
 
 import { City, CityEconomy, GameState, Tile, Building } from '@/types/game';
+import { EDUCATION_BUILDING_TYPES } from '@/games/isocity/types/education';
 
 // Cache for city lookups by tile position
 // Uses a Map with numeric keys (y * gridSize + x) for O(1) lookup
@@ -164,7 +165,7 @@ export function calculateCityEconomy(
       }
       
       // Expenses from service buildings
-      const serviceBuildings = ['police_station', 'fire_station', 'hospital', 'school', 'university', 'power_plant', 'water_tower'];
+      const serviceBuildings = ['police_station', 'fire_station', 'hospital', 'school', 'university', ...EDUCATION_BUILDING_TYPES, 'power_plant', 'water_tower'];
       if (serviceBuildings.includes(building.type)) {
         expenses += building.jobs * 0.8;
       }

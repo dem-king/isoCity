@@ -1,17 +1,15 @@
 /**
  * Traffic System - Sophisticated road network with traffic lights and merged roads
- * Handles avenue/highway detection, traffic light state, and road rendering
+ * Handles avenue/highway detection, and traffic light state
  */
 
 import { Tile } from '@/types/game';
-import { getRoadColors } from '@/lib/roadTheme';
-import { isCarRoadType, isRoadBridgeTrack } from '@/lib/roadTypes';
-import { TILE_WIDTH, TILE_HEIGHT, CarDirection } from './types';
-import { 
-  TRAFFIC_LIGHT_MIN_ZOOM, 
-  DIRECTION_ARROWS_MIN_ZOOM, 
-  MEDIAN_PLANTS_MIN_ZOOM,
-  LANE_MARKINGS_MEDIAN_MIN_ZOOM,
+import { getOneWayAxis, isCarRoadType, isRoadBridgeTrack } from '@/lib/roadTypes';
+import { isVehicleGateType } from '@/games/isocity/types/orientation';
+import { connectsRampToGround } from '@/games/isocity/elevated';
+import { CarDirection } from './types';
+import {
+  OPPOSITE_DIRECTION,
 } from './constants';
 
 // ============================================================================
@@ -83,34 +81,6 @@ export const TRAFFIC_LIGHT_TIMING = {
   TOTAL_CYCLE: 7.6,       // Full cycle time (2 green + 2 yellow)
 };
 
-/** Road rendering constants */
-export const ROAD_CONFIG = {
-  SINGLE_LANE_WIDTH: 0.09,   // Width ratio for single lane (multiplied by 2 for roadW)
-  AVENUE_LANE_WIDTH: 0.10,   // Lanes for avenues
-  HIGHWAY_LANE_WIDTH: 0.11,  // Lanes for highways
-  MEDIAN_WIDTH: 0.08,        // Width of center median
-  SIDEWALK_WIDTH: 0.08,      // Sidewalk width ratio
-};
-
-/** Colors for road rendering */
-export const ROAD_COLORS = {
-  ASPHALT: '#4a4a4a',
-  ASPHALT_DARK: '#3a3a3a',
-  ASPHALT_LIGHT: '#5a5a5a',
-  LANE_MARKING: '#ffffff',
-  CENTER_LINE: '#fbbf24',      // Yellow center line
-  MEDIAN_CONCRETE: '#9ca3af',
-  MEDIAN_PLANTS: '#56764d',
-  SIDEWALK: '#9ca3af',
-  CURB: '#6b7280',
-  TRAFFIC_LIGHT_POLE: '#374151',
-  TRAFFIC_LIGHT_RED: '#ef4444',
-  TRAFFIC_LIGHT_YELLOW: '#fbbf24',
-  TRAFFIC_LIGHT_GREEN: '#22c55e',
-  TRAFFIC_LIGHT_OFF: '#1f2937',
-};
-
-// ============================================================================
 // Road Analysis Functions
 // ============================================================================
 
@@ -138,10 +108,10 @@ export function getAdjacentRoads(
   y: number
 ): { north: boolean; east: boolean; south: boolean; west: boolean } {
   return {
-    north: isRoad(grid, gridSize, x - 1, y),
-    east: isRoad(grid, gridSize, x, y - 1),
-    south: isRoad(grid, gridSize, x + 1, y),
-    west: isRoad(grid, gridSize, x, y + 1),
+    north: isRoad(grid, gridSize, x - 1, y) || connectsRampToGround(grid[y]?.[x - 1], 'north'),
+    east: isRoad(grid, gridSize, x, y - 1) || connectsRampToGround(grid[y - 1]?.[x], 'east'),
+    south: isRoad(grid, gridSize, x + 1, y) || connectsRampToGround(grid[y]?.[x + 1], 'south'),
+    west: isRoad(grid, gridSize, x, y + 1) || connectsRampToGround(grid[y + 1]?.[x], 'west'),
   };
 }
 
@@ -161,12 +131,13 @@ export function analyzeRoadLanes(
   x: number,
   y: number
 ): RoadLaneInfo | null {
-  if (!isRoad(grid, gridSize, x, y)) return null;
+  // 自由路占格只保证寻路连通，不代表一排沿网格轴行驶的车道。
+  if (!isRoad(grid, gridSize, x, y) || grid[y][x].roadEdgeId) return null;
   const selfType = grid[y][x].building.type;
 
   const isSame = (px: number, py: number): boolean => {
     if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
-    return grid[py][px].building.type === selfType;
+    return !grid[py][px].roadEdgeId && grid[py][px].building.type === selfType;
   };
 
   const axisOf = (px: number, py: number): 'ns' | 'ew' => {
@@ -241,7 +212,8 @@ export function analyzeMergedRoad(
   x: number,
   y: number
 ): MergedRoadInfo {
-  if (!isRoad(grid, gridSize, x, y)) {
+  const lanes = analyzeRoadLanes(grid, gridSize, x, y);
+  if (!lanes) {
     return {
       type: 'single',
       orientation: 'intersection',
@@ -257,12 +229,12 @@ export function analyzeMergedRoad(
 
   const selfType = grid[y][x].building.type;
   const adj = getAdjacentRoads(grid, gridSize, x, y);
-  const lanes = analyzeRoadLanes(grid, gridSize, x, y);
-  const partners = lanes ? lanes.partners : NO_PARTNERS;
+  const partners = lanes.partners;
 
   // One-way roads are always treated as isolated single segments.
-  if (selfType === 'road_oneway') {
-    const orientation = (adj.north || adj.south) ? 'ns' : 'ew';
+  const direction = grid[y][x].building.roadDirection;
+  if (selfType === 'road_oneway' || direction) {
+    const orientation = getOneWayAxis(grid, gridSize, x, y) ?? 'ew';
     const flipped = grid[y][x].building.flipped === true;
     return {
       type: 'single',
@@ -274,9 +246,9 @@ export function analyzeMergedRoad(
       mergeWidth: 1,
       side: 'single',
       oneWay: true,
-      oneWayDirection: flipped
+      oneWayDirection: direction ?? (flipped
         ? (orientation === 'ns' ? 'south' : 'west')
-        : (orientation === 'ns' ? 'north' : 'east'),
+        : (orientation === 'ns' ? 'north' : 'east')),
       parallelPartners: partners,
     };
   }
@@ -300,7 +272,7 @@ export function analyzeMergedRoad(
   }
 
   // ---- 普通道路：沿车道走向统计两侧连续并排的伙伴车道 ----
-  const axis = lanes ? lanes.axis : 'ns';
+  const axis = lanes.axis;
   const isBandMate = (px: number, py: number): boolean => {
     if (px < 0 || py < 0 || px >= gridSize || py >= gridSize) return false;
     if (grid[py][px].building.type !== 'road') return false;
@@ -376,11 +348,12 @@ export function countSignalRoadConnections(
   if (!isRoad(grid, gridSize, x, y)) return 0;
   const lanes = analyzeRoadLanes(grid, gridSize, x, y);
   const partners = lanes ? lanes.partners : NO_PARTNERS;
+  const adj = getAdjacentRoads(grid, gridSize, x, y);
   let count = 0;
-  if (!partners.north && isRoad(grid, gridSize, x - 1, y)) count++;
-  if (!partners.east && isRoad(grid, gridSize, x, y - 1)) count++;
-  if (!partners.south && isRoad(grid, gridSize, x + 1, y)) count++;
-  if (!partners.west && isRoad(grid, gridSize, x, y + 1)) count++;
+  if (!partners.north && adj.north) count++;
+  if (!partners.east && adj.east) count++;
+  if (!partners.south && adj.south) count++;
+  if (!partners.west && adj.west) count++;
   return count;
 }
 
@@ -430,656 +403,146 @@ export function canProceedThroughIntersection(
   return lightState === 'green_ew' || lightState === 'yellow_ew';
 }
 
-// ============================================================================
-// Road Drawing Functions
-// ============================================================================
-
 /**
- * Draw a traffic light at an intersection
- */
-export function drawTrafficLight(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  lightState: TrafficLightState,
-  position: 'nw' | 'ne' | 'sw' | 'se', // Corner position
-  zoom: number
-): void {
-  // Only draw when zoomed in enough
-  if (zoom < 0.6) return;
-  
-  const w = TILE_WIDTH;
-  const h = TILE_HEIGHT;
-  
-  // Position traffic lights on outer edges near sidewalks (corners of the diamond)
-  // These positions are at the actual tile corners where sidewalks would be
-  const offsets = {
-    nw: { x: w * 0.08, y: h * 0.42 },  // Near left corner
-    ne: { x: w * 0.5, y: h * 0.08 },   // Near top corner
-    sw: { x: w * 0.5, y: h * 0.92 },   // Near bottom corner
-    se: { x: w * 0.92, y: h * 0.58 },  // Near right corner
-  };
-  
-  const offset = offsets[position];
-  const lightX = x + offset.x;
-  const lightY = y + offset.y;
-  
-  // Smaller, more subtle traffic lights
-  const poleHeight = 6 * (zoom > 0.8 ? 1 : 0.8);
-  const lightSize = 1.5 * (zoom > 0.8 ? 1 : 0.8);
-  
-  // Draw pole (simple vertical line)
-  ctx.strokeStyle = getRoadColors().TRAFFIC_LIGHT_POLE;
-  ctx.lineWidth = 0.8;
-  ctx.beginPath();
-  ctx.moveTo(lightX, lightY);
-  ctx.lineTo(lightX, lightY - poleHeight);
-  ctx.stroke();
-  
-  // Draw light housing (small rectangle)
-  const housingWidth = lightSize * 2;
-  const housingHeight = lightSize * 4;
-  
-  ctx.fillStyle = '#1f2937';
-  ctx.fillRect(
-    lightX - housingWidth / 2,
-    lightY - poleHeight - housingHeight,
-    housingWidth,
-    housingHeight
-  );
-  
-  // Determine which light to show based on position and state
-  // NW and SE positions show NS lights, NE and SW show EW lights
-  const isNSPosition = position === 'nw' || position === 'se';
-  
-  let redOn = false;
-  let yellowOn = false;
-  let greenOn = false;
-  
-  if (isNSPosition) {
-    // This light controls NS traffic
-    if (lightState === 'green_ns') greenOn = true;
-    else if (lightState === 'yellow_ns') yellowOn = true;
-    else redOn = true;
-  } else {
-    // This light controls EW traffic
-    if (lightState === 'green_ew') greenOn = true;
-    else if (lightState === 'yellow_ew') yellowOn = true;
-    else redOn = true;
-  }
-  
-  // Draw the three lights
-  const lightSpacing = lightSize * 1.2;
-  const baseY = lightY - poleHeight - housingHeight + lightSize * 0.8;
-  
-  // Red light (top)
-  ctx.fillStyle = redOn ? getRoadColors().TRAFFIC_LIGHT_RED : getRoadColors().TRAFFIC_LIGHT_OFF;
-  ctx.beginPath();
-  ctx.arc(lightX, baseY, lightSize * 0.6, 0, Math.PI * 2);
-  ctx.fill();
-  
-  // Add glow effect when on
-  if (redOn) {
-    ctx.shadowColor = getRoadColors().TRAFFIC_LIGHT_RED;
-    ctx.shadowBlur = 2;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-  }
-  
-  // Yellow light (middle)
-  ctx.fillStyle = yellowOn ? getRoadColors().TRAFFIC_LIGHT_YELLOW : getRoadColors().TRAFFIC_LIGHT_OFF;
-  ctx.beginPath();
-  ctx.arc(lightX, baseY + lightSpacing, lightSize * 0.6, 0, Math.PI * 2);
-  ctx.fill();
-  
-  if (yellowOn) {
-    ctx.shadowColor = getRoadColors().TRAFFIC_LIGHT_YELLOW;
-    ctx.shadowBlur = 2;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-  }
-  
-  // Green light (bottom)
-  ctx.fillStyle = greenOn ? getRoadColors().TRAFFIC_LIGHT_GREEN : getRoadColors().TRAFFIC_LIGHT_OFF;
-  ctx.beginPath();
-  ctx.arc(lightX, baseY + lightSpacing * 2, lightSize * 0.6, 0, Math.PI * 2);
-  ctx.fill();
-  
-  if (greenOn) {
-    ctx.shadowColor = getRoadColors().TRAFFIC_LIGHT_GREEN;
-    ctx.shadowBlur = 2;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-  }
-}
-
-/**
- * Draw avenue/highway median with optional plants or barriers
- */
-export function drawMedian(
-  ctx: CanvasRenderingContext2D,
-  startX: number,
-  startY: number,
-  endX: number,
-  endY: number,
-  medianType: 'line' | 'plants' | 'barrier',
-  zoom: number
-): void {
-  const medianWidth = TILE_WIDTH * 0.04;
-  
-  if (medianType === 'line') {
-    // Double yellow line
-    ctx.strokeStyle = getRoadColors().CENTER_LINE;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([]);
-    
-    // Calculate perpendicular offset
-    const dx = endX - startX;
-    const dy = endY - startY;
-    const len = Math.hypot(dx, dy);
-    const perpX = -dy / len * 2;
-    const perpY = dx / len * 2;
-    
-    ctx.beginPath();
-    ctx.moveTo(startX + perpX, startY + perpY);
-    ctx.lineTo(endX + perpX, endY + perpY);
-    ctx.stroke();
-    
-    ctx.beginPath();
-    ctx.moveTo(startX - perpX, startY - perpY);
-    ctx.lineTo(endX - perpX, endY - perpY);
-    ctx.stroke();
-  } else if (medianType === 'plants') {
-    // Raised median with plants
-    ctx.fillStyle = getRoadColors().MEDIAN_CONCRETE;
-    ctx.strokeStyle = getRoadColors().CURB;
-    ctx.lineWidth = 1;
-    
-    // Draw concrete base
-    const dx = endX - startX;
-    const dy = endY - startY;
-    const len = Math.hypot(dx, dy);
-    const perpX = -dy / len * medianWidth;
-    const perpY = dx / len * medianWidth;
-    
-    ctx.beginPath();
-    ctx.moveTo(startX + perpX, startY + perpY);
-    ctx.lineTo(endX + perpX, endY + perpY);
-    ctx.lineTo(endX - perpX, endY - perpY);
-    ctx.lineTo(startX - perpX, startY - perpY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    
-    // Draw plants/trees at intervals
-    if (zoom >= MEDIAN_PLANTS_MIN_ZOOM) {
-      const plantSpacing = 8;
-      const numPlants = Math.floor(len / plantSpacing);
-      
-      ctx.fillStyle = getRoadColors().MEDIAN_PLANTS;
-      for (let i = 1; i < numPlants; i++) {
-        const t = i / numPlants;
-        const px = startX + dx * t;
-        const py = startY + dy * t;
-        
-        // Simple circular bush
-        ctx.beginPath();
-        ctx.arc(px, py - 2, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  } else if (medianType === 'barrier') {
-    // Concrete barrier (for highways)
-    ctx.fillStyle = getRoadColors().MEDIAN_CONCRETE;
-    ctx.strokeStyle = getRoadColors().CURB;
-    ctx.lineWidth = 1;
-    
-    const dx = endX - startX;
-    const dy = endY - startY;
-    const len = Math.hypot(dx, dy);
-    const perpX = -dy / len * medianWidth * 0.6;
-    const perpY = dx / len * medianWidth * 0.6;
-    
-    ctx.beginPath();
-    ctx.moveTo(startX + perpX, startY + perpY);
-    ctx.lineTo(endX + perpX, endY + perpY);
-    ctx.lineTo(endX - perpX, endY - perpY);
-    ctx.lineTo(startX - perpX, startY - perpY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
-}
-
-/**
- * Draw lane markings (white dashed or solid)
- */
-export function drawLaneMarkings(
-  ctx: CanvasRenderingContext2D,
-  startX: number,
-  startY: number,
-  endX: number,
-  endY: number,
-  isSolid: boolean = false
-): void {
-  ctx.strokeStyle = getRoadColors().LANE_MARKING;
-  ctx.lineWidth = 0.8;
-  
-  if (isSolid) {
-    ctx.setLineDash([]);
-  } else {
-    ctx.setLineDash([3, 4]);
-  }
-  
-  ctx.beginPath();
-  ctx.moveTo(startX, startY);
-  ctx.lineTo(endX, endY);
-  ctx.stroke();
-  
-  ctx.setLineDash([]);
-}
-
-/**
- * Draw directional arrow on road surface
- */
-export function drawRoadArrow(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  direction: 'north' | 'south' | 'east' | 'west',
-  zoom: number
-): void {
-  if (zoom < 0.8) return; // Only show when zoomed in
-  
-  ctx.save();
-  ctx.translate(x, y);
-
-  // 箭头初始指向屏幕正上方（-π/2），等距道路轴与屏幕水平线的夹角为
-  // atan2(TILE_HEIGHT, TILE_WIDTH)，按此旋转才能沿车道方向：
-  //   north → 左上，east → 右上，south → 右下，west → 左下。
-  const isoAngle = Math.atan2(TILE_HEIGHT, TILE_WIDTH);
-  const rotations = {
-    north: -(Math.PI / 2 - isoAngle), // Top-left
-    east: Math.PI / 2 - isoAngle,     // Top-right
-    south: Math.PI / 2 + isoAngle,    // Bottom-right
-    west: -(Math.PI / 2 + isoAngle),  // Bottom-left
-  };
-  ctx.rotate(rotations[direction]);
-  
-  // Draw arrow
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
-  ctx.beginPath();
-  ctx.moveTo(0, -5);
-  ctx.lineTo(3, 0);
-  ctx.lineTo(1, 0);
-  ctx.lineTo(1, 5);
-  ctx.lineTo(-1, 5);
-  ctx.lineTo(-1, 0);
-  ctx.lineTo(-3, 0);
-  ctx.closePath();
-  ctx.fill();
-  
-  ctx.restore();
-}
-
-/**
- * Get the expected traffic flow direction for a road tile based on its position in a merged road
+ * Get the expected traffic flow direction for a road tile based on its position in a merged road.
+ *
+ * 与路面箭头使用同一份结果：靠右行驶，每一格车道只允许一个行进方向：
+ *  - NS 路：东侧（positionInMerge 小）向北，西侧向南；
+ *  - EW 路：北侧（positionInMerge 小）向西，南侧向东；
+ *  - 偶数宽度：隔离带画在正中间两格的分界线上，两半各自单向；
+ *  - 奇数宽度：隔离带画在正中间那一格的中线上，正中一格横跨隔离带，两个方向共用（双向）；
+ *  - 单行道永远只有单方向。
  */
 export function getTrafficFlowDirection(
   mergeInfo: MergedRoadInfo
 ): CarDirection[] {
   if (mergeInfo.oneWay && mergeInfo.oneWayDirection) return [mergeInfo.oneWayDirection];
 
-  if (mergeInfo.type === 'single') {
+  if (mergeInfo.type === 'single' || mergeInfo.orientation === 'intersection') {
     // Single roads are bidirectional
     if (mergeInfo.orientation === 'ns') return ['north', 'south'];
     if (mergeInfo.orientation === 'ew') return ['east', 'west'];
     return ['north', 'south', 'east', 'west'];
   }
-  
-  // For merged roads, direction depends on which side of the road
-  if (mergeInfo.orientation === 'ns') {
-    // In NS roads: right side goes north, left side goes south (driving on right)
-    if (mergeInfo.side === 'right') return ['north'];
-    if (mergeInfo.side === 'left') return ['south'];
-    return ['north', 'south']; // Center handles both
-  }
-  
-  if (mergeInfo.orientation === 'ew') {
-    // In EW roads: right side goes east, left side goes west
-    if (mergeInfo.side === 'right') return ['east'];
-    if (mergeInfo.side === 'left') return ['west'];
-    return ['east', 'west'];
-  }
-  
-  return ['north', 'south', 'east', 'west'];
+
+  const width = Math.max(1, mergeInfo.mergeWidth);
+  const pos = mergeInfo.positionInMerge;
+  const half = Math.floor(width / 2);
+  const first: CarDirection = mergeInfo.orientation === 'ns' ? 'north' : 'west';
+  const second: CarDirection = mergeInfo.orientation === 'ns' ? 'south' : 'east';
+  if (width < 2) return [first, second];
+  // 奇数宽度正中格横跨中央分隔带：双向共用
+  if (width % 2 === 1 && pos === half) return [first, second];
+  return [pos < half ? first : second];
 }
 
 // ============================================================================
-// Main Road Drawing Function for Merged Roads
+// Lane Flow Rules（靠右行驶 + 按路面箭头行驶）
 // ============================================================================
 
-/**
- * Draw a merged road segment (avenue or highway)
- */
-export function drawMergedRoadSegment(
-  ctx: CanvasRenderingContext2D,
+/** 一条车道的通行方向约束 */
+export interface LaneFlowInfo {
+  /**
+   * 该格强制行进方向（单行道、并排合并出的林荫大道 / 高速公路某一侧车道，与路面箭头一致）。
+   * null 表示不限制方向：普通单格双向路、桥梁、车行门道、奇数宽道路正中横跨隔离带的那一格。
+   */
+  dir: CarDirection | null;
+  /** 该格是否有横街开口（路口格）：带方向的车道只允许在路口格转弯、并线或掉头 */
+  junction: boolean;
+}
+
+const FREE_LANE_FLOW: LaneFlowInfo = { dir: null, junction: false };
+
+/** 单次寻路 / 单帧更新内复用的车道方向查询（按格缓存，避免反复分析并排道路） */
+export interface LaneFlowLookup {
+  at(x: number, y: number): LaneFlowInfo;
+}
+
+/** 路边车行门道（小区大门 / 道闸 / 地库入口等）：可在门口右进右出，视作路口开口 */
+function isDrivewayAt(grid: Tile[][], gridSize: number, x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
+  return isVehicleGateType(grid[y]?.[x]?.building?.type);
+}
+
+/** 横街开口：垂直于车道走向的两侧是否有“并排伙伴”以外的机动车道（或路边车行门道）接入 */
+function hasCrossOpening(
+  grid: Tile[][],
+  gridSize: number,
   x: number,
   y: number,
-  mergeInfo: MergedRoadInfo,
-  adj: { north: boolean; east: boolean; south: boolean; west: boolean },
-  trafficLightTime: number,
-  zoom: number
-): void {
-  const w = TILE_WIDTH;
-  const h = TILE_HEIGHT;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  
-  // Diamond corner points
-  const topCorner = { x: x + w / 2, y: y };
-  const rightCorner = { x: x + w, y: y + h / 2 };
-  const bottomCorner = { x: x + w / 2, y: y + h };
-  const leftCorner = { x: x, y: y + h / 2 };
-  
-  // Edge midpoints
-  const northEdgeX = x + w * 0.25;
-  const northEdgeY = y + h * 0.25;
-  const eastEdgeX = x + w * 0.75;
-  const eastEdgeY = y + h * 0.25;
-  const southEdgeX = x + w * 0.75;
-  const southEdgeY = y + h * 0.75;
-  const westEdgeX = x + w * 0.25;
-  const westEdgeY = y + h * 0.75;
-  
-  // Road segment width based on type
-  const laneWidth = mergeInfo.type === 'highway' ? ROAD_CONFIG.HIGHWAY_LANE_WIDTH :
-                    mergeInfo.type === 'avenue' ? ROAD_CONFIG.AVENUE_LANE_WIDTH :
-                    ROAD_CONFIG.SINGLE_LANE_WIDTH;
-  const roadW = w * laneWidth * 2;
-  
-  // Draw sidewalks on outer edges only (not between merged road segments)
-  const drawSidewalks = mergeInfo.side === 'left' || mergeInfo.side === 'right' || mergeInfo.side === 'single';
-  
-  if (drawSidewalks) {
-    // Only draw sidewalk on the outer edge of merged roads
-    const sidewalkWidth = w * ROAD_CONFIG.SIDEWALK_WIDTH;
-    ctx.fillStyle = getRoadColors().SIDEWALK;
-    ctx.strokeStyle = getRoadColors().CURB;
-    ctx.lineWidth = 1;
-    
-    if (mergeInfo.orientation === 'ns') {
-      // NS road - draw sidewalks on east/west edges if this is an outer tile
-      if (mergeInfo.side === 'right' && !adj.east) {
-        // East sidewalk (top-right edge)
-        ctx.beginPath();
-        ctx.moveTo(topCorner.x, topCorner.y);
-        ctx.lineTo(rightCorner.x, rightCorner.y);
-        ctx.lineTo(rightCorner.x - sidewalkWidth * 0.707, rightCorner.y + sidewalkWidth * 0.707);
-        ctx.lineTo(topCorner.x - sidewalkWidth * 0.707, topCorner.y + sidewalkWidth * 0.707);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-      if (mergeInfo.side === 'left' && !adj.west) {
-        // West sidewalk (bottom-left edge)
-        ctx.beginPath();
-        ctx.moveTo(bottomCorner.x, bottomCorner.y);
-        ctx.lineTo(leftCorner.x, leftCorner.y);
-        ctx.lineTo(leftCorner.x + sidewalkWidth * 0.707, leftCorner.y - sidewalkWidth * 0.707);
-        ctx.lineTo(bottomCorner.x + sidewalkWidth * 0.707, bottomCorner.y - sidewalkWidth * 0.707);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    } else if (mergeInfo.orientation === 'ew') {
-      // EW road - draw sidewalks on north/south edges if this is an outer tile
-      if (mergeInfo.side === 'left' && !adj.north) {
-        // North sidewalk (top-left edge)
-        ctx.beginPath();
-        ctx.moveTo(leftCorner.x, leftCorner.y);
-        ctx.lineTo(topCorner.x, topCorner.y);
-        ctx.lineTo(topCorner.x + sidewalkWidth * 0.707, topCorner.y + sidewalkWidth * 0.707);
-        ctx.lineTo(leftCorner.x + sidewalkWidth * 0.707, leftCorner.y + sidewalkWidth * 0.707);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-      if (mergeInfo.side === 'right' && !adj.south) {
-        // South sidewalk (bottom-right edge)
-        ctx.beginPath();
-        ctx.moveTo(rightCorner.x, rightCorner.y);
-        ctx.lineTo(bottomCorner.x, bottomCorner.y);
-        ctx.lineTo(bottomCorner.x - sidewalkWidth * 0.707, bottomCorner.y - sidewalkWidth * 0.707);
-        ctx.lineTo(rightCorner.x - sidewalkWidth * 0.707, rightCorner.y - sidewalkWidth * 0.707);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-  }
-  
-  // Draw the main road surface
-  ctx.fillStyle = getRoadColors().ASPHALT;
-  ctx.beginPath();
-  ctx.moveTo(topCorner.x, topCorner.y);
-  ctx.lineTo(rightCorner.x, rightCorner.y);
-  ctx.lineTo(bottomCorner.x, bottomCorner.y);
-  ctx.lineTo(leftCorner.x, leftCorner.y);
-  ctx.closePath();
-  ctx.fill();
-  
-  // Draw lane markings based on road type
-  if (zoom >= LANE_MARKINGS_MEDIAN_MIN_ZOOM) {
-    if (mergeInfo.type !== 'single' && mergeInfo.hasMedian) {
-      // Draw median for avenues/highways
-      if (mergeInfo.side === 'center' || 
-          (mergeInfo.mergeWidth === 2 && mergeInfo.positionInMerge === 0)) {
-        // Draw median on the boundary between lanes
-        if (mergeInfo.orientation === 'ns') {
-          // Median runs NS (perpendicular to tile boundary)
-          // Draw on the east edge if this is the left tile of a pair
-          if (mergeInfo.positionInMerge === Math.floor(mergeInfo.mergeWidth / 2) - 1) {
-            const medianType = mergeInfo.medianType === 'none' ? 'line' : mergeInfo.medianType;
-            drawMedian(ctx, northEdgeX, northEdgeY, southEdgeX, southEdgeY, medianType, zoom);
-          }
-        } else {
-          // Median runs EW
-          if (mergeInfo.positionInMerge === Math.floor(mergeInfo.mergeWidth / 2) - 1) {
-            const medianType = mergeInfo.medianType === 'none' ? 'line' : mergeInfo.medianType;
-            drawMedian(ctx, eastEdgeX, eastEdgeY, westEdgeX, westEdgeY, medianType, zoom);
-          }
-        }
-      }
-    }
-    
-    // Draw direction arrows
-    if (zoom >= DIRECTION_ARROWS_MIN_ZOOM && mergeInfo.type !== 'single') {
-      const flowDirs = getTrafficFlowDirection(mergeInfo);
-      if (flowDirs.length === 1) {
-        drawRoadArrow(ctx, cx, cy, flowDirs[0], zoom);
-      }
-    }
-    
-    // Draw center line for single roads
-    if (mergeInfo.type === 'single') {
-      ctx.strokeStyle = getRoadColors().CENTER_LINE;
-      ctx.lineWidth = 0.8;
-      ctx.setLineDash([1.5, 2]);
-      
-      if (adj.north) {
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(northEdgeX, northEdgeY);
-        ctx.stroke();
-      }
-      if (adj.east) {
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(eastEdgeX, eastEdgeY);
-        ctx.stroke();
-      }
-      if (adj.south) {
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(southEdgeX, southEdgeY);
-        ctx.stroke();
-      }
-      if (adj.west) {
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(westEdgeX, westEdgeY);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-    }
-  }
-  
-  // Draw traffic lights at intersections
-  const connectionCount = [adj.north, adj.east, adj.south, adj.west].filter(Boolean).length;
-  if (connectionCount >= 3 && zoom >= TRAFFIC_LIGHT_MIN_ZOOM) {
-    const lightState = getTrafficLightState(trafficLightTime);
-    
-    // Draw traffic lights at appropriate corners based on which roads exist
-    if (adj.north && adj.east) {
-      drawTrafficLight(ctx, x, y, lightState, 'ne', zoom);
-    }
-    if (adj.north && adj.west) {
-      drawTrafficLight(ctx, x, y, lightState, 'nw', zoom);
-    }
-    if (adj.south && adj.east) {
-      drawTrafficLight(ctx, x, y, lightState, 'se', zoom);
-    }
-    if (adj.south && adj.west) {
-      drawTrafficLight(ctx, x, y, lightState, 'sw', zoom);
-    }
-  }
+  axis: 'ns' | 'ew',
+  partners: MergedRoadInfo['parallelPartners']
+): boolean {
+  const adj = getAdjacentRoads(grid, gridSize, x, y);
+  return axis === 'ns'
+    ? (adj.east && !partners.east) || (adj.west && !partners.west) || isDrivewayAt(grid, gridSize, x, y - 1) || isDrivewayAt(grid, gridSize, x, y + 1)
+    : (adj.north && !partners.north) || (adj.south && !partners.south) || isDrivewayAt(grid, gridSize, x - 1, y) || isDrivewayAt(grid, gridSize, x + 1, y);
 }
 
-// ============================================================================
-// Crosswalk Drawing
-// ============================================================================
+/** 计算单格的车道通行约束（不做缓存，逐格调用请用 createLaneFlowLookup） */
+export function getLaneFlowInfo(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number
+): LaneFlowInfo {
+  if (!grid || x < 0 || y < 0 || x >= gridSize || y >= gridSize) return FREE_LANE_FLOW;
+  const type = grid[y]?.[x]?.building?.type;
+  // 只有普通道路（并排自动合并）与单行道受路面箭头约束；桥梁 / 门道 / 其他显式道路类型保持原有双向通行
+  if (type !== 'road' && type !== 'road_oneway' && !grid[y]?.[x]?.building?.roadDirection) return FREE_LANE_FLOW;
 
-export interface CrosswalkParams {
-  ctx: CanvasRenderingContext2D;
-  x: number;  // Screen x of tile top-left
-  y: number;  // Screen y of tile top-left
-  gridX: number;
-  gridY: number;
-  zoom: number;
-  roadW: number;  // Road width (varies by road type)
-  adj: { north: boolean; east: boolean; south: boolean; west: boolean };
-  /**
-   * 判断某个地块是否为“信号灯路口”。
-   * 只统计机动车道之间的 3+ 连接：自行车道 / 步行街接入或并排经过
-   * 都不算路口，否则沿路修一条自行车道会让每一格都长出斑马线。
-   */
-  isSignalizedIntersectionAt: (gridX: number, gridY: number) => boolean;
+  const merge = analyzeMergedRoad(grid, gridSize, x, y);
+  const axis: 'ns' | 'ew' = merge.orientation === 'ew' ? 'ew' : 'ns';
+  if (merge.oneWay && merge.oneWayDirection) {
+    return {
+      dir: merge.oneWayDirection,
+      junction: hasCrossOpening(grid, gridSize, x, y, axis, merge.parallelPartners),
+    };
+  }
+  if (merge.type === 'single') return FREE_LANE_FLOW;
+  const flow = getTrafficFlowDirection(merge);
+  if (flow.length !== 1) return FREE_LANE_FLOW;
+  return {
+    dir: flow[0],
+    junction: hasCrossOpening(grid, gridSize, x, y, axis, merge.parallelPartners),
+  };
+}
+
+/** 按格缓存的单次查询（寻路 / 车辆逐格更新时复用，路网变化后需重新创建） */
+export function createLaneFlowLookup(grid: Tile[][], gridSize: number): LaneFlowLookup {
+  const memo = new Map<number, LaneFlowInfo>();
+  return {
+    at(x: number, y: number): LaneFlowInfo {
+      if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return FREE_LANE_FLOW;
+      const key = y * gridSize + x;
+      let info = memo.get(key);
+      if (!info) {
+        info = getLaneFlowInfo(grid, gridSize, x, y);
+        memo.set(key, info);
+      }
+      return info;
+    },
+  };
 }
 
 /**
- * Draw crosswalks on tiles adjacent to intersections
- * Stripes run PARALLEL to traffic, spaced ACROSS the road width
+ * 机动车在相邻两格之间移动是否符合车道规则（靠右行驶 + 按路面箭头行驶）：
+ *  - 带方向的车道只能顺着箭头直行，反向（逆行）一律禁止；
+ *  - 垂直方向只允许在路口格（有横街开口）转弯、并线或掉头，路段中间不得横穿中央线；
+ *  - 目标格可通行性（道路 / 桥 / 门道 / 单行道入口）由调用方另行判断。
  */
-export function drawCrosswalks(params: CrosswalkParams): void {
-  const { ctx, x, y, gridX, gridY, zoom, roadW, adj, isSignalizedIntersectionAt } = params;
-  
-  if (zoom < 0.75) return;
-  
-  const northAdj = adj.north && isSignalizedIntersectionAt(gridX - 1, gridY);
-  const eastAdj = adj.east && isSignalizedIntersectionAt(gridX, gridY - 1);
-  const southAdj = adj.south && isSignalizedIntersectionAt(gridX + 1, gridY);
-  const westAdj = adj.west && isSignalizedIntersectionAt(gridX, gridY + 1);
-  
-  if (!northAdj && !eastAdj && !southAdj && !westAdj) return;
-  
-  const w = TILE_WIDTH;
-  const h = TILE_HEIGHT;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  
-  // Tile corner positions
-  const topCorner = { x: cx, y: y };
-  const rightCorner = { x: x + w, y: cy };
-  const bottomCorner = { x: cx, y: y + h };
-  const leftCorner = { x: x, y: cy };
-  
-  // Edge midpoints (where roads connect)
-  const northEdgeX = x + w * 0.25;
-  const northEdgeY = y + h * 0.25;
-  const eastEdgeX = x + w * 0.75;
-  const eastEdgeY = y + h * 0.25;
-  const southEdgeX = x + w * 0.75;
-  const southEdgeY = y + h * 0.75;
-  const westEdgeX = x + w * 0.25;
-  const westEdgeY = y + h * 0.75;
-  
-  // Direction vectors from center to edges
-  const northDx = (northEdgeX - cx) / Math.hypot(northEdgeX - cx, northEdgeY - cy);
-  const northDy = (northEdgeY - cy) / Math.hypot(northEdgeX - cx, northEdgeY - cy);
-  const eastDx = (eastEdgeX - cx) / Math.hypot(eastEdgeX - cx, eastEdgeY - cy);
-  const eastDy = (eastEdgeY - cy) / Math.hypot(eastEdgeX - cx, eastEdgeY - cy);
-  const southDx = (southEdgeX - cx) / Math.hypot(southEdgeX - cx, southEdgeY - cy);
-  const southDy = (southEdgeY - cy) / Math.hypot(southEdgeX - cx, southEdgeY - cy);
-  const westDx = (westEdgeX - cx) / Math.hypot(westEdgeX - cx, westEdgeY - cy);
-  const westDy = (westEdgeY - cy) / Math.hypot(westEdgeX - cx, westEdgeY - cy);
-  
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-  ctx.lineWidth = 0.7;
-  ctx.setLineDash([]);
-  
-  // Tile edge directions for perpendicular spacing
-  const nwDx = topCorner.x - leftCorner.x;
-  const nwDy = topCorner.y - leftCorner.y;
-  const nwLen = Math.hypot(nwDx, nwDy);
-  const neDx = rightCorner.x - topCorner.x;
-  const neDy = rightCorner.y - topCorner.y;
-  const neLen = Math.hypot(neDx, neDy);
-  
-  // Crosswalk parameters
-  const crosswalkPos = 0.85; // Position along road (toward intersection)
-  const stripeLen = roadW * 0.22; // Short stripes parallel to traffic
-  const numStripes = 10;
-  const stripeSpacing = roadW * 0.30;
-  
-  // Helper to draw crosswalk for a road direction
-  const drawCrosswalk = (
-    edgeX: number, edgeY: number,
-    dirDx: number, dirDy: number,  // Direction toward edge (traffic flow)
-    perpDx: number, perpDy: number  // Perpendicular (across road)
-  ) => {
-    // Center of crosswalk
-    const cwX = cx + (edgeX - cx) * crosswalkPos;
-    const cwY = cy + (edgeY - cy) * crosswalkPos;
-    
-    // Draw stripes spaced across the road width
-    for (let i = 0; i < numStripes; i++) {
-      const offset = (i - (numStripes - 1) / 2) * stripeSpacing;
-      const stripeX = cwX + perpDx * offset;
-      const stripeY = cwY + perpDy * offset;
-      
-      // Each stripe runs parallel to traffic direction
-      ctx.beginPath();
-      ctx.moveTo(stripeX - dirDx * stripeLen, stripeY - dirDy * stripeLen);
-      ctx.lineTo(stripeX + dirDx * stripeLen, stripeY + dirDy * stripeLen);
-      ctx.stroke();
+export function allowsLaneMove(from: LaneFlowInfo, dir: CarDirection, to: LaneFlowInfo): boolean {
+  if (from.dir && dir !== from.dir) {
+    if (dir === OPPOSITE_DIRECTION[from.dir]) {
+      if (!from.junction) return false; // 路段中间禁止掉头逆行
+    } else if (!from.junction) {
+      return false; // 路段中间禁止横穿到对向车道 / 拐出车道
     }
-  };
-  
-  // North road - traffic flows along north direction, stripes spaced along NW edge
-  if (northAdj) {
-    drawCrosswalk(northEdgeX, northEdgeY, northDx, northDy, nwDx / nwLen, nwDy / nwLen);
   }
-  // East road
-  if (eastAdj) {
-    drawCrosswalk(eastEdgeX, eastEdgeY, eastDx, eastDy, neDx / neLen, neDy / neLen);
+  if (to.dir) {
+    if (dir === to.dir) return true;
+    if (dir === OPPOSITE_DIRECTION[to.dir]) return false; // 禁止逆向驶入对向车道
+    if (!to.junction) return false; // 只能从路口格并入或横穿
   }
-  // South road
-  if (southAdj) {
-    drawCrosswalk(southEdgeX, southEdgeY, southDx, southDy, nwDx / nwLen, nwDy / nwLen);
-  }
-  // West road
-  if (westAdj) {
-    drawCrosswalk(westEdgeX, westEdgeY, westDx, westDy, neDx / neLen, neDy / neLen);
-  }
+  return true;
 }

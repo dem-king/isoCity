@@ -4,126 +4,86 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { BuildingType, Tool } from '@/types/game';
 import { getSpriteCoords, resolveBuildingArtPack, type SpritePack } from '@/lib/renderConfig';
 import { loadSpriteImage, type SpriteSheet } from './imageLoader';
-import { getBuildingCalibration, getCellCalibration, getExtraSpriteRect } from './spriteCalibration';
-import { isRoadTool, type RoadBuildingType } from '@/lib/roadTypes';
+import { getExtraSpriteRect } from './buildingSprite';
+import { getThumbnailBounds } from './thumbnailBounds';
+import { isElevatedRoadTool } from '@/games/isocity/elevated';
+import { isDrawingRoad, roadKind, type RoadTool } from './roadSketch';
+import { useGame } from '@/context/GameContext';
+import { ROAD_MATERIALS, type RoadPalette } from '@/lib/roadTheme';
+import type { RoadBuildingType } from '@/lib/roadTypes';
+import { getRibbonStyle } from './roadSurface';
 import { isFenceType } from '@/games/isocity/types/decorations';
 import { FenceThumb } from './FenceThumb';
 
-/** 道路工具的等距缩略图（无精灵图，按类型绘制专属配色与标线） */
-const ROAD_GLYPH_PALETTE: Record<RoadBuildingType, { base: string; band: string }> = {
-  road: { base: '#46484c', band: '#5a5d63' },
-  road_oneway: { base: '#46484c', band: '#5a5d63' },
-  highway: { base: '#2c2f34', band: '#4a4e55' },
-  avenue: { base: '#474b50', band: '#5d636a' },
-  road_ramp: { base: '#3c4046', band: '#565a61' },
-  cobblestone_road: { base: '#56764d', band: '#a39a8b' },
-  dirt_road: { base: '#56764d', band: '#a0865f' },
-  bike_lane: { base: '#56764d', band: '#3f8a63' },
-  pedestrian_path: { base: '#56764d', band: '#d2c5a9' },
-  community_road: { base: '#56764d', band: '#555b5e' },
-  community_path: { base: '#56764d', band: '#c9a383' },
-  fire_lane: { base: '#4a4d50', band: '#484c50' },
-  garage_ramp: { base: '#43474c', band: '#3f4348' },
-};
+// 烘焙自近景模型，沿用景观图集的格位。
+const NATURE_THUMBS = '/assets/isocity-packs/nature-thumbs.webp';
 
-function RoadToolGlyph({ tool, size }: { tool: RoadBuildingType; size: number }) {
-  const { base, band } = ROAD_GLYPH_PALETTE[tool];
-  return (
-    <svg aria-hidden="true" className="shrink-0" width={size} height={size} viewBox="0 0 36 36">
-      <polygon points="18,5 33,16 18,27 3,16" fill={base} stroke="rgba(0,0,0,0.35)" strokeWidth="0.8" />
-      <polygon points="7.5,13 28.5,13 28.5,19 7.5,19" fill={band} />
-      {tool === 'road' && (
-        <line x1="10" y1="16" x2="26" y2="16" stroke="#fbbf24" strokeWidth="1" strokeDasharray="2 2" />
-      )}
-      {tool === 'road_oneway' && (
-        <>
-          <line x1="9" y1="16" x2="25" y2="16" stroke="rgba(255,255,255,0.75)" strokeWidth="1" />
-          <path d="M21 13.8 L25.5 16 L21 18.2" fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-        </>
-      )}
-      {tool === 'highway' && (
-        <>
-          <line x1="9" y1="16" x2="27" y2="16" stroke="#cbd5e1" strokeWidth="1.4" />
-          <line x1="9" y1="14.4" x2="27" y2="14.4" stroke="rgba(255,255,255,0.6)" strokeWidth="0.6" strokeDasharray="2 2" />
-          <line x1="9" y1="17.6" x2="27" y2="17.6" stroke="rgba(255,255,255,0.6)" strokeWidth="0.6" strokeDasharray="2 2" />
-        </>
-      )}
-      {tool === 'avenue' && (
-        <>
-          <line x1="9" y1="16" x2="27" y2="16" stroke="#4d8a42" strokeWidth="1.8" />
-          <circle cx="13" cy="16" r="0.9" fill="#6aa65a" />
-          <circle cx="18" cy="16" r="0.9" fill="#6aa65a" />
-          <circle cx="23" cy="16" r="0.9" fill="#6aa65a" />
-        </>
-      )}
-      {tool === 'road_ramp' && (
-        <>
-          {/* 单向匝道：两侧白实线边线 + 同向导向箭头（不再画中央虚线 / 双向箭头） */}
-          <line x1="9" y1="13.9" x2="27" y2="13.9" stroke="rgba(255,255,255,0.72)" strokeWidth="0.7" />
-          <line x1="9" y1="18.1" x2="27" y2="18.1" stroke="rgba(255,255,255,0.72)" strokeWidth="0.7" />
-          <path d="M14 14.5 L17 16 L14 17.5 M19.5 14.5 L22.5 16 L19.5 17.5" fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
-        </>
-      )}
-      {tool === 'cobblestone_road' && (
-        <>
-          <path d="M11 13 V19 M15 13 V19 M19 13 V19 M23 13 V19" stroke="rgba(60,42,26,0.45)" strokeWidth="0.7" />
-          <line x1="8" y1="16" x2="28" y2="16" stroke="rgba(60,42,26,0.35)" strokeWidth="0.6" />
-        </>
-      )}
-      {tool === 'dirt_road' && (
-        <>
-          <line x1="8" y1="14.6" x2="28" y2="14.6" stroke="rgba(78,54,28,0.6)" strokeWidth="1" />
-          <line x1="8" y1="17.4" x2="28" y2="17.4" stroke="rgba(78,54,28,0.6)" strokeWidth="1" />
-        </>
-      )}
-      {tool === 'bike_lane' && (
-        <>
-          <circle cx="14.6" cy="16" r="1.7" fill="none" stroke="#fff" strokeWidth="0.8" />
-          <circle cx="21.4" cy="16" r="1.7" fill="none" stroke="#fff" strokeWidth="0.8" />
-          <path d="M14.6 16 L17.4 13.6 L20.4 13.6 L21.4 16 M17.4 13.6 L18.4 16 L14.6 16" fill="none" stroke="#fff" strokeWidth="0.8" strokeLinecap="round" strokeLinejoin="round" />
-        </>
-      )}
-      {tool === 'pedestrian_path' && (
-        <>
-          <path d="M12 13 V19 M18 13 V19 M24 13 V19" stroke="rgba(120,102,78,0.5)" strokeWidth="0.7" />
-          <circle cx="15" cy="16" r="0.8" fill="rgba(120,102,78,0.6)" />
-          <circle cx="21" cy="16" r="0.8" fill="rgba(120,102,78,0.6)" />
-        </>
-      )}
-      {tool === 'community_road' && (
-        <>
-          <line x1="8" y1="13.6" x2="28" y2="13.6" stroke="rgba(255,255,255,0.65)" strokeWidth="0.6" />
-          <line x1="8" y1="18.4" x2="28" y2="18.4" stroke="rgba(255,255,255,0.65)" strokeWidth="0.6" />
-          <line x1="10" y1="16" x2="26" y2="16" stroke="rgba(255,255,255,0.55)" strokeWidth="0.6" strokeDasharray="1.6 2.2" />
-          <path d="M16 13.8 H20 V18.2 H16 Z" fill="#facc15" />
-          <path d="M17 13.8 L18.6 18.2 M18.6 13.8 L20 18.2" stroke="#23262a" strokeWidth="0.8" />
-        </>
-      )}
-      {tool === 'community_path' && (
-        <>
-          <path d="M11 13.4 V18.6 M15 13.4 V18.6 M19 13.4 V18.6 M23 13.4 V18.6" stroke="rgba(116,84,62,0.45)" strokeWidth="0.6" />
-          <line x1="8" y1="16" x2="28" y2="16" stroke="rgba(116,84,62,0.35)" strokeWidth="0.6" />
-          <circle cx="10.5" cy="11.5" r="1" fill="#f48fb1" />
-          <circle cx="26" cy="20.5" r="1" fill="#ffe082" />
-        </>
-      )}
-      {tool === 'fire_lane' && (
-        <>
-          <line x1="8" y1="13.8" x2="28" y2="13.8" stroke="#facc15" strokeWidth="0.9" />
-          <line x1="8" y1="18.2" x2="28" y2="18.2" stroke="#facc15" strokeWidth="0.9" />
-          <path d="M10 18.2 L14.4 13.8 M16 18.2 L20.4 13.8 M22 18.2 L26.4 13.8 M13.6 13.8 L18 18.2 M19.6 13.8 L24 18.2" stroke="rgba(250,204,21,0.55)" strokeWidth="0.55" />
-          <polygon points="18,14 20,16 18,18 16,16" fill="#facc15" stroke="#26241e" strokeWidth="0.5" />
-        </>
-      )}
-      {tool === 'garage_ramp' && (
-        <>
-          <path d="M9 13.4 H27 V14.6 H9 Z M9 17.4 H27 V18.6 H9 Z" fill="#facc15" />
-          <path d="M11 13.4 L13 14.6 M15 13.4 L17 14.6 M19 13.4 L21 14.6 M23 13.4 L25 14.6 M11 17.4 L13 18.6 M15 17.4 L17 18.6 M19 17.4 L21 18.6 M23 17.4 L25 18.6" stroke="#1e2126" strokeWidth="0.8" />
-          <path d="M14 16 H23 M20.5 14.6 L23 16 L20.5 17.4" fill="none" stroke="#fff" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
-        </>
-      )}
-    </svg>
-  );
+// 图标固定为一小段直路，所有标志都在路段自身的坐标中绘制。
+function roadMarkings(kind: RoadBuildingType, width: number, colors: RoadPalette) {
+  const stripe = (y: number, color: string, weight = 1.4, dash?: string) =>
+    <path d={`M-32 ${y}h64`} stroke={color} strokeWidth={weight} strokeDasharray={dash} />;
+  const pair = (y: number, color: string, weight?: number, dash?: string) =>
+    <>{stripe(-y, color, weight, dash)}{stripe(y, color, weight, dash)}</>;
+  const white = colors.LANE_MARKING;
+  const edges = pair(width / 2 - 1.5, white, 1);
+  const arrow = <path fill={white} d="M-10 -1.5H2V-4L10 0L2 4V1.5H-10Z" />;
+  switch (kind) {
+    case 'road':
+      return <>{edges}{stripe(0, colors.CENTER_LINE, 2, '6 4')}</>;
+    case 'road_oneway':
+    case 'road_ramp':
+      return <>{edges}{arrow}</>;
+    case 'avenue':
+      return <>{edges}{stripe(0, colors.CENTER_LINE, 6)}{stripe(0, colors.MEDIAN_PLANTS, 4)}
+        {stripe(0, '#9bc765', 5, '5 5')}</>;
+    case 'highway':
+      return <>{edges}{pair(7, white, 1.3, '5 4')}{stripe(0, colors.MEDIAN_CONCRETE, 3.5)}</>;
+    case 'community_road':
+      return <>{edges}{stripe(0, white, 1, '3 4')}
+        <path d="M0 -5V5" stroke="#efbf47" strokeWidth="4" strokeDasharray="2 2" /></>;
+    case 'garage_ramp':
+      return <>{pair(5.5, '#eab63b', 2.4, '5 3')}{arrow}</>;
+    case 'fire_lane':
+      return <g stroke="#edbd47" strokeWidth="1.5">
+        {pair(6, '#edbd47')}
+        {[-30, -18, -6, 6, 18].map(x => <path key={x} d={`M${x} -6l12 12m-12 0l12 -12`} />)}
+      </g>;
+    case 'bike_lane':
+      return <g stroke="#ecf2df" strokeWidth="1.2" fill="none">
+        <circle cx="-4" cy="1" r="2.4" /><circle cx="4" cy="1" r="2.4" />
+        <path d="M-4 1L-2 -2H2L4 1M-2 -2L0 1H-4M-23 -2L-20 0L-23 2M18 -2L21 0L18 2" />
+      </g>;
+    case 'dirt_road':
+      return pair(2.6, '#875e38', 2);
+    case 'pedestrian_path':
+    case 'community_path':
+    case 'cobblestone_road':
+      return stripe(0, '#70584288', width, kind === 'pedestrian_path' ? '1 6' : '1 3');
+  }
+}
+
+function RoadToolGlyph({ tool, size }: { tool: RoadTool; size: number }) {
+  const { roadMaterial } = useGame();
+  return useMemo(() => {
+    const elevated = isElevatedRoadTool(tool);
+    const kind = roadKind(tool);
+    const { width, outer, asphalt, sidewalk, curb } = getRibbonStyle(kind, roadMaterial);
+    return (
+      <svg aria-hidden className="shrink-0" width={size} height={size} viewBox="0 0 80 80">
+        {elevated && <>
+          <path fill="#686f76" d="M18 38h9v39h-9zM54 18h9v39h-9z" />
+          <path fill="#abb1b3" d="M18 38h4v39h-4zM54 18h4v39h-4z" />
+        </>}
+        <g transform={`translate(40 ${elevated ? 32 : 40}) rotate(-30)`}>
+          <rect x="-32" y={-outer / 2 + (elevated ? 6 : 3)} width="64" height={outer} fill={elevated ? '#58616c' : '#303b43'} />
+          <rect x="-32" y={-outer / 2} width="64" height={outer} fill={curb} />
+          <rect x="-32" y={1 - outer / 2} width="64" height={outer - 2} fill={sidewalk} />
+          <rect x="-32" y={-width / 2} width="64" height={width} fill={asphalt} />
+          {roadMarkings(kind, width, ROAD_MATERIALS[roadMaterial])}
+        </g>
+      </svg>
+    );
+  }, [tool, size, roadMaterial]);
 }
 
 interface ThumbSource {
@@ -133,9 +93,8 @@ interface ThumbSource {
   col: number;
   row: number;
   main?: { pack: SpritePack; type: BuildingType };
-  /** 附加图集按与地图相同的裁剪框取景。 */
+  /** 附加图集可能含网格线或跨行内容。 */
   extra?: {
-    landmark: boolean;
     insetRatio?: number;
     cropTop?: number;
     cropBottom?: number;
@@ -144,8 +103,6 @@ interface ThumbSource {
 
 /**
  * Resolve a stable thumbnail cell for a tool using the currently selected sprite pack.
- * Construction/abandoned/dense variants are intentionally ignored so the icon always
- * matches the base building artwork.
  */
 function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
   const type = tool as BuildingType;
@@ -190,6 +147,9 @@ function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
     for (const sheet of pack.extraSheets) {
       const cell = sheet.buildings[type];
       if (cell) {
+        if (sheet.id === 'decor-trees') {
+          return { src: NATURE_THUMBS, cols: sheet.cols, rows: sheet.rows, ...cell };
+        }
         const crop = sheet.crops?.[type];
         return {
           src: sheet.src,
@@ -198,7 +158,6 @@ function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
           col: cell.col,
           row: cell.row,
           extra: {
-            landmark: sheet.id.startsWith('landmark-'),
             insetRatio: sheet.insetRatio ?? 0,
             cropTop: crop?.top ?? 0,
             cropBottom: crop?.bottom ?? 0,
@@ -227,8 +186,7 @@ function resolveThumbSource(tool: Tool, style: SpritePack): ThumbSource | null {
 
 /**
  * Small sprite-sheet based icon for a building tool.
- * Uses the same red-background filtering as the game canvas so the icon
- * looks exactly like the building placed on the map.
+ * The pre-rendered nature sheet already has alpha and needs no red keying.
  */
 const SpriteBuildingThumb = React.memo(function SpriteBuildingThumb({
   tool,
@@ -246,7 +204,7 @@ const SpriteBuildingThumb = React.memo(function SpriteBuildingThumb({
     const canvas = canvasRef.current;
     if (!canvas || !source) return;
     let active = true;
-    loadSpriteImage(source.src, true)
+    loadSpriteImage(source.src, source.src !== NATURE_THUMBS)
       .then((sheet) => {
         if (!active) return;
         const pixels = Math.max(1, Math.round(size * (window.devicePixelRatio || 1)));
@@ -263,11 +221,6 @@ const SpriteBuildingThumb = React.memo(function SpriteBuildingThumb({
       active = false;
     };
   }, [source, size]);
-
-  // Road tools have no sprite cell; draw a compact isometric road glyph instead.
-  if (isRoadTool(tool)) {
-    return <RoadToolGlyph tool={tool as RoadBuildingType} size={size} />;
-  }
 
   if (!source) return <span className="w-9 h-9 shrink-0" aria-hidden="true" />;
 
@@ -289,7 +242,7 @@ function getMainThumbRect(sheet: SpriteSheet, main: NonNullable<ThumbSource['mai
 
   // 旧图集住宅上方有邻格碎片，工业时代的底座还会下探近一成格高。
   const sample = { ...rect, sh: Math.min(rect.sh * 1.1, sheet.height - rect.sy) };
-  const box = getBuildingCalibration(pack.src, sample, false);
+  const box = getThumbnailBounds(sheet, sample);
   if (!box) return rect;
 
   // 校准使用降采样图，给轮廓留出抗锯齿边缘。
@@ -299,14 +252,14 @@ function getMainThumbRect(sheet: SpriteSheet, main: NonNullable<ThumbSource['mai
   return { ...rect, sy: rect.sy + top, sh: bottom - top };
 }
 
-/** 按地图实际取图框绘制，避免露出邻格或截断跨行素材。 */
+/** 按图集裁剪，避免露出邻格或截断跨行素材。 */
 function drawThumb(
   ctx: CanvasRenderingContext2D,
   sheet: SpriteSheet,
   source: ThumbSource,
   size: number,
 ) {
-  const { src, cols, rows, col, row, extra } = source;
+  const { cols, rows, col, row, extra } = source;
   if (source.main) {
     const rect = getMainThumbRect(sheet, source.main);
     if (!rect) return;
@@ -326,15 +279,9 @@ function drawThumb(
   const rect = getExtraSpriteRect(sheet.width, sheet.height, geometry);
   const { sx, sy, sw, sh } = rect;
   if (sw <= 0 || sh <= 0) return;
-  const calibration = extra.landmark
-    ? getBuildingCalibration(src, rect, false)
-    : getCellCalibration(src, geometry);
-
-  // 地标的包围盒相对裁剪框，装饰则相对原始单元格。统一换算后居中，主体占 84%。
-  const originX = extra.landmark ? sx : col * Math.floor(sheet.width / cols);
-  const originY = extra.landmark ? sy : row * Math.floor(sheet.height / rows);
-  const left = calibration ? originX + calibration.minX - sx : 0;
-  const top = calibration ? originY + calibration.minY - sy : 0;
+  const calibration = getThumbnailBounds(sheet, rect);
+  const left = calibration?.minX ?? 0;
+  const top = calibration?.minY ?? 0;
   const boxW = calibration ? calibration.maxX - calibration.minX + 1 : sw;
   const boxH = calibration ? calibration.maxY - calibration.minY + 1 : sh;
   const scale = size * 0.84 / Math.max(boxW, boxH);
@@ -355,6 +302,7 @@ export const BuildingThumb = React.memo(function BuildingThumb({
   pack: SpritePack;
   size?: number;
 }) {
+  if (isDrawingRoad(tool)) return <RoadToolGlyph tool={tool} size={size} />;
   if (isFenceType(tool)) {
     return <FenceThumb type={tool} size={size} />;
   }

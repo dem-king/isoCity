@@ -1,0 +1,2379 @@
+{
+  "checks": 592,
+  "rayChecks": 51840,
+  "prototypes": 62,
+  "stats": [
+    {
+      "id": "industrial:factory_small",
+      "type": "factory_small",
+      "label": "小工厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "双烟囱、砖墙和蓝色料箱",
+      "atlas": {
+        "sheet": "normal",
+        "row": 4,
+        "col": 2,
+        "kind": "normal"
+      },
+      "portal": {
+        "u": -0.15,
+        "v": 0.15,
+        "width": 0.207,
+        "height": 0.2,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 3904,
+      "far": 356,
+      "bytes": {
+        "near": 300776,
+        "far": 26704
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.43
+    },
+    {
+      "id": "industrial:factory_medium",
+      "type": "factory_medium",
+      "label": "中型工厂",
+      "size": 2,
+      "grade": "精建",
+      "feature": "高低联跨、储罐与包装车间",
+      "atlas": {
+        "sheet": "normal",
+        "row": 4,
+        "col": 3,
+        "kind": "normal"
+      },
+      "portal": {
+        "u": -0.49000000000000005,
+        "v": 0.55,
+        "width": 0.27,
+        "height": 0.2425,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 9584,
+      "far": 778,
+      "bytes": {
+        "near": 727204,
+        "far": 57874
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.49
+    },
+    {
+      "id": "industrial:warehouse",
+      "type": "warehouse",
+      "label": "仓库",
+      "size": 2,
+      "grade": "精建",
+      "feature": "双跨钢板屋面、出货雨棚和装卸位",
+      "atlas": {
+        "sheet": "normal",
+        "row": 4,
+        "col": 1,
+        "kind": "normal"
+      },
+      "portal": {
+        "u": -0.5,
+        "v": 0.3,
+        "width": 0.315,
+        "height": 0.265,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 4964,
+      "far": 400,
+      "bytes": {
+        "near": 397416,
+        "far": 32148
+      },
+      "access": "步行、发车返仓",
+      "depth": 0.95
+    },
+    {
+      "id": "industrial:brick_workshop",
+      "type": "brick_workshop",
+      "label": "红砖工坊",
+      "size": 1,
+      "grade": "精建",
+      "feature": "砖墙、阶梯顶、独立排烟塔",
+      "atlas": {
+        "sheet": "water1",
+        "row": 2,
+        "col": 0,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.16999999999999998,
+        "v": 0.2665,
+        "width": 0.215,
+        "height": 0.1825,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water1.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 682,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 4428,
+      "far": 390,
+      "bytes": {
+        "near": 347728,
+        "far": 30090
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.51
+    },
+    {
+      "id": "industrial:sawtooth_factory",
+      "type": "sawtooth_factory",
+      "label": "锯齿顶厂房",
+      "size": 2,
+      "grade": "精建",
+      "feature": "四跨北向采光窗、钢桁架和双排烟筒",
+      "atlas": {
+        "sheet": "water1",
+        "row": 2,
+        "col": 1,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.1,
+        "v": 0.35,
+        "width": 0.27999999999999997,
+        "height": 0.26,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water1.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 682,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 9044,
+      "far": 804,
+      "bytes": {
+        "near": 698952,
+        "far": 61064
+      },
+      "access": "步行、到厂装卸",
+      "depth": 1
+    },
+    {
+      "id": "industrial:freight_depot",
+      "type": "freight_depot",
+      "label": "货运仓库",
+      "size": 2,
+      "grade": "精建",
+      "feature": "五个货位、双坡长屋脊和装卸车道",
+      "atlas": {
+        "sheet": "water1",
+        "row": 2,
+        "col": 3,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.7,
+        "v": 0.15,
+        "width": 0.22749999999999998,
+        "height": 0.23349999999999999,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water1.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 682,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 4924,
+      "far": 470,
+      "bytes": {
+        "near": 394068,
+        "far": 37674
+      },
+      "access": "步行、发车返仓",
+      "depth": 0.82
+    },
+    {
+      "id": "industrial:vehicle_workshop",
+      "type": "vehicle_workshop",
+      "label": "车辆维修厂",
+      "size": 2,
+      "grade": "精建",
+      "feature": "双车位、接待窗和检修坪",
+      "atlas": {
+        "sheet": "water1",
+        "row": 3,
+        "col": 3,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.6,
+        "v": 0.15,
+        "width": 0.3125,
+        "height": 0.26749999999999996,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water1.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1023,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 3668,
+      "far": 372,
+      "bytes": {
+        "near": 282192,
+        "far": 29760
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.81
+    },
+    {
+      "id": "industrial:microbrewery",
+      "type": "microbrewery",
+      "label": "精酿工坊",
+      "size": 1,
+      "grade": "精建",
+      "feature": "铜锅、冷凝管、木桶和吊装门",
+      "atlas": {
+        "sheet": "shops",
+        "row": 1,
+        "col": 0,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.159,
+        "v": 0.25,
+        "width": 0.173,
+        "height": 0.155,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_shops.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 360,
+        "sw": 409,
+        "sh": 327
+      },
+      "near": 4956,
+      "far": 612,
+      "bytes": {
+        "near": 347640,
+        "far": 43632
+      },
+      "access": "步行",
+      "depth": 0.56
+    },
+    {
+      "id": "industrial:factory_large",
+      "type": "factory_large",
+      "label": "大型工厂",
+      "size": 3,
+      "grade": "精建",
+      "feature": "储罐群、跨场管廊和五根烟囱",
+      "atlas": {
+        "sheet": "normal",
+        "row": 4,
+        "col": 4,
+        "kind": "normal"
+      },
+      "portal": {
+        "u": -0.15,
+        "v": 0.3,
+        "width": 0.355,
+        "height": 0.32,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 313.72
+      },
+      "near": 13816,
+      "far": 1556,
+      "bytes": {
+        "near": 1017960,
+        "far": 112048
+      },
+      "access": "步行、到厂装卸",
+      "depth": 1.18
+    },
+    {
+      "id": "industrial:industrial_complex",
+      "type": "industrial_complex",
+      "label": "工业园",
+      "size": 2,
+      "grade": "精建",
+      "feature": "双机械臂、储料斗和跨屋风管",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 2,
+        "col": 2,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": 0.15,
+        "v": 0.1,
+        "width": 0.3155,
+        "height": 0.264,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 408,
+        "sy": 340,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 7636,
+      "far": 576,
+      "bytes": {
+        "near": 567516,
+        "far": 43416
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.75
+    },
+    {
+      "id": "industrial:chemical_plant",
+      "type": "chemical_plant",
+      "label": "化工厂",
+      "size": 2,
+      "grade": "精建",
+      "feature": "分馏塔、五罐区、双路管汇和电塔",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 2,
+        "col": 3,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": -0.55,
+        "v": 0.05,
+        "width": 0.23500000000000001,
+        "height": 0.2445,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 612,
+        "sy": 340,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 10892,
+      "far": 1108,
+      "bytes": {
+        "near": 779008,
+        "far": 79760
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.7
+    },
+    {
+      "id": "industrial:pipe_factory",
+      "type": "pipe_factory",
+      "label": "管道加工厂",
+      "size": 2,
+      "grade": "精建",
+      "feature": "高低设备间和三路折返管线",
+      "atlas": {
+        "sheet": "water1",
+        "row": 2,
+        "col": 2,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.1,
+        "v": 0.05,
+        "width": 0.2725,
+        "height": 0.26,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water1.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 682,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 10008,
+      "far": 1036,
+      "bytes": {
+        "near": 751504,
+        "far": 76664
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.68
+    },
+    {
+      "id": "industrial:heavy_factory",
+      "type": "heavy_factory",
+      "label": "重型工厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "折角厂房和钢板龙门吊",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 5,
+        "col": 1,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": -0.27799999999999997,
+        "v": 0.31,
+        "width": 0.1915,
+        "height": 0.2495,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 204,
+        "sy": 850,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 3724,
+      "far": 444,
+      "bytes": {
+        "near": 284600,
+        "far": 32856
+      },
+      "access": "步行",
+      "depth": 0.66
+    },
+    {
+      "id": "industrial:construction_site",
+      "type": "construction_site",
+      "label": "建筑工地",
+      "size": 1,
+      "grade": "精建",
+      "feature": "三层现浇框架、砖墙和塔吊",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 5,
+        "col": 2,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 408,
+        "sy": 850,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 1836,
+      "far": 588,
+      "bytes": {
+        "near": 146880,
+        "far": 47040
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:aircraft_hangar",
+      "type": "aircraft_hangar",
+      "label": "飞机库",
+      "size": 1,
+      "grade": "精建",
+      "feature": "拱券钢壳、宽门和引导线",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 5,
+        "col": 3,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": 0,
+        "v": 0.2,
+        "width": 0.665,
+        "height": 0.269,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 612,
+        "sy": 850,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 2600,
+      "far": 228,
+      "bytes": {
+        "near": 210072,
+        "far": 18684
+      },
+      "access": "步行",
+      "depth": 0.45
+    },
+    {
+      "id": "industrial:grain_silo",
+      "type": "grain_silo",
+      "label": "谷物筒仓",
+      "size": 1,
+      "grade": "精建",
+      "feature": "锥形出粮斗、八柱斜撑和检修梯",
+      "atlas": {
+        "sheet": "farm",
+        "row": 2,
+        "col": 1,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 710,
+        "sw": 409,
+        "sh": 362
+      },
+      "near": 2836,
+      "far": 268,
+      "bytes": {
+        "near": 233836,
+        "far": 19220
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:windmill",
+      "type": "windmill",
+      "label": "风车磨坊",
+      "size": 1,
+      "grade": "精建",
+      "feature": "十角木塔、格栅帆板和贯通门廊",
+      "atlas": {
+        "sheet": "farm",
+        "row": 2,
+        "col": 4,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": 0,
+        "v": 0.178,
+        "width": 0.093,
+        "height": 0.1535,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 710,
+        "sw": 409,
+        "sh": 362
+      },
+      "near": 3272,
+      "far": 636,
+      "bytes": {
+        "near": 253472,
+        "far": 49400
+      },
+      "access": "步行",
+      "depth": 0.38
+    },
+    {
+      "id": "industrial:farm_greenhouse",
+      "type": "farm_greenhouse",
+      "label": "蔬菜温室",
+      "size": 1,
+      "grade": "精建",
+      "feature": "八跨玻璃、上悬通风窗及四排苗床",
+      "atlas": {
+        "sheet": "farm",
+        "row": 3,
+        "col": 4,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": 0,
+        "v": 0.4,
+        "width": 0.1385,
+        "height": 0.1595,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 1072,
+        "sw": 409,
+        "sh": 322
+      },
+      "near": 3050,
+      "far": 1274,
+      "bytes": {
+        "near": 306234,
+        "far": 101994
+      },
+      "access": "步行",
+      "depth": 0.71
+    },
+    {
+      "id": "industrial:farmhouse",
+      "type": "farmhouse",
+      "label": "农家小院",
+      "size": 1,
+      "grade": "精建",
+      "feature": "双老虎窗、白围栏和木廊",
+      "atlas": {
+        "sheet": "farm",
+        "row": 2,
+        "col": 0,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": 0,
+        "v": 0.1815,
+        "width": 0.1155,
+        "height": 0.1515,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 710,
+        "sw": 409,
+        "sh": 362
+      },
+      "near": 3286,
+      "far": 850,
+      "bytes": {
+        "near": 286782,
+        "far": 69702
+      },
+      "access": "步行",
+      "depth": 0.46
+    },
+    {
+      "id": "industrial:corn_field",
+      "type": "corn_field",
+      "label": "玉米田",
+      "size": 1,
+      "grade": "精建",
+      "feature": "七垄卷叶、玉米棒和抽穗",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 0,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 0,
+        "sw": 409,
+        "sh": 360
+      },
+      "near": 10512,
+      "far": 264,
+      "bytes": {
+        "near": 1077168,
+        "far": 21120
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:wheat_field",
+      "type": "wheat_field",
+      "label": "小麦田",
+      "size": 1,
+      "grade": "精建",
+      "feature": "八垄错高麦秆与金色麦穗",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 1,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 0,
+        "sw": 409,
+        "sh": 360
+      },
+      "near": 5868,
+      "far": 300,
+      "bytes": {
+        "near": 576000,
+        "far": 24000
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:sunflower_field",
+      "type": "sunflower_field",
+      "label": "向日葵田",
+      "size": 1,
+      "grade": "精建",
+      "feature": "随行错落的花盘、花瓣和阔叶",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 2,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 0,
+        "sw": 409,
+        "sh": 360
+      },
+      "near": 6300,
+      "far": 876,
+      "bytes": {
+        "near": 715344,
+        "far": 90060
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:pumpkin_patch",
+      "type": "pumpkin_patch",
+      "label": "南瓜地",
+      "size": 1,
+      "grade": "精建",
+      "feature": "蔓叶和分瓣瓜果",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 3,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 0,
+        "sw": 409,
+        "sh": 360
+      },
+      "near": 8232,
+      "far": 632,
+      "bytes": {
+        "near": 947160,
+        "far": 69060
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:tomato_patch",
+      "type": "tomato_patch",
+      "label": "番茄地",
+      "size": 1,
+      "grade": "精建",
+      "feature": "支架、茄株和不同成熟度的挂果",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 4,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 0,
+        "sw": 409,
+        "sh": 360
+      },
+      "near": 7032,
+      "far": 632,
+      "bytes": {
+        "near": 806760,
+        "far": 69060
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:fruit_orchard",
+      "type": "fruit_orchard",
+      "label": "苹果园",
+      "size": 1,
+      "grade": "精建",
+      "feature": "九株果树、分枝和红黄果实",
+      "atlas": {
+        "sheet": "farm",
+        "row": 3,
+        "col": 0,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 1072,
+        "sw": 409,
+        "sh": 322
+      },
+      "near": 4596,
+      "far": 324,
+      "bytes": {
+        "near": 476460,
+        "far": 32580
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:vineyard",
+      "type": "vineyard",
+      "label": "葡萄园",
+      "size": 1,
+      "grade": "精建",
+      "feature": "四行拉丝架、老藤和葡萄串",
+      "atlas": {
+        "sheet": "farm",
+        "row": 3,
+        "col": 1,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 1072,
+        "sw": 409,
+        "sh": 322
+      },
+      "near": 4828,
+      "far": 204,
+      "bytes": {
+        "near": 534240,
+        "far": 16320
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:apiary",
+      "type": "apiary",
+      "label": "养蜂场",
+      "size": 1,
+      "grade": "精建",
+      "feature": "七座木制蜂箱、出入口和花丛",
+      "atlas": {
+        "sheet": "farm",
+        "row": 3,
+        "col": 2,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 1072,
+        "sw": 409,
+        "sh": 322
+      },
+      "near": 4040,
+      "far": 524,
+      "bytes": {
+        "near": 421398,
+        "far": 42438
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:fish_pond",
+      "type": "fish_pond",
+      "label": "养殖鱼塘",
+      "size": 1,
+      "grade": "精建",
+      "feature": "卵石草岸、栈桥和鱼群",
+      "atlas": {
+        "sheet": "farm",
+        "row": 3,
+        "col": 3,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1072,
+        "sw": 409,
+        "sh": 322
+      },
+      "near": 2468,
+      "far": 368,
+      "bytes": {
+        "near": 236956,
+        "far": 37876
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:dairy_barn",
+      "type": "dairy_barn",
+      "label": "奶牛场",
+      "size": 1,
+      "grade": "精建",
+      "feature": "红色折线屋顶、奶牛和储料塔",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 0,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.131,
+        "v": 0.10500000000000001,
+        "width": 0.2145,
+        "height": 0.221,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 360,
+        "sw": 409,
+        "sh": 350
+      },
+      "near": 4562,
+      "far": 822,
+      "bytes": {
+        "near": 394412,
+        "far": 69312
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.46
+    },
+    {
+      "id": "industrial:chicken_coop",
+      "type": "chicken_coop",
+      "label": "养鸡场",
+      "size": 1,
+      "grade": "精建",
+      "feature": "高脚鸡舍、踏板和散养鸡群",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 1,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 360,
+        "sw": 409,
+        "sh": 350
+      },
+      "near": 4106,
+      "far": 1214,
+      "bytes": {
+        "near": 408474,
+        "far": 114954
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:sheep_pasture",
+      "type": "sheep_pasture",
+      "label": "绵羊牧场",
+      "size": 1,
+      "grade": "精建",
+      "feature": "草地围栏及七只绵羊",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 2,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 360,
+        "sw": 409,
+        "sh": 350
+      },
+      "near": 3780,
+      "far": 760,
+      "bytes": {
+        "near": 388980,
+        "far": 71160
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:pig_pen",
+      "type": "pig_pen",
+      "label": "养猪场",
+      "size": 1,
+      "grade": "精建",
+      "feature": "双间猪舍和饲料槽",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 3,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 360,
+        "sw": 409,
+        "sh": 350
+      },
+      "near": 2836,
+      "far": 854,
+      "bytes": {
+        "near": 284748,
+        "far": 77274
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:horse_stable",
+      "type": "horse_stable",
+      "label": "马厩",
+      "size": 1,
+      "grade": "精建",
+      "feature": "转角马舍、分栏和围场",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 4,
+        "kind": "extra"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 360,
+        "sw": 409,
+        "sh": 350
+      },
+      "near": 2152,
+      "far": 696,
+      "bytes": {
+        "near": 197616,
+        "far": 58788
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:hay_barn",
+      "type": "hay_barn",
+      "label": "干草仓",
+      "size": 1,
+      "grade": "精建",
+      "feature": "木制折顶谷仓和捆扎草卷",
+      "atlas": {
+        "sheet": "farm",
+        "row": 2,
+        "col": 2,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.078,
+        "v": 0.20800000000000002,
+        "width": 0.2625,
+        "height": 0.244,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 710,
+        "sw": 409,
+        "sh": 362
+      },
+      "near": 2810,
+      "far": 378,
+      "bytes": {
+        "near": 219398,
+        "far": 27502
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.55
+    },
+    {
+      "id": "industrial:tractor_shed",
+      "type": "tractor_shed",
+      "label": "农机库",
+      "size": 1,
+      "grade": "精建",
+      "feature": "双坡钢屋面、侧棚和农机车位",
+      "atlas": {
+        "sheet": "farm",
+        "row": 2,
+        "col": 3,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.1405,
+        "v": 0.020999999999999998,
+        "width": 0.3265,
+        "height": 0.24300000000000002,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 710,
+        "sw": 409,
+        "sh": 362
+      },
+      "near": 2008,
+      "far": 282,
+      "bytes": {
+        "near": 168188,
+        "far": 21746
+      },
+      "access": "步行、发车返仓",
+      "depth": 0.32
+    },
+    {
+      "id": "industrial:dairy_plant",
+      "type": "dairy_plant",
+      "label": "乳品加工厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "高低双列储奶罐和回奶管",
+      "atlas": {
+        "sheet": "farm",
+        "row": 4,
+        "col": 0,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.159,
+        "v": 0.08299999999999999,
+        "width": 0.177,
+        "height": 0.1805,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 1394,
+        "sw": 409,
+        "sh": 318
+      },
+      "near": 4952,
+      "far": 520,
+      "bytes": {
+        "near": 357384,
+        "far": 38048
+      },
+      "access": "步行",
+      "depth": 0.35
+    },
+    {
+      "id": "industrial:watermill",
+      "type": "watermill",
+      "label": "水车磨坊",
+      "size": 1,
+      "grade": "精建",
+      "feature": "水渠、辐条木轮和风帆",
+      "atlas": {
+        "sheet": "farm",
+        "row": 4,
+        "col": 1,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.1305,
+        "v": 0.264,
+        "width": 0.1295,
+        "height": 0.1615,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 1394,
+        "sw": 409,
+        "sh": 318
+      },
+      "near": 3372,
+      "far": 946,
+      "bytes": {
+        "near": 279528,
+        "far": 76494
+      },
+      "access": "步行",
+      "depth": 0.56
+    },
+    {
+      "id": "industrial:smokehouse",
+      "type": "smokehouse",
+      "label": "熏制小屋",
+      "size": 1,
+      "grade": "精建",
+      "feature": "熏烟管、木料堆和排风窗",
+      "atlas": {
+        "sheet": "farm",
+        "row": 4,
+        "col": 2,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": 0,
+        "v": 0.24100000000000002,
+        "width": 0.1565,
+        "height": 0.174,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 1394,
+        "sw": 409,
+        "sh": 318
+      },
+      "near": 3516,
+      "far": 526,
+      "bytes": {
+        "near": 247684,
+        "far": 37714
+      },
+      "access": "步行",
+      "depth": 0.53
+    },
+    {
+      "id": "industrial:feed_mill",
+      "type": "feed_mill",
+      "label": "饲料加工站",
+      "size": 1,
+      "grade": "精建",
+      "feature": "红色主厂、附房与双料塔",
+      "atlas": {
+        "sheet": "farm",
+        "row": 4,
+        "col": 3,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.1785,
+        "v": 0.20950000000000002,
+        "width": 0.2435,
+        "height": 0.2185,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1394,
+        "sw": 409,
+        "sh": 318
+      },
+      "near": 5564,
+      "far": 650,
+      "bytes": {
+        "near": 390952,
+        "far": 46746
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.56
+    },
+    {
+      "id": "industrial:farmers_market",
+      "type": "farmers_market",
+      "label": "农夫市集",
+      "size": 1,
+      "grade": "精建",
+      "feature": "三面条纹遮阳篷和果蔬展台",
+      "atlas": {
+        "sheet": "farm",
+        "row": 4,
+        "col": 4,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": 0,
+        "v": 0.1705,
+        "width": 0.1275,
+        "height": 0.16499999999999998,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 1394,
+        "sw": 409,
+        "sh": 318
+      },
+      "near": 4624,
+      "far": 1272,
+      "bytes": {
+        "near": 466860,
+        "far": 115080
+      },
+      "access": "步行",
+      "depth": 0.49
+    },
+    {
+      "id": "industrial:farm_winery",
+      "type": "farm_winery",
+      "label": "乡村酒坊",
+      "size": 1,
+      "grade": "精建",
+      "feature": "木质酿造间、三罐与橡木桶",
+      "atlas": {
+        "sheet": "shops",
+        "row": 5,
+        "col": 3,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.1335,
+        "v": 0.275,
+        "width": 0.24100000000000002,
+        "height": 0.20600000000000002,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_shops.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1709,
+        "sw": 409,
+        "sh": 339
+      },
+      "near": 5404,
+      "far": 574,
+      "bytes": {
+        "near": 388808,
+        "far": 41554
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.6
+    },
+    {
+      "id": "industrial:eco_factory",
+      "type": "eco_factory",
+      "label": "环保工厂",
+      "size": 2,
+      "grade": "精建",
+      "feature": "绿色发酵塔、藻池和太阳能板",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 2,
+        "col": 4,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 816,
+        "sy": 340,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 8552,
+      "far": 1008,
+      "bytes": {
+        "near": 617264,
+        "far": 69984
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:water_tower",
+      "type": "water_tower",
+      "label": "木制水塔",
+      "size": 1,
+      "grade": "精建",
+      "feature": "箍桶、外爬梯和交叉支架",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 0,
+        "col": 0,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 0,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 1980,
+      "far": 464,
+      "bytes": {
+        "near": 149076,
+        "far": 34012
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:nuclear_plant",
+      "type": "nuclear_plant",
+      "label": "核电站",
+      "size": 18,
+      "grade": "精建",
+      "feature": "蓝色安全壳、双穹顶和架空连廊",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 1,
+        "col": 3,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": 0.536,
+        "v": 0.7165,
+        "width": 0.185,
+        "height": 0.1905,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 612,
+        "sy": 170,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 10932,
+      "far": 2692,
+      "bytes": {
+        "near": 785316,
+        "far": 197304
+      },
+      "access": "步行",
+      "depth": 0.34
+    },
+    {
+      "id": "industrial:recycling_center",
+      "type": "recycling_center",
+      "label": "回收中心",
+      "size": 1,
+      "grade": "精建",
+      "feature": "双回收箱、斜输送机和料井",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 2,
+        "col": 0,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 340,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 2832,
+      "far": 408,
+      "bytes": {
+        "near": 246540,
+        "far": 32640
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:logistics_center",
+      "type": "logistics_center",
+      "label": "物流中心",
+      "size": 1,
+      "grade": "精建",
+      "feature": "货棚、卷帘装卸位和集装箱",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 2,
+        "col": 1,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": -0.24,
+        "v": 0.06899999999999999,
+        "width": 0.22799999999999998,
+        "height": 0.24,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 204,
+        "sy": 340,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 1548,
+      "far": 324,
+      "bytes": {
+        "near": 123840,
+        "far": 25920
+      },
+      "access": "步行、发车返仓",
+      "depth": 0.38
+    },
+    {
+      "id": "industrial:sewage_treatment",
+      "type": "sewage_treatment",
+      "label": "污水处理厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "单圆池、消化罐和独立泵房",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 3,
+        "col": 0,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": 0.2785,
+        "v": -0.05,
+        "width": 0.1255,
+        "height": 0.1595,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 510,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 3116,
+      "far": 408,
+      "bytes": {
+        "near": 248688,
+        "far": 29976
+      },
+      "access": "步行",
+      "depth": 0.29
+    },
+    {
+      "id": "industrial:water_treatment",
+      "type": "water_treatment",
+      "label": "净水厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "沉淀池、双滤池和净水泵房",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 3,
+        "col": 1,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": 0.3805,
+        "v": -0.15,
+        "width": 0.0995,
+        "height": 0.151,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 204,
+        "sy": 510,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 2964,
+      "far": 612,
+      "bytes": {
+        "near": 225132,
+        "far": 46296
+      },
+      "access": "步行",
+      "depth": 0.23
+    },
+    {
+      "id": "industrial:water_recycling",
+      "type": "water_recycling",
+      "label": "中水厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "五级回用池、双贮罐和过滤槽",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 3,
+        "col": 2,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 408,
+        "sy": 510,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 6900,
+      "far": 1080,
+      "bytes": {
+        "near": 503604,
+        "far": 75744
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:green_energy_plant",
+      "type": "green_energy_plant",
+      "label": "清洁能源厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "绿色生物塔、反应池与换热管",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 3,
+        "col": 3,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 612,
+        "sy": 510,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 5900,
+      "far": 732,
+      "bytes": {
+        "near": 421976,
+        "far": 53232
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:desalination_plant",
+      "type": "desalination_plant",
+      "label": "海水淡化厂",
+      "size": 1,
+      "grade": "精建",
+      "feature": "双高罐、调节池和六支膜管",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 3,
+        "col": 4,
+        "kind": "infrastructure"
+      },
+      "portal": {
+        "u": 0,
+        "v": -0.026000000000000002,
+        "width": 0.1295,
+        "height": 0.155,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 816,
+        "sy": 510,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 6240,
+      "far": 740,
+      "bytes": {
+        "near": 467380,
+        "far": 54760
+      },
+      "access": "步行",
+      "depth": 0.33
+    },
+    {
+      "id": "industrial:waste_transfer_station",
+      "type": "waste_transfer_station",
+      "label": "垃圾分拣转运中心",
+      "size": 2,
+      "grade": "精建",
+      "feature": "交错输送带、分拣仓和卸料车",
+      "atlas": {
+        "sheet": "water1",
+        "row": 5,
+        "col": 3,
+        "kind": "extra"
+      },
+      "portal": {
+        "u": -0.55,
+        "v": -0.15,
+        "width": 0.2905,
+        "height": 0.2565,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water1.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1705,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 8136,
+      "far": 876,
+      "bytes": {
+        "near": 672340,
+        "far": 69192
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.54
+    },
+    {
+      "id": "industrial:factory_large:dense0",
+      "type": "factory_large",
+      "label": "炼油罐区",
+      "size": 3,
+      "grade": "精建",
+      "feature": "四联罐和回流管",
+      "atlas": {
+        "sheet": "dense",
+        "row": 4,
+        "col": 0,
+        "kind": "dense"
+      },
+      "path": "/assets/sprites_red_water_new_dense.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 323.95
+      },
+      "near": 14864,
+      "far": 1592,
+      "bytes": {
+        "near": 1074124,
+        "far": 112264
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_large:dense2",
+      "type": "factory_large",
+      "label": "联合动力厂",
+      "size": 3,
+      "grade": "精建",
+      "feature": "长跨厂房与出车间",
+      "atlas": {
+        "sheet": "dense",
+        "row": 4,
+        "col": 2,
+        "kind": "dense"
+      },
+      "portal": {
+        "u": -0.15,
+        "v": 0.3,
+        "width": 0.355,
+        "height": 0.32,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_dense.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 323.95
+      },
+      "near": 13952,
+      "far": 1552,
+      "bytes": {
+        "near": 1031356,
+        "far": 111728
+      },
+      "access": "步行、到厂装卸",
+      "depth": 1.18
+    },
+    {
+      "id": "industrial:factory_large:dense4",
+      "type": "factory_large",
+      "label": "蓝顶重工园",
+      "size": 3,
+      "grade": "精建",
+      "feature": "锯齿顶与仓储车队",
+      "atlas": {
+        "sheet": "dense",
+        "row": 4,
+        "col": 4,
+        "kind": "dense"
+      },
+      "portal": {
+        "u": -0.15,
+        "v": 0.3,
+        "width": 0.355,
+        "height": 0.32,
+        "lift": 0.011
+      },
+      "path": "/assets/sprites_red_water_new_dense.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 1381.05,
+        "sw": 409,
+        "sh": 323.95
+      },
+      "near": 15552,
+      "far": 1466,
+      "bytes": {
+        "near": 1199760,
+        "far": 108326
+      },
+      "access": "步行、到厂装卸",
+      "depth": 1.18
+    },
+    {
+      "id": "industrial:water_tower:level2",
+      "type": "water_tower",
+      "label": "钢制高架水塔",
+      "size": 1,
+      "grade": "精建",
+      "feature": "钢罐与底部弯管",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 0,
+        "col": 1,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 204,
+        "sy": 0,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 2312,
+      "far": 336,
+      "bytes": {
+        "near": 173564,
+        "far": 25548
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:water_tower:level3",
+      "type": "water_tower",
+      "label": "砖砌水塔",
+      "size": 1,
+      "grade": "精建",
+      "feature": "红砖塔芯和旁通管",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 0,
+        "col": 2,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 408,
+        "sy": 0,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 2864,
+      "far": 452,
+      "bytes": {
+        "near": 216836,
+        "far": 34384
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:water_tower:level4",
+      "type": "water_tower",
+      "label": "观测水塔",
+      "size": 1,
+      "grade": "精建",
+      "feature": "环廊与太阳能顶",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 0,
+        "col": 3,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 612,
+        "sy": 0,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 1812,
+      "far": 208,
+      "bytes": {
+        "near": 135340,
+        "far": 14420
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:water_tower:level5",
+      "type": "water_tower",
+      "label": "水务控制中心",
+      "size": 1,
+      "grade": "精建",
+      "feature": "玻璃塔和双侧水池",
+      "atlas": {
+        "sheet": "infrastructure",
+        "row": 0,
+        "col": 4,
+        "kind": "infrastructure"
+      },
+      "path": "/assets/sprites_red_water_new_services-2.webp",
+      "crop": {
+        "sx": 816,
+        "sy": 0,
+        "sw": 204,
+        "sh": 170
+      },
+      "near": 4328,
+      "far": 576,
+      "bytes": {
+        "near": 304504,
+        "far": 40752
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm00",
+      "type": "factory_small",
+      "label": "玉米田",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:corn_field",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 0,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:corn_field",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 0,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 10512,
+      "far": 264,
+      "bytes": {
+        "near": 1077168,
+        "far": 21120
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm01",
+      "type": "factory_small",
+      "label": "小麦田",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:wheat_field",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 1,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:wheat_field",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 0,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 5868,
+      "far": 300,
+      "bytes": {
+        "near": 576000,
+        "far": 24000
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm02",
+      "type": "factory_small",
+      "label": "向日葵田",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:sunflower_field",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 2,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:sunflower_field",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 0,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 6300,
+      "far": 876,
+      "bytes": {
+        "near": 715344,
+        "far": 90060
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm03",
+      "type": "factory_small",
+      "label": "南瓜地",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:pumpkin_patch",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 3,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:pumpkin_patch",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 0,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 8232,
+      "far": 632,
+      "bytes": {
+        "near": 947160,
+        "far": 69060
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm04",
+      "type": "factory_small",
+      "label": "番茄地",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:tomato_patch",
+      "atlas": {
+        "sheet": "farm",
+        "row": 0,
+        "col": 4,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:tomato_patch",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 0,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 7032,
+      "far": 632,
+      "bytes": {
+        "near": 806760,
+        "far": 69060
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm10",
+      "type": "factory_small",
+      "label": "奶牛场",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:dairy_barn",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 0,
+        "kind": "farm"
+      },
+      "portal": {
+        "u": -0.131,
+        "v": 0.10500000000000001,
+        "width": 0.2145,
+        "height": 0.221,
+        "lift": 0.011
+      },
+      "reuseOf": "industrial:dairy_barn",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 341,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 4562,
+      "far": 822,
+      "bytes": {
+        "near": 394412,
+        "far": 69312
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.46
+    },
+    {
+      "id": "industrial:factory_small:farm11",
+      "type": "factory_small",
+      "label": "养鸡场",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:chicken_coop",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 1,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:chicken_coop",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 341,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 4106,
+      "far": 1214,
+      "bytes": {
+        "near": 408474,
+        "far": 114954
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm12",
+      "type": "factory_small",
+      "label": "绵羊牧场",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:sheep_pasture",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 2,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:sheep_pasture",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 341,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 3780,
+      "far": 760,
+      "bytes": {
+        "near": 388980,
+        "far": 71160
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm13",
+      "type": "factory_small",
+      "label": "养猪场",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:pig_pen",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 3,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:pig_pen",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 341,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 2836,
+      "far": 854,
+      "bytes": {
+        "near": 284748,
+        "far": 77274
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm14",
+      "type": "factory_small",
+      "label": "马厩",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:horse_stable",
+      "atlas": {
+        "sheet": "farm",
+        "row": 1,
+        "col": 4,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:horse_stable",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 341,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 2152,
+      "far": 696,
+      "bytes": {
+        "near": 197616,
+        "far": 58788
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm50",
+      "type": "factory_small",
+      "label": "红色拖拉机",
+      "size": 1,
+      "grade": "基础",
+      "feature": "小工厂位置变体 · 红色拖拉机",
+      "atlas": {
+        "sheet": "farm",
+        "row": 5,
+        "col": 0,
+        "kind": "farm"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 0,
+        "sy": 1705,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 784,
+      "far": 344,
+      "bytes": {
+        "near": 53100,
+        "far": 26188
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm51",
+      "type": "factory_small",
+      "label": "联合收割机",
+      "size": 1,
+      "grade": "基础",
+      "feature": "小工厂位置变体 · 联合收割机",
+      "atlas": {
+        "sheet": "farm",
+        "row": 5,
+        "col": 1,
+        "kind": "farm"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 409,
+        "sy": 1705,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 1128,
+      "far": 536,
+      "bytes": {
+        "near": 76180,
+        "far": 41104
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm52",
+      "type": "factory_small",
+      "label": "农用翻斗车",
+      "size": 1,
+      "grade": "基础",
+      "feature": "小工厂位置变体 · 农用翻斗车",
+      "atlas": {
+        "sheet": "farm",
+        "row": 5,
+        "col": 2,
+        "kind": "farm"
+      },
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 818,
+        "sy": 1705,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 712,
+      "far": 228,
+      "bytes": {
+        "near": 48080,
+        "far": 17352
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm53",
+      "type": "factory_small",
+      "label": "农用水塔",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:water_tower:level2",
+      "atlas": {
+        "sheet": "farm",
+        "row": 5,
+        "col": 3,
+        "kind": "farm"
+      },
+      "reuseOf": "industrial:water_tower:level2",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1227,
+        "sy": 1705,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 2312,
+      "far": 336,
+      "bytes": {
+        "near": 173564,
+        "far": 25548
+      },
+      "access": "无门洞"
+    },
+    {
+      "id": "industrial:factory_small:farm54",
+      "type": "factory_small",
+      "label": "农机棚",
+      "size": 1,
+      "grade": "复用",
+      "feature": "复用 industrial:tractor_shed",
+      "atlas": {
+        "sheet": "farm",
+        "row": 5,
+        "col": 4,
+        "kind": "farm"
+      },
+      "portal": {
+        "u": -0.1405,
+        "v": 0.020999999999999998,
+        "width": 0.3265,
+        "height": 0.24300000000000002,
+        "lift": 0.011
+      },
+      "reuseOf": "industrial:tractor_shed",
+      "path": "/assets/sprites_red_water_new_farm.webp",
+      "crop": {
+        "sx": 1636,
+        "sy": 1705,
+        "sw": 409,
+        "sh": 341
+      },
+      "near": 2008,
+      "far": 282,
+      "bytes": {
+        "near": 168188,
+        "far": 21746
+      },
+      "access": "步行、到厂装卸",
+      "depth": 0.32
+    }
+  ]
+}

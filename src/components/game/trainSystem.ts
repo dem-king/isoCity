@@ -1,160 +1,35 @@
 /**
- * Train System - Manages train spawning, movement, and rendering
- * Supports multi-carriage trains (passenger and freight)
+ * Train System - 按「轨道线路」循环运行的列车系统
+ *
+ * 列车不再在轨道上随机游走：
+ *  - 线路来自 transit/railLines.ts 的规划结果（普铁 / 高铁 / 地铁各自的环线或往返线）；
+ *  - 每列车属于一条线路（lineId），沿线路的循环路径 route 按站序行驶；
+ *  - 到 pathIndex 命中 routeStops 的站区自动停靠（终点站折返停站更久），乘客由城市生活调度器
+ *    安排「候车 → 上车 → 到站下车」；
+ *  - 普铁为客货混跑（同一线路上客车 / 货车交替发车），高铁为动车组，地铁为独立的地下制式；
+ *  - 配车数随线路长度与时段需求系数（早晚高峰加密、深夜减班）变化，班次按站序错峰发车。
  */
 
-import { Tile } from '@/types/game';
-import { Train, TrainCarriage, CarriageType, TrainType, CarDirection, TILE_WIDTH, TILE_HEIGHT, TrainSmokeParticle } from './types';
-import {
-  DIRECTION_META,
-  OPPOSITE_DIRECTION,
-  TRAIN_SMOKE_PARTICLE_MAX_AGE,
-  TRAIN_SMOKE_SPAWN_INTERVAL,
-  TRAIN_SMOKE_SPAWN_INTERVAL_MOBILE,
-  TRAIN_SMOKE_DRIFT_SPEED,
-  TRAIN_SMOKE_RISE_SPEED,
-  TRAIN_SMOKE_BASE_OPACITY,
-  TRAIN_SMOKE_PARTICLE_SIZE_MIN,
-  TRAIN_SMOKE_PARTICLE_SIZE_MAX,
-  TRAIN_SMOKE_PARTICLE_GROWTH,
-  TRAIN_SMOKE_MAX_PARTICLES,
-  TRAIN_SMOKE_MAX_PARTICLES_MOBILE,
-} from './constants';
+import type { Tile } from '@/types/game';
+import { ROAD_DIRECTION_OFFSETS } from '@/lib/roadTypes';
+import { alongRoute, spacing } from './rollingStock';
+import type { Train, TrainCarriage, CarriageType, TrainType, CarDirection } from './types';
 import {
   isRailTile,
   isRailStationTile,
-  getRailDirectionOptions,
-  getAdjacentRail,
-  getTrackType,
-  getTrackSide,
-  findRailStations,
   countRailTiles,
-  findPathOnRails,
   LOCOMOTIVE_COLORS,
   FREIGHT_COLORS,
   PASSENGER_COLORS,
-  TRACK_SEPARATION_RATIO,
-  TrackType,
   type RailNetwork,
 } from './railSystem';
-import { gridToScreen } from './utils';
 import {
-  drawLocomotiveHeadlight,
-  drawTrainCarSprite,
-  LOCOMOTIVE_STACK_X,
-} from './sprites/trainSprites';
-
-// ============================================================================
-// Curve Interpolation Helpers
-// ============================================================================
-
-/** Isometric axis directions (normalized) */
-const ISO_NS = { x: 0.894427, y: 0.447214 };
-const ISO_EW = { x: -0.894427, y: 0.447214 };
-
-/** Get curve endpoints and control point for a curve track type */
-function getCurveGeometry(
-  trackType: TrackType,
-  screenX: number,
-  screenY: number
-): { 
-  from: { x: number; y: number }; 
-  to: { x: number; y: number }; 
-  control: { x: number; y: number }; 
-} | null {
-  const w = TILE_WIDTH;
-  const h = TILE_HEIGHT;
-  const cx = screenX + w / 2;
-  const cy = screenY + h / 2;
-
-  // Edge midpoints (tile corners in isometric view)
-  const northEdge = { x: screenX + w * 0.25, y: screenY + h * 0.25 };
-  const eastEdge = { x: screenX + w * 0.75, y: screenY + h * 0.25 };
-  const southEdge = { x: screenX + w * 0.75, y: screenY + h * 0.75 };
-  const westEdge = { x: screenX + w * 0.25, y: screenY + h * 0.75 };
-  const center = { x: cx, y: cy };
-
-  switch (trackType) {
-    case 'curve_ne':
-      return { from: northEdge, to: eastEdge, control: center };
-    case 'curve_nw':
-      return { from: northEdge, to: westEdge, control: center };
-    case 'curve_se':
-      return { from: southEdge, to: eastEdge, control: center };
-    case 'curve_sw':
-      return { from: southEdge, to: westEdge, control: center };
-    default:
-      return null;
-  }
-}
-
-/** 
- * Determine curve traversal info based on the exit direction (where train is heading).
- * The carriage.direction is the EXIT direction - where the train will leave the tile.
- * We compute the entry direction based on which edges the curve connects.
- */
-function getCurveTraversalDirection(
-  trackType: TrackType,
-  exitDirection: CarDirection
-): { entryT: number; exitT: number; entryDirection: CarDirection } | null {
-  // exitDirection = where the train is HEADING (the direction stored in carriage.direction)
-  // entryDirection = where the train CAME FROM (the opposite edge of the curve)
-  
-  switch (trackType) {
-    case 'curve_ne':
-      // Curve connects north and east edges
-      // If heading north, entered from east; if heading east, entered from north
-      if (exitDirection === 'north') return { entryT: 1, exitT: 0, entryDirection: 'west' }; // Came from east edge (was heading west before turn)
-      if (exitDirection === 'east') return { entryT: 0, exitT: 1, entryDirection: 'south' }; // Came from north edge (was heading south before turn)
-      break;
-    case 'curve_nw':
-      // Curve connects north and west edges
-      if (exitDirection === 'north') return { entryT: 1, exitT: 0, entryDirection: 'east' }; // Came from west edge (was heading east before turn)
-      if (exitDirection === 'west') return { entryT: 0, exitT: 1, entryDirection: 'south' }; // Came from north edge (was heading south before turn)
-      break;
-    case 'curve_se':
-      // Curve connects south and east edges
-      if (exitDirection === 'south') return { entryT: 1, exitT: 0, entryDirection: 'west' }; // Came from east edge (was heading west before turn)
-      if (exitDirection === 'east') return { entryT: 0, exitT: 1, entryDirection: 'north' }; // Came from south edge (was heading north before turn)
-      break;
-    case 'curve_sw':
-      // Curve connects south and west edges
-      if (exitDirection === 'south') return { entryT: 1, exitT: 0, entryDirection: 'east' }; // Came from west edge (was heading east before turn)
-      if (exitDirection === 'west') return { entryT: 0, exitT: 1, entryDirection: 'north' }; // Came from south edge (was heading north before turn)
-      break;
-  }
-  return null;
-}
-
-/** Calculate position and angle on a quadratic bezier curve */
-function bezierPositionAndAngle(
-  from: { x: number; y: number },
-  control: { x: number; y: number },
-  to: { x: number; y: number },
-  t: number,
-  reverseDirection: boolean = false
-): { x: number; y: number; angle: number } {
-  const u = 1 - t;
-  
-  // Position on bezier curve
-  const x = u * u * from.x + 2 * u * t * control.x + t * t * to.x;
-  const y = u * u * from.y + 2 * u * t * control.y + t * t * to.y;
-  
-  // Derivative (tangent direction) at t
-  let dx = 2 * u * (control.x - from.x) + 2 * t * (to.x - control.x);
-  let dy = 2 * u * (control.y - from.y) + 2 * t * (to.y - control.y);
-  
-  // If traversing the curve in reverse (from high t to low t), flip the tangent
-  if (reverseDirection) {
-    dx = -dx;
-    dy = -dy;
-  }
-  
-  // Angle from tangent
-  const angle = Math.atan2(dy, dx);
-  
-  return { x, y, angle };
-}
+  planRailLines,
+  railLineFleet,
+  type RailLine,
+  type RailLineKind,
+  type RailPlan,
+} from '@/games/isocity/transit/railLines';
 
 // ============================================================================
 // Constants
@@ -163,22 +38,27 @@ function bezierPositionAndAngle(
 /** Minimum rail tiles required to spawn trains */
 export const MIN_RAIL_TILES_FOR_TRAINS = 6;
 
-/** Maximum trains per rail network size */
-export const TRAINS_PER_RAIL_TILES = 6; // 1 train per 6 rail tiles
-export const TRAINS_PER_RAIL_TILES_MOBILE = 12; // 1 train per 12 rail tiles on mobile
+/** 每多少格普铁轨道配 1 列车（兼容旧导出，配车实际按 railLineFleet） */
+export const TRAINS_PER_RAIL_TILES = 22;
+export const TRAINS_PER_RAIL_TILES_MOBILE = 44;
 
 /** Maximum trains in the city */
 export const MAX_TRAINS = 35;
 export const MAX_TRAINS_MOBILE = 8; // Fewer trains on mobile for performance
 
-/** Train spawn interval in seconds */
+/** 补车间隔（秒，桌面 / 移动） */
 export const TRAIN_SPAWN_INTERVAL = 1.5;
-export const TRAIN_SPAWN_INTERVAL_MOBILE = 4.0; // Slower spawning on mobile
+export const TRAIN_SPAWN_INTERVAL_MOBILE = 4.0;
 
 /** Station stop duration in seconds */
 export const STATION_STOP_DURATION = 2.0;
+/** 普铁终点站折返停站（秒） */
+export const RAIL_TERMINAL_DWELL = 3.2;
+/** 货车中间站停站 / 终点站停站（秒） */
+export const FREIGHT_STATION_DWELL = 1.2;
+export const FREIGHT_TERMINAL_DWELL = 2.0;
 
-/** Train maximum age in seconds */
+/** Train maximum age in seconds（线路列车持续循环运行，仅作统计字段保留） */
 export const TRAIN_MAX_AGE = 120;
 
 /** Safe following distance in tile units (triggers slowdown) */
@@ -193,8 +73,6 @@ export const TRAIN_CARRIAGE_COUNTS = {
   freight: { min: 6, max: 10 },
 };
 
-/** Carriage spacing (in tile progress units) - spacing between carriages */
-export const CARRIAGE_SPACING = 0.28;
 
 // ============================================================================
 // High-Speed Rail (EMU) Constants
@@ -205,16 +83,16 @@ export const MIN_HSR_TRACK_TILES = 4;
 /** 高铁动车组最大数量 */
 export const MAX_HSR_TRAINS = 12;
 export const MAX_HSR_TRAINS_MOBILE = 4;
-/** 每多少格高铁轨道配置 1 列动车组 */
+/** 每多少格高铁轨道配置 1 列动车组（兼容旧导出） */
 export const HSR_TRAINS_PER_TILES = 10;
 /** 动车组发车间隔（秒） */
 export const HSR_SPAWN_INTERVAL = 2.6;
 export const HSR_SPAWN_INTERVAL_MOBILE = 5.0;
 /** 中间站停站时间（秒） */
 export const HSR_STATION_DWELL = 2.5;
-/** 终点站停站（清客/折返准备）后退出运营（秒） */
+/** 终点站折返停站（清客 / 换向，秒） */
 export const HSR_TERMINAL_DWELL = 4.0;
-/** 动车组最大在途时间（秒） */
+/** 动车组最大在途时间（秒，统计字段） */
 export const HSR_TRAIN_MAX_AGE = 180;
 /** 动车组车厢编组（含首尾流线型头车） */
 export const HSR_CARRIAGE_COUNTS = { min: 6, max: 8 };
@@ -222,108 +100,146 @@ export const HSR_CARRIAGE_COUNTS = { min: 6, max: 8 };
 export const HSR_LIVERY_COLORS = ['#1d5fbf', '#c0392b', '#0f7b6c', '#b7791f', '#6b46c1'];
 
 // ============================================================================
-// Train Creation Functions
+// Metro Constants
+// ============================================================================
+
+/** 地铁列车最大数量 */
+export const MAX_METRO_TRAINS = 12;
+export const MAX_METRO_TRAINS_MOBILE = 4;
+/** 地铁中间站停站 / 终点站折返停站（秒） */
+export const METRO_STATION_DWELL = 1.1;
+export const METRO_TERMINAL_DWELL = 2.0;
+/** 地铁编组 */
+export const METRO_CARRIAGE_COUNTS = { min: 4, max: 6 };
+
+// ============================================================================
+// Train System Cache & Demand
+// ============================================================================
+
+/** 列车系统缓存：网格版本对应的轨道线路规划 + 补车计时器 */
+export interface TrainSystemCache {
+  version: number;
+  plan: RailPlan | null;
+  spawnTimer: number;
+}
+
+export function createTrainSystemCache(): TrainSystemCache {
+  return { version: -1, plan: null, spawnTimer: 0 };
+}
+
+/**
+ * 时段需求系数：早晚高峰加密班次，深夜减班（列车配车数 = 基础配车 × 该系数）。
+ */
+export function trainDemandFactor(hour: number): number {
+  const h = ((hour % 24) + 24) % 24;
+  if ((h >= 7 && h < 9) || (h >= 17 && h < 19)) return 1.3;
+  if (h >= 22 || h < 5) return 0.6;
+  if ((h >= 5 && h < 7) || (h >= 11 && h < 14)) return 0.9;
+  return 1.0;
+}
+
+// ============================================================================
+// Helpers
 // ============================================================================
 
 /**
- * Create a new passenger train with carriages
+ * Get direction from one tile to the next
  */
-function createPassengerTrain(
-  id: number,
-  tileX: number,
-  tileY: number,
+function getDirectionToTile(fromX: number, fromY: number, toX: number, toY: number): CarDirection | null {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+
+  if (dx === -1 && dy === 0) return 'north';
+  if (dx === 1 && dy === 0) return 'south';
+  if (dx === 0 && dy === -1) return 'east';
+  if (dx === 0 && dy === 1) return 'west';
+
+  return null;
+}
+
+function getLineKind(train: Train): RailLineKind {
+  return train.lineKind ?? (train.type === 'high_speed' ? 'high_speed' : train.type === 'metro' ? 'metro' : 'rail');
+}
+
+/** 该地块对某制式列车是否仍是可通行/可停靠的地块 */
+function isTrainTileValid(
+  grid: Tile[][],
+  gridSize: number,
+  x: number,
+  y: number,
+  kind: RailLineKind
+): boolean {
+  if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) return false;
+  if (kind === 'metro') {
+    const tile = grid[y]?.[x];
+    return !!tile && (tile.hasSubway === true || tile.building?.type === 'subway_station');
+  }
+  const network: RailNetwork = kind === 'high_speed' ? 'high_speed' : 'standard';
+  return isRailTile(grid, gridSize, x, y, network) || isRailStationTile(grid, gridSize, x, y, network);
+}
+
+/** 停站时长：按制式、客/货、是否终点折返站决定 */
+function dwellSecondsFor(train: Train, kind: RailLineKind, terminal: boolean): number {
+  if (kind === 'high_speed') return terminal ? HSR_TERMINAL_DWELL : HSR_STATION_DWELL;
+  if (kind === 'metro') return terminal ? METRO_TERMINAL_DWELL : METRO_STATION_DWELL;
+  if (train.type === 'freight') return terminal ? FREIGHT_TERMINAL_DWELL : FREIGHT_STATION_DWELL;
+  return terminal ? RAIL_TERMINAL_DWELL : STATION_STOP_DURATION;
+}
+
+// ============================================================================
+// Train Creation Functions
+// ============================================================================
+
+function buildPassengerCarriages(
+  startX: number,
+  startY: number,
   direction: CarDirection
-): Train {
-  const numCarriages = TRAIN_CARRIAGE_COUNTS.passenger.min + 
+): { carriages: TrainCarriage[]; color: string } {
+  const numCarriages =
+    TRAIN_CARRIAGE_COUNTS.passenger.min +
     Math.floor(Math.random() * (TRAIN_CARRIAGE_COUNTS.passenger.max - TRAIN_CARRIAGE_COUNTS.passenger.min + 1));
-  
+
   const locomotiveColor = LOCOMOTIVE_COLORS[Math.floor(Math.random() * LOCOMOTIVE_COLORS.length)];
   const passengerColor = PASSENGER_COLORS[Math.floor(Math.random() * PASSENGER_COLORS.length)];
-  
+
   const carriages: TrainCarriage[] = [];
-  
-  // Locomotive
-  carriages.push({
-    type: 'locomotive',
-    color: locomotiveColor,
-    tileX,
-    tileY,
-    progress: 0,
-    direction,
-  });
-  
-  // Passenger cars
+  carriages.push({ type: 'locomotive', color: locomotiveColor, tileX: startX, tileY: startY, progress: 0, direction });
   for (let i = 1; i < numCarriages - 1; i++) {
     carriages.push({
       type: 'passenger',
       color: passengerColor,
-      tileX,
-      tileY,
-      progress: -i * CARRIAGE_SPACING,
+      tileX: startX,
+      tileY: startY,
+      progress: -i * spacing('passenger'),
       direction,
     });
   }
-  
-  // Caboose/end car
   if (numCarriages > 1) {
     carriages.push({
       type: 'caboose',
       color: locomotiveColor,
-      tileX,
-      tileY,
-      progress: -(numCarriages - 1) * CARRIAGE_SPACING,
+      tileX: startX,
+      tileY: startY,
+      progress: -(numCarriages - 1) * spacing('passenger'),
       direction,
     });
   }
-  
-  return {
-    id,
-    type: 'passenger',
-    carriages,
-    tileX,
-    tileY,
-    direction,
-    progress: 0,
-    speed: 0.45 + Math.random() * 0.15, // Faster speed
-    path: [{ x: tileX, y: tileY }],
-    pathIndex: 0,
-    age: 0,
-    maxAge: TRAIN_MAX_AGE + Math.random() * 30,
-    color: locomotiveColor,
-    atStation: false,
-    stationWaitTimer: 0,
-    smokeParticles: [], // Passenger trains don't emit smoke (electric)
-    smokeSpawnTimer: 0,
-  };
+  return { carriages, color: locomotiveColor };
 }
 
-/**
- * Create a new freight train with carriages
- */
-function createFreightTrain(
-  id: number,
-  tileX: number,
-  tileY: number,
+function buildFreightCarriages(
+  startX: number,
+  startY: number,
   direction: CarDirection
-): Train {
-  const numCarriages = TRAIN_CARRIAGE_COUNTS.freight.min + 
+): { carriages: TrainCarriage[]; color: string } {
+  const numCarriages =
+    TRAIN_CARRIAGE_COUNTS.freight.min +
     Math.floor(Math.random() * (TRAIN_CARRIAGE_COUNTS.freight.max - TRAIN_CARRIAGE_COUNTS.freight.min + 1));
-  
+
   const locomotiveColor = LOCOMOTIVE_COLORS[Math.floor(Math.random() * LOCOMOTIVE_COLORS.length)];
-  
   const carriages: TrainCarriage[] = [];
-  
-  // Locomotive
-  carriages.push({
-    type: 'locomotive',
-    color: locomotiveColor,
-    tileX,
-    tileY,
-    progress: 0,
-    direction,
-  });
-  
-  // Freight cars (random types)
+  carriages.push({ type: 'locomotive', color: locomotiveColor, tileX: startX, tileY: startY, progress: 0, direction });
+
   const freightTypes: CarriageType[] = ['freight_box', 'freight_tank', 'freight_flat'];
   for (let i = 1; i < numCarriages - 1; i++) {
     const freightType = freightTypes[Math.floor(Math.random() * freightTypes.length)];
@@ -331,133 +247,43 @@ function createFreightTrain(
     carriages.push({
       type: freightType,
       color: freightColor,
-      tileX,
-      tileY,
-      progress: -i * CARRIAGE_SPACING,
+      tileX: startX,
+      tileY: startY,
+      progress: -i * spacing('freight'),
       direction,
     });
   }
-  
-  // Caboose
   if (numCarriages > 1) {
     carriages.push({
       type: 'caboose',
-      color: '#8B0000', // Traditional red caboose
-      tileX,
-      tileY,
-      progress: -(numCarriages - 1) * CARRIAGE_SPACING,
+      color: '#8B0000',
+      tileX: startX,
+      tileY: startY,
+      progress: -(numCarriages - 1) * spacing('freight'),
       direction,
     });
   }
-  
-  return {
-    id,
-    type: 'freight',
-    carriages,
-    tileX,
-    tileY,
-    direction,
-    progress: 0,
-    speed: 0.35 + Math.random() * 0.1, // Faster speed
-    path: [{ x: tileX, y: tileY }],
-    pathIndex: 0,
-    age: 0,
-    maxAge: TRAIN_MAX_AGE + Math.random() * 40,
-    color: locomotiveColor,
-    atStation: false,
-    stationWaitTimer: 0,
-    smokeParticles: [],
-    smokeSpawnTimer: 0,
-  };
+  return { carriages, color: locomotiveColor };
 }
 
-// ============================================================================
-// Train Spawning
-// ============================================================================
-
-/**
- * Spawn a new train on the rail network
- */
-export function spawnTrain(
-  grid: Tile[][],
-  gridSize: number,
-  trainIdRef: { current: number }
-): Train | null {
-  // Find all rail tiles
-  const railTileCount = countRailTiles(grid, gridSize);
-  if (railTileCount < MIN_RAIL_TILES_FOR_TRAINS) return null;
-  
-  // Find stations to spawn from
-  const stations = findRailStations(grid, gridSize);
-  
-  // Try to spawn from a station if available
-  let spawnX: number;
-  let spawnY: number;
-  let direction: CarDirection;
-  
-  if (stations.length > 0 && Math.random() < 0.7) {
-    // Spawn from a station
-    const station = stations[Math.floor(Math.random() * stations.length)];
-    // Find adjacent rail tile to the station
-    const adjacentRail = findAdjacentRailToStation(grid, gridSize, station.x, station.y);
-    if (!adjacentRail) return null;
-    
-    spawnX = adjacentRail.x;
-    spawnY = adjacentRail.y;
-    direction = adjacentRail.direction;
-  } else {
-    // Spawn from random rail tile
-    const railTile = findRandomRailTile(grid, gridSize);
-    if (!railTile) return null;
-    
-    spawnX = railTile.x;
-    spawnY = railTile.y;
-    
-    const options = getRailDirectionOptions(grid, gridSize, spawnX, spawnY);
-    if (options.length === 0) return null;
-    direction = options[Math.floor(Math.random() * options.length)];
-  }
-  
-  // Create train (50/50 passenger/freight)
-  const trainType: TrainType = Math.random() < 0.5 ? 'passenger' : 'freight';
-  const train = trainType === 'passenger'
-    ? createPassengerTrain(trainIdRef.current++, spawnX, spawnY, direction)
-    : createFreightTrain(trainIdRef.current++, spawnX, spawnY, direction);
-  
-  return train;
-}
-
-/**
- * Create a high-speed EMU train that follows a station-to-station route.
- * 编组：流线型头车 + 若干车厢（含 1 节受电弓车）+ 尾车。
- */
-function createHighSpeedTrain(
-  id: number,
+function buildHsrCarriages(
   startX: number,
   startY: number,
   direction: CarDirection,
-  route: { x: number; y: number }[]
-): Train {
-  const numCarriages = HSR_CARRIAGE_COUNTS.min +
+  livery: string
+): TrainCarriage[] {
+  const numCarriages =
+    HSR_CARRIAGE_COUNTS.min +
     Math.floor(Math.random() * (HSR_CARRIAGE_COUNTS.max - HSR_CARRIAGE_COUNTS.min + 1));
-  const livery = HSR_LIVERY_COLORS[Math.floor(Math.random() * HSR_LIVERY_COLORS.length)];
-
   const carriages: TrainCarriage[] = [];
-  carriages.push({
-    type: 'emu_nose',
-    color: livery,
-    tileX: startX,
-    tileY: startY,
-    progress: 0,
-    direction,
-  });
+  carriages.push({ type: 'emu_nose', color: livery, tileX: startX, tileY: startY, progress: 0, direction });
   for (let i = 1; i < numCarriages - 1; i++) {
     carriages.push({
       type: i === 1 ? 'emu_pantograph' : 'emu_coach',
       color: livery,
       tileX: startX,
       tileY: startY,
-      progress: -i * CARRIAGE_SPACING,
+      progress: -i * spacing('high_speed'),
       direction,
     });
   }
@@ -467,37 +293,149 @@ function createHighSpeedTrain(
       color: livery,
       tileX: startX,
       tileY: startY,
-      progress: -(numCarriages - 1) * CARRIAGE_SPACING,
+      progress: -(numCarriages - 1) * spacing('high_speed'),
       direction,
     });
   }
+  return carriages;
+}
 
-  return {
-    id,
-    type: 'high_speed',
-    carriages,
-    tileX: startX,
-    tileY: startY,
-    direction,
-    progress: 0,
-    speed: 0.95 + Math.random() * 0.2,
-    path: [{ x: startX, y: startY }],
-    pathIndex: 0,
-    age: 0,
-    maxAge: HSR_TRAIN_MAX_AGE,
-    color: livery,
-    atStation: false,
-    stationWaitTimer: 0,
-    smokeParticles: [],
-    smokeSpawnTimer: 0,
-    route,
-    routeIndex: 0,
-  };
+function buildMetroCarriages(
+  startX: number,
+  startY: number,
+  direction: CarDirection,
+  livery: string
+): TrainCarriage[] {
+  const numCarriages =
+    METRO_CARRIAGE_COUNTS.min +
+    Math.floor(Math.random() * (METRO_CARRIAGE_COUNTS.max - METRO_CARRIAGE_COUNTS.min + 1));
+  const carriages: TrainCarriage[] = [];
+  for (let i = 0; i < numCarriages; i++) {
+    const type: CarriageType = i === 0 || i === numCarriages - 1 ? 'metro_head' : 'metro_coach';
+    carriages.push({
+      type,
+      color: livery,
+      tileX: startX,
+      tileY: startY,
+      progress: -i * spacing('metro'),
+      direction,
+    });
+  }
+  return carriages;
 }
 
 /**
- * Spawn a high-speed train between two HSR stations (grand_rail_terminal).
- * 至少需要 2 座高铁站与一段连通的高铁轨道；找不到可达站对时返回 null。
+ * 在某条线路的某个停靠站生成一列车：车头对正线路前进方向，初始处于停站状态（错峰发车）。
+ */
+function createLineTrain(id: number, line: RailLine, trainType: TrainType, stopIndex: number): Train {
+  const L = line.path.length;
+  const stops = line.stops;
+  const stop = stops[((stopIndex % stops.length) + stops.length) % stops.length];
+  const startIdx = stop.pathIndex;
+  const start = line.path[startIdx];
+  const next = line.path[(startIdx + 1) % L];
+  const direction = getDirectionToTile(start.x, start.y, next.x, next.y) ?? 'south';
+
+  let carriages: TrainCarriage[];
+  let color: string;
+  let speed: number;
+  if (trainType === 'high_speed') {
+    color = line.color || HSR_LIVERY_COLORS[0];
+    carriages = buildHsrCarriages(start.x, start.y, direction, color);
+    speed = 0.95 + Math.random() * 0.2;
+  } else if (trainType === 'metro') {
+    color = line.color;
+    carriages = buildMetroCarriages(start.x, start.y, direction, color);
+    speed = 0.62 + Math.random() * 0.1;
+  } else if (trainType === 'freight') {
+    const built = buildFreightCarriages(start.x, start.y, direction);
+    carriages = built.carriages;
+    color = built.color;
+    speed = 0.35 + Math.random() * 0.1;
+  } else {
+    const built = buildPassengerCarriages(start.x, start.y, direction);
+    carriages = built.carriages;
+    color = built.color;
+    speed = 0.45 + Math.random() * 0.15;
+  }
+
+  // Fit the usable line and the platform by changing the consist, never the car length.
+  const limit=Math.max(1,Math.floor(Math.min(new Set(line.path.map(p=>p.x+','+p.y)).size,
+    trainType==='high_speed'?12:trainType==='metro'?6:10)/spacing(trainType)));
+  if(carriages.length>limit) carriages.splice(Math.max(1,limit-1),carriages.length-limit);
+  const train: Train = {
+    id,
+    type: trainType,
+    carriages,
+    tileX: start.x,
+    tileY: start.y,
+    direction,
+    progress: 0,
+    speed,
+    path: [{ x: start.x, y: start.y }],
+    pathIndex: 0,
+    age: 0,
+    maxAge: Infinity,
+    color,
+    atStation: true,
+    stationWaitTimer: Math.random() * 1.2,
+    route: line.path,
+    routeIndex: startIdx,
+    lineId: line.id,
+    lineKind: line.kind,
+    routeStops: line.stops.map((s) => ({
+      pathIndex: s.pathIndex,
+      stationX: s.stationX,
+      stationY: s.stationY,
+      terminal: s.terminal,
+    })),
+    stopX: stop.stationX,
+    stopY: stop.stationY,
+  };
+  // 车厢按编组排到车头后方（沿循环路径回溯）
+  updateCarriagePositions(train);
+  return train;
+}
+
+/** 在指定线路上生成一列车（供调度器 / 测试使用） */
+export function spawnTrainOnLine(
+  line: RailLine,
+  trainIdRef: { current: number },
+  options: { trainType?: TrainType; stopIndex?: number } = {}
+): Train {
+  const stops = Math.max(1, line.stops.length);
+  const stopIndex = options.stopIndex ?? Math.floor(Math.random() * stops);
+  let trainType: TrainType = options.trainType ?? (line.kind === 'metro' ? 'metro' : line.kind === 'high_speed' ? 'high_speed' : 'passenger');
+  if (line.kind === 'high_speed') trainType = 'high_speed';
+  if (line.kind === 'metro') trainType = 'metro';
+  return createLineTrain(trainIdRef.current++, line, trainType, stopIndex);
+}
+
+// ============================================================================
+// Train Spawning（普铁 / 高铁 / 地铁）
+// ============================================================================
+
+/**
+ * Spawn a new train on a standard rail line (passenger or freight alternating).
+ */
+export function spawnTrain(
+  grid: Tile[][],
+  gridSize: number,
+  trainIdRef: { current: number }
+): Train | null {
+  if (countRailTiles(grid, gridSize, 'standard') < MIN_RAIL_TILES_FOR_TRAINS) return null;
+  const plan = planRailLines(grid, gridSize);
+  const lines = plan.lines.filter((line) => line.kind === 'rail');
+  if (lines.length === 0) return null;
+
+  const line = lines[Math.floor(Math.random() * lines.length)];
+  const stopIndex = Math.floor(Math.random() * line.stops.length);
+  const trainType: TrainType = Math.random() < 0.5 ? 'passenger' : 'freight';
+  return createLineTrain(trainIdRef.current++, line, trainType, stopIndex);
+}
+
+/**
+ * Spawn a high-speed EMU on a high_speed line (between grand rail terminals).
  */
 export function spawnHighSpeedTrain(
   grid: Tile[][],
@@ -507,138 +445,52 @@ export function spawnHighSpeedTrain(
   const hsrTiles = countRailTiles(grid, gridSize, 'high_speed');
   if (hsrTiles < MIN_HSR_TRACK_TILES) return null;
 
-  const stations = findRailStations(grid, gridSize, 'high_speed');
-  if (stations.length < 2) return null;
+  const plan = planRailLines(grid, gridSize);
+  const lines = plan.lines.filter((line) => line.kind === 'high_speed');
+  if (lines.length === 0) return null;
 
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const from = stations[Math.floor(Math.random() * stations.length)];
-    let to = stations[Math.floor(Math.random() * stations.length)];
-    if (to.x === from.x && to.y === from.y) {
-      to = stations[(stations.indexOf(from) + 1) % stations.length];
-    }
-    if (to.x === from.x && to.y === from.y) continue;
-
-    const route = findPathOnRails(grid, gridSize, from.x, from.y, to.x, to.y, 'high_speed');
-    if (!route || route.length < 3) continue;
-    const dir = getDirectionToTile(route[0].x, route[0].y, route[1].x, route[1].y);
-    if (!dir) continue;
-
-    return createHighSpeedTrain(trainIdRef.current++, route[0].x, route[0].y, dir, route);
-  }
-
-  return null;
+  const line = lines[Math.floor(Math.random() * lines.length)];
+  const stopIndex = Math.floor(Math.random() * line.stops.length);
+  return createLineTrain(trainIdRef.current++, line, 'high_speed', stopIndex);
 }
 
 /**
- * Find adjacent rail tile to a station
+ * Spawn a metro train on a metro line (subway_station connected by hasSubway tunnels).
  */
-function findAdjacentRailToStation(
+export function spawnMetroTrain(
   grid: Tile[][],
   gridSize: number,
-  stationX: number,
-  stationY: number
-): { x: number; y: number; direction: CarDirection } | null {
-  const directions: { dx: number; dy: number; dir: CarDirection }[] = [
-    { dx: -1, dy: 0, dir: 'south' },  // Rail to north, train heads south
-    { dx: 0, dy: -1, dir: 'west' },   // Rail to east, train heads west
-    { dx: 1, dy: 0, dir: 'north' },   // Rail to south, train heads north
-    { dx: 0, dy: 1, dir: 'east' },    // Rail to west, train heads east
-  ];
-  
-  // Check for rail_station which is 2x2, so check around the building
-  for (const { dx, dy, dir } of directions) {
-    const nx = stationX + dx;
-    const ny = stationY + dy;
-    if (isRailTile(grid, gridSize, nx, ny)) {
-      return { x: nx, y: ny, direction: dir };
-    }
-  }
-  
-  // Also check diagonals for 2x2 building
-  const diagonals = [
-    { dx: -1, dy: -1 }, { dx: -1, dy: 1 },
-    { dx: 1, dy: -1 }, { dx: 1, dy: 1 },
-    { dx: 2, dy: 0 }, { dx: 0, dy: 2 },
-    { dx: -2, dy: 0 }, { dx: 0, dy: -2 },
-  ];
-  
-  for (const { dx, dy } of diagonals) {
-    const nx = stationX + dx;
-    const ny = stationY + dy;
-    if (isRailTile(grid, gridSize, nx, ny)) {
-      const options = getRailDirectionOptions(grid, gridSize, nx, ny);
-      if (options.length > 0) {
-        return { x: nx, y: ny, direction: options[Math.floor(Math.random() * options.length)] };
-      }
-    }
-  }
-  
-  return null;
-}
+  trainIdRef: { current: number }
+): Train | null {
+  const plan = planRailLines(grid, gridSize);
+  const lines = plan.lines.filter((line) => line.kind === 'metro');
+  if (lines.length === 0) return null;
 
-/**
- * Find a random rail tile for spawning
- */
-function findRandomRailTile(
-  grid: Tile[][],
-  gridSize: number
-): { x: number; y: number } | null {
-  const railTiles: { x: number; y: number }[] = [];
-  
-  for (let y = 0; y < gridSize; y++) {
-    for (let x = 0; x < gridSize; x++) {
-      if (isRailTile(grid, gridSize, x, y)) {
-        // Prefer tiles with multiple connections (not dead ends)
-        const options = getRailDirectionOptions(grid, gridSize, x, y);
-        if (options.length >= 2) {
-          railTiles.push({ x, y });
-        }
-      }
-    }
-  }
-  
-  if (railTiles.length === 0) {
-    // Fall back to any rail tile
-    for (let y = 0; y < gridSize; y++) {
-      for (let x = 0; x < gridSize; x++) {
-        if (isRailTile(grid, gridSize, x, y)) {
-          railTiles.push({ x, y });
-        }
-      }
-    }
-  }
-  
-  if (railTiles.length === 0) return null;
-  return railTiles[Math.floor(Math.random() * railTiles.length)];
+  const line = lines[Math.floor(Math.random() * lines.length)];
+  const stopIndex = Math.floor(Math.random() * line.stops.length);
+  return createLineTrain(trainIdRef.current++, line, 'metro', stopIndex);
 }
 
 // ============================================================================
 // Train Collision Detection
 // ============================================================================
 
-/**
- * Calculate effective position of a train's front (locomotive) in continuous tile coordinates
- */
 function getTrainFrontPosition(train: Train): { x: number; y: number } {
-  const meta = DIRECTION_META[train.direction];
-  // Position is tile + progress in direction of travel
+  const { dx, dy } = ROAD_DIRECTION_OFFSETS[train.direction];
   return {
-    x: train.tileX + meta.step.x * train.progress,
-    y: train.tileY + meta.step.y * train.progress,
+    x: train.tileX + dx * train.progress,
+    y: train.tileY + dy * train.progress,
   };
 }
 
-/**
- * Calculate effective position of a train's rear (last carriage) in continuous tile coordinates
- */
 function getTrainRearPosition(train: Train): { x: number; y: number } {
   const lastCarriage = train.carriages[train.carriages.length - 1];
   if (!lastCarriage) return getTrainFrontPosition(train);
-  
-  const meta = DIRECTION_META[lastCarriage.direction];
+
+  const { dx, dy } = ROAD_DIRECTION_OFFSETS[lastCarriage.direction];
   return {
-    x: lastCarriage.tileX + meta.step.x * lastCarriage.progress,
-    y: lastCarriage.tileY + meta.step.y * lastCarriage.progress,
+    x: lastCarriage.tileX + dx * lastCarriage.progress,
+    y: lastCarriage.tileY + dy * lastCarriage.progress,
   };
 }
 
@@ -649,57 +501,38 @@ function getTrainRearPosition(train: Train): { x: number; y: number } {
  * Note: Trains going opposite directions use separate parallel tracks, so no collision check needed
  */
 function getDistanceToTrainAhead(
-  train1: Train, 
+  train1: Train,
   train2: Train,
   _grid: Tile[][],
   _gridSize: number
 ): number {
-  // Quick rejection - if trains are far apart, no need to check
   const tileDist = Math.abs(train1.tileX - train2.tileX) + Math.abs(train1.tileY - train2.tileY);
   if (tileDist > 3) return Infinity;
-  
-  // Only check trains going in the SAME direction (opposite directions use separate tracks)
+
   if (train1.direction !== train2.direction) {
     return Infinity;
   }
-  
-  // Same direction - check if train2 is ahead of train1
+
   const front1 = getTrainFrontPosition(train1);
   const rear2 = getTrainRearPosition(train2);
-  
-  // Get direction of travel
-  const meta = DIRECTION_META[train1.direction];
-  
-  // Calculate signed distance along direction of travel
-  // Positive means train2 is ahead, negative means behind
-  const alongTrack = (rear2.x - front1.x) * meta.step.x + (rear2.y - front1.y) * meta.step.y;
-  
-  // If train2 is behind us, return Infinity (not blocking)
+  const { dx, dy } = ROAD_DIRECTION_OFFSETS[train1.direction];
+
+  const alongTrack = (rear2.x - front1.x) * dx + (rear2.y - front1.y) * dy;
   if (alongTrack < -0.3) return Infinity;
-  
-  // Check if they're on the same track (not just parallel)
-  // Perpendicular distance should be very small for same track
-  const perpDist = Math.abs((rear2.x - front1.x) * meta.step.y - (rear2.y - front1.y) * meta.step.x);
-  if (perpDist > 0.5) return Infinity; // On different parallel tracks
-  
+
+  const perpDist = Math.abs((rear2.x - front1.x) * dy - (rear2.y - front1.y) * dx);
+  if (perpDist > 0.5) return Infinity;
+
   return alongTrack;
 }
 
 /**
  * Calculate speed multiplier based on distance to train ahead
- * Returns 1.0 for full speed, lower values to slow down
- * Never returns 0 to prevent deadlocks - trains always maintain minimum speed
+ * Returns 1.0 for full speed, lower values to slow down (never 0 to prevent deadlocks)
  */
 function calculateFollowingSpeedMultiplier(distanceAhead: number): number {
-  if (distanceAhead >= SAFE_FOLLOWING_DISTANCE) {
-    return 1.0; // Full speed - safe distance
-  }
-  
-  if (distanceAhead <= 0.1) {
-    return MIN_FOLLOWING_SPEED; // Very close but never fully stop
-  }
-  
-  // Linear interpolation between min speed and full speed
+  if (distanceAhead >= SAFE_FOLLOWING_DISTANCE) return 1.0;
+  if (distanceAhead <= 0.1) return MIN_FOLLOWING_SPEED;
   const t = distanceAhead / SAFE_FOLLOWING_DISTANCE;
   return MIN_FOLLOWING_SPEED + t * (1.0 - MIN_FOLLOWING_SPEED);
 }
@@ -709,196 +542,51 @@ function calculateFollowingSpeedMultiplier(distanceAhead: number): number {
 // ============================================================================
 
 /**
- * Pick next direction for train based on track geometry
- * Trains can only turn at curve tiles - at junctions they must go straight
+ * Update positions of all carriages to follow the locomotive along the cyclic route.
+ * 以编组中点对齐停车位置，按车型和车钩长度排列。
  */
-function pickNextDirection(
-  previousDirection: CarDirection,
-  grid: Tile[][],
-  gridSize: number,
-  x: number,
-  y: number
-): CarDirection | null {
-  const options = getRailDirectionOptions(grid, gridSize, x, y);
-  if (options.length === 0) return null;
-  
-  // Get the track type to determine valid movement
-  const connections = getAdjacentRail(grid, gridSize, x, y);
-  const trackType = getTrackType(connections);
-  
-  // Don't reverse direction (prefer continuing forward or turning)
-  const incoming = OPPOSITE_DIRECTION[previousDirection];
-  const filtered = options.filter(dir => dir !== incoming);
-  
-  // If we can only go back, do so
-  if (filtered.length === 0) {
-    return incoming;
-  }
-  
-  // Handle based on track type
-  switch (trackType) {
-    // Straight tracks - must continue in same direction
-    case 'straight_ns':
-    case 'straight_ew':
-      // Continue straight
-      if (filtered.includes(previousDirection)) {
-        return previousDirection;
-      }
-      // If can't continue straight (shouldn't happen on straights), pick any valid
-      return filtered[0];
-    
-    // Curve tiles - must turn (only 2 connections, neither is straight through)
-    case 'curve_ne':
-    case 'curve_nw':
-    case 'curve_se':
-    case 'curve_sw':
-      // At curves, take the only available direction (the turn)
-      return filtered[0];
-    
-    // T-junctions - trains must go straight through, no turning
-    case 'junction_t_n':
-    case 'junction_t_e':
-    case 'junction_t_s':
-    case 'junction_t_w':
-      // Must continue straight if possible
-      if (filtered.includes(previousDirection)) {
-        return previousDirection;
-      }
-      // If entering from the branch of the T, must turn onto the main line
-      // Pick the direction that's NOT the incoming direction and NOT the branch
-      // For T-junctions, there are 3 connections; 2 are the "through" line
-      return filtered[0];
-    
-    // Cross intersection - must go straight through
-    case 'junction_cross':
-      // Must continue straight
-      if (filtered.includes(previousDirection)) {
-        return previousDirection;
-      }
-      // If somehow can't go straight, pick any
-      return filtered[0];
-    
-    // Terminus - must reverse
-    case 'terminus_n':
-    case 'terminus_e':
-    case 'terminus_s':
-    case 'terminus_w':
-      return incoming;
-    
-    // Single/isolated - shouldn't happen but handle it
-    case 'single':
-    default:
-      return filtered[0] || incoming;
-  }
-}
-
-/**
- * Get direction from one tile to the next
- */
-function getDirectionToTile(fromX: number, fromY: number, toX: number, toY: number): CarDirection | null {
-  const dx = toX - fromX;
-  const dy = toY - fromY;
-  
-  if (dx === -1 && dy === 0) return 'north';
-  if (dx === 1 && dy === 0) return 'south';
-  if (dx === 0 && dy === -1) return 'east';
-  if (dx === 0 && dy === 1) return 'west';
-  
-  return null;
-}
-
-/**
- * Update a high-speed EMU train following its station-to-station route.
- * 到中间高铁站自动停靠；抵达终点站停靠后退出运营（由调度重新发车）。
- */
-function updateHighSpeedTrain(
-  train: Train,
-  delta: number,
-  speedMultiplier: number,
-  grid: Tile[][],
-  gridSize: number
-): boolean {
+function updateCarriagePositions(train: Train): void {
   const route = train.route;
-  if (!route || route.length < 2) return false;
+  if (!route || route.length < 2) return;
+  const L = route.length;
 
-  train.age += delta * speedMultiplier;
-  if (train.age > train.maxAge) return false;
 
-  // Station dwell (intermediate stop or terminal layover)
-  if (train.atStation) {
-    train.stationWaitTimer -= delta * speedMultiplier;
-    if (train.stationWaitTimer > 0) return true;
-    train.atStation = false;
-    if ((train.routeIndex ?? 0) >= route.length - 1) {
-      return false; // Terminal: leave service after layover
+  for (let i = 0; i < train.carriages.length; i++) {
+    const carriage = train.carriages[i];
+    let pos = alongRoute(train,i);
+    pos = ((pos % L) + L) % L;
+    let idx = Math.floor(pos);
+    if (idx >= L) idx = L - 1;
+    const frac = pos - idx;
+    let tile = route[idx];
+    let next = route[(idx + 1) % L];
+    // At a terminus, continue the straight platform under the rear cars.
+    // Folding the consist around a reversing route would stack cars in pairs.
+    const raw=alongRoute(train,i);
+    const center=(train.routeIndex??0)+train.progress;
+    for(const stop of train.routeStops??[]) {
+      if(!stop.terminal || !train.lineKind || !train.routeStops || train.routeStops.length<2) continue;
+      const anchor=stop.pathIndex+Math.round((center-stop.pathIndex)/L)*L;
+      const dir=center>=anchor?1:-1;
+      if((raw-anchor)*dir>=0) continue;
+      const tip=route[stop.pathIndex],adj=route[(stop.pathIndex+dir+L)%L];
+      const dx=(adj.x-tip.x)*dir,dy=(adj.y-tip.y)*dir;
+      tile={x:tip.x+dx*Math.floor(raw-anchor),y:tip.y+dy*Math.floor(raw-anchor)};
+      next={x:tile.x+dx,y:tile.y+dy};
+      break;
     }
+
+    carriage.tileX = tile.x;
+    carriage.tileY = tile.y;
+    carriage.progress = Math.min(0.9999, Math.max(0, frac));
+    const dir = getDirectionToTile(tile.x, tile.y, next.x, next.y);
+    carriage.direction = dir ?? train.direction;
   }
-
-  const stillOnNetwork =
-    isRailTile(grid, gridSize, train.tileX, train.tileY, 'high_speed') ||
-    isRailStationTile(grid, gridSize, train.tileX, train.tileY, 'high_speed');
-  if (!stillOnNetwork) return false;
-
-  train.progress += train.speed * delta * speedMultiplier;
-
-  let guard = 0;
-  while (train.progress >= 1 && guard++ < 4) {
-    const idx = train.routeIndex ?? 0;
-    const nextTile = route[idx + 1];
-    if (!nextTile) {
-      train.progress = 0;
-      train.atStation = true;
-      train.stationWaitTimer = HSR_TERMINAL_DWELL;
-      break;
-    }
-
-    const nextOnNetwork =
-      isRailTile(grid, gridSize, nextTile.x, nextTile.y, 'high_speed') ||
-      isRailStationTile(grid, gridSize, nextTile.x, nextTile.y, 'high_speed');
-    if (!nextOnNetwork) return false; // 线路被拆改，列车退出运营
-
-    const prevX = train.tileX;
-    const prevY = train.tileY;
-    const dir = getDirectionToTile(prevX, prevY, nextTile.x, nextTile.y);
-    train.tileX = nextTile.x;
-    train.tileY = nextTile.y;
-    train.progress -= 1;
-    train.routeIndex = idx + 1;
-    if (dir) train.direction = dir;
-
-    // Path history for carriage following
-    train.path.push({ x: nextTile.x, y: nextTile.y });
-    train.pathIndex++;
-    if (train.path.length > 80) {
-      train.path.shift();
-      train.pathIndex--;
-    }
-
-    const enteringStation = isRailStationTile(grid, gridSize, nextTile.x, nextTile.y, 'high_speed');
-    const leftStation = isRailStationTile(grid, gridSize, prevX, prevY, 'high_speed');
-    const hasFurther = train.routeIndex < route.length - 1;
-    if (!hasFurther) {
-      train.atStation = true;
-      train.stationWaitTimer = HSR_TERMINAL_DWELL;
-      break;
-    }
-    if (enteringStation && !leftStation) {
-      train.atStation = true;
-      train.stationWaitTimer = HSR_STATION_DWELL;
-      break;
-    }
-  }
-
-  if (train.progress < 0) train.progress = 0;
-
-  updateCarriagePositions(train, grid, gridSize);
-  return true;
 }
 
 /**
- * Update a single train's position and state
+ * Update a single train's position and state (following its line route).
  * @param allTrains - All trains in the system for collision detection
- * @param isMobile - Whether running on mobile (affects smoke particle count)
  */
 export function updateTrain(
   train: Train,
@@ -906,602 +594,210 @@ export function updateTrain(
   speedMultiplier: number,
   grid: Tile[][],
   gridSize: number,
-  allTrains: Train[] = [],
-  isMobile: boolean = false
+  allTrains: Train[] = []
 ): boolean {
-  if (train.type === 'high_speed') {
-    return updateHighSpeedTrain(train, delta, speedMultiplier, grid, gridSize);
+  const route = train.route;
+  if (!route || route.length < 2 || train.routeIndex === undefined) {
+    return false; // 旧版随机游走列车 / 无线路车次：退出运营
   }
+  const kind = getLineKind(train);
+  const L = route.length;
 
-  // Update age
+  // 生命周期统计（线路列车持续循环，不再按 age 退场）
   train.age += delta * speedMultiplier;
-  if (train.age > train.maxAge) {
-    return false; // Train expired
-  }
-  
-  // Handle station stop
+
+  // 停站：倒计时结束后发车
   if (train.atStation) {
     train.stationWaitTimer -= delta * speedMultiplier;
-    if (train.stationWaitTimer <= 0) {
-      train.atStation = false;
-    }
-    return true;
+    if (train.stationWaitTimer > 0) return true;
+    train.atStation = false;
+    train.stopX = undefined;
+    train.stopY = undefined;
   }
-  
-  // Check if current tile is still valid
-  if (!isRailTile(grid, gridSize, train.tileX, train.tileY) &&
-      !isRailStationTile(grid, gridSize, train.tileX, train.tileY)) {
-    return false; // Track was removed
+
+  // 当前地块仍可通行？（轨道/车站被拆除则退出运营）
+  if (!isTrainTileValid(grid, gridSize, train.tileX, train.tileY, kind)) {
+    return false;
   }
-  
-  // Check for trains ahead and calculate speed reduction
+
+  // 同向跟车减速
   let collisionSpeedMultiplier = 1.0;
   for (const otherTrain of allTrains) {
-    if (otherTrain.id === train.id) continue; // Skip self
-    
+    if (otherTrain.id === train.id) continue;
     const distance = getDistanceToTrainAhead(train, otherTrain, grid, gridSize);
     const speedMult = calculateFollowingSpeedMultiplier(distance);
     collisionSpeedMultiplier = Math.min(collisionSpeedMultiplier, speedMult);
-    
-    // Early exit if we need to stop
-    if (collisionSpeedMultiplier === 0) break;
   }
-  
-  // Update progress with collision-adjusted speed
+
   train.progress += train.speed * delta * speedMultiplier * collisionSpeedMultiplier;
-  
-  // Move to next tile when progress >= 1
-  while (train.progress >= 1) {
-    const meta = DIRECTION_META[train.direction];
-    const newTileX = train.tileX + meta.step.x;
-    const newTileY = train.tileY + meta.step.y;
-    
-    // Check if next tile is valid rail
-    if (!isRailTile(grid, gridSize, newTileX, newTileY) &&
-        !isRailStationTile(grid, gridSize, newTileX, newTileY)) {
-      // Try to find alternative direction
-      const altDir = pickNextDirection(train.direction, grid, gridSize, train.tileX, train.tileY);
-      if (!altDir) {
-        // Dead end - reverse direction
-        train.direction = OPPOSITE_DIRECTION[train.direction];
-        train.progress = 0.5;
-        break;
-      }
-      train.direction = altDir;
-      train.progress = 0.1;
-      break;
+
+  let routeIdx = train.routeIndex ?? 0;
+  let guard = 0;
+  while (train.progress >= 1 && guard++ < 8) {
+    const nextIdx = (routeIdx + 1) % L;
+    const nextTile = route[nextIdx];
+    if (!isTrainTileValid(grid, gridSize, nextTile.x, nextTile.y, kind)) {
+      return false; // 线路被拆改，列车退出运营
     }
-    
-    // Move to new tile
-    train.tileX = newTileX;
-    train.tileY = newTileY;
+
+    train.tileX = nextTile.x;
+    train.tileY = nextTile.y;
     train.progress -= 1;
-    
-    // Check for station stop
-    if (isRailStationTile(grid, gridSize, newTileX, newTileY) && train.type === 'passenger') {
-      train.atStation = true;
-      train.stationWaitTimer = STATION_STOP_DURATION;
-    }
-    
-    // Pick next direction
-    const nextDir = pickNextDirection(train.direction, grid, gridSize, train.tileX, train.tileY);
-    if (nextDir) {
-      train.direction = nextDir;
-    }
-    
-    // Update path
-    train.path.push({ x: newTileX, y: newTileY });
-    train.pathIndex++;
-    
-    // Keep path limited to avoid memory issues
-    // Need enough history for longest possible train (10 carriages * 0.28 spacing = 2.8 tiles back)
-    // Plus buffer for smooth transitions, so keep 80 tiles of history
+    routeIdx = nextIdx;
+    train.routeIndex = nextIdx;
+
+    // 历史路径（兼容调试 / 旧字段）
+    train.path.push({ x: nextTile.x, y: nextTile.y });
+    train.pathIndex = train.path.length - 1;
     if (train.path.length > 80) {
       train.path.shift();
       train.pathIndex--;
     }
+
+    // 进入新格后把朝向切换为「离开本格的方向」（与轨道取位 / 弯道绘制语义一致）
+    const after = route[(nextIdx + 1) % L];
+    const exitDir = getDirectionToTile(nextTile.x, nextTile.y, after.x, after.y);
+    if (exitDir) train.direction = exitDir;
+
+    // 到站停靠
+    const stop = train.routeStops?.find((s) => s.pathIndex === nextIdx);
+    if (stop) {
+      train.atStation = true;
+      train.stationWaitTimer = dwellSecondsFor(train, kind, stop.terminal);
+      train.stopX = stop.stationX;
+      train.stopY = stop.stationY;
+      train.progress = 0;
+      break;
+    }
   }
-  
-  // Update carriage positions (follow the locomotive with delay)
-  updateCarriagePositions(train, grid, gridSize);
-  
-  // Update smoke particles for freight trains
-  updateTrainSmoke(train, delta, speedMultiplier, grid, gridSize, isMobile);
-  
+
+  if (train.progress < 0) train.progress = 0;
+
+  updateCarriagePositions(train);
   return true;
 }
 
+// ============================================================================
+// Fleet Step（按线路调度：线路校验 → 推进 → 补车）
+// ============================================================================
+
+export interface StepTrainOptions {
+  isMobile?: boolean;
+  /** 时段需求系数（见 trainDemandFactor） */
+  demandFactor?: number;
+  /** 网格版本号：与 cache.version 不同会重新规划轨道线路 */
+  version?: number;
+}
+
 /**
- * Update positions of all carriages to follow the locomotive
+ * 推进整个列车系统一帧：校验线路拓扑 → 更新在途列车 → 按线路配车补车（班次错峰）。
+ * 返回下一帧的列车列表（可能移除已失效线路的车次并加入新车次）。
  */
-function updateCarriagePositions(
-  train: Train,
+export function stepTrainSystem(
+  trains: Train[],
   grid: Tile[][],
-  gridSize: number
-): void {
-  // For newly spawned trains, start carriages behind the locomotive at the spawn point
-  // They will gradually spread out as the train moves
-  const spawnTile = train.path[0];
-  
-  for (let i = 0; i < train.carriages.length; i++) {
-    const carriage = train.carriages[i];
-    
-    if (i === 0) {
-      // Locomotive follows the train position directly
-      carriage.tileX = train.tileX;
-      carriage.tileY = train.tileY;
-      carriage.progress = train.progress;
-      carriage.direction = train.direction;
-    } else {
-      // Other carriages follow with offset
-      const targetProgress = train.progress - i * CARRIAGE_SPACING;
-      
-      // Calculate which tile this carriage should be on
-      let carriageTileX = train.tileX;
-      let carriageTileY = train.tileY;
-      let carriageProgress = targetProgress;
-      let carriageDirection = train.direction;
-      
-      // Walk back along the path to find carriage position
-      let pathIdx = train.pathIndex;
-      let foundValidPosition = false;
-      
-      while (carriageProgress < 0 && pathIdx > 0) {
-        pathIdx--;
-        carriageProgress += 1;
-        
-        if (pathIdx >= 0 && pathIdx < train.path.length) {
-          const prevTile = train.path[pathIdx];
-          carriageTileX = prevTile.x;
-          carriageTileY = prevTile.y;
-          foundValidPosition = true;
-          
-          // Determine direction from this tile to next
-          if (pathIdx + 1 < train.path.length) {
-            const nextTile = train.path[pathIdx + 1];
-            const dir = getDirectionToTile(prevTile.x, prevTile.y, nextTile.x, nextTile.y);
-            if (dir) carriageDirection = dir;
-          }
-        }
-      }
-      
-      // If we couldn't find enough path history (new train), stack carriages at spawn point
-      // with increasing progress offset to simulate "arriving" from off-map
-      if (!foundValidPosition && carriageProgress < 0) {
-        carriageTileX = spawnTile.x;
-        carriageTileY = spawnTile.y;
-        // Keep them just behind the spawn with negative progress clamped to 0
-        carriageProgress = 0;
-      }
-      
-      // Clamp progress to valid range
-      carriageProgress = Math.max(0, Math.min(0.99, carriageProgress));
-      
-      carriage.tileX = carriageTileX;
-      carriage.tileY = carriageTileY;
-      carriage.progress = carriageProgress;
-      carriage.direction = carriageDirection;
-    }
-  }
-}
-
-/**
- * Update smoke particles for freight train locomotives
- * Returns the screen position of the locomotive's smokestack for particle spawning
- */
-function getLocomotiveSmokestackPosition(
-  train: Train,
-  _grid: Tile[][],
-  _gridSize: number
-): { x: number; y: number; angle: number } | null {
-  const locomotive = train.carriages[0];
-  if (!locomotive || locomotive.type !== 'locomotive') return null;
-  
-  const { screenX, screenY } = gridToScreen(locomotive.tileX, locomotive.tileY, 0, 0);
-  
-  // Calculate track offset (same logic as drawCarriage)
-  const trackSide = getTrackSide(locomotive.direction);
-  const trackOffset = TILE_WIDTH * TRACK_SEPARATION_RATIO / 2;
-  const offsetMultiplier = trackSide === 0 ? 1 : -1;
-  
-  const centerX = screenX + TILE_WIDTH / 2;
-  const centerY = screenY + TILE_HEIGHT / 2;
-  const meta = DIRECTION_META[locomotive.direction];
-  
-  // Get perpendicular offset (same as straight track logic in drawCarriage)
-  let perpX = 0, perpY = 0;
-  let correctedMultiplier = offsetMultiplier;
-  
-  if (locomotive.direction === 'north' || locomotive.direction === 'south') {
-    perpX = ISO_EW.x;
-    perpY = ISO_EW.y;
-    correctedMultiplier = -offsetMultiplier;
-  } else {
-    perpX = ISO_NS.x;
-    perpY = ISO_NS.y;
-  }
-  
-  const offsetX = perpX * trackOffset * correctedMultiplier;
-  const offsetY = perpY * trackOffset * correctedMultiplier;
-  
-  const locoX = centerX + meta.vec.dx * locomotive.progress + offsetX;
-  const locoY = centerY + meta.vec.dy * locomotive.progress + offsetY;
-  
-  // Position smokestack at front of locomotive (offset forward in direction of travel)
-  const stackOffsetX = Math.cos(meta.angle) * LOCOMOTIVE_STACK_X;
-  const stackOffsetY = Math.sin(meta.angle) * LOCOMOTIVE_STACK_X;
-  
-  return {
-    x: locoX + stackOffsetX,
-    y: locoY + stackOffsetY - 8, // Raise it above the locomotive body
-    angle: meta.angle,
-  };
-}
-
-/**
- * Update smoke particles for a freight train
- */
-function updateTrainSmoke(
-  train: Train,
+  gridSize: number,
   delta: number,
   speedMultiplier: number,
-  grid: Tile[][],
-  gridSize: number,
-  isMobile: boolean
-): void {
-  // Only freight trains emit smoke
-  if (train.type !== 'freight') {
-    train.smokeParticles = [];
-    return;
-  }
-  
-  // Don't emit smoke while stopped at station
-  if (train.atStation) {
-    // Still update existing particles
-    updateExistingSmoke(train, delta, speedMultiplier);
-    return;
-  }
-  
-  const maxParticles = isMobile ? TRAIN_SMOKE_MAX_PARTICLES_MOBILE : TRAIN_SMOKE_MAX_PARTICLES;
-  const spawnInterval = isMobile ? TRAIN_SMOKE_SPAWN_INTERVAL_MOBILE : TRAIN_SMOKE_SPAWN_INTERVAL;
-  
-  // Get smokestack position
-  const stackPos = getLocomotiveSmokestackPosition(train, grid, gridSize);
-  if (!stackPos) {
-    updateExistingSmoke(train, delta, speedMultiplier);
-    return;
-  }
-  
-  // Spawn new smoke particles
-  train.smokeSpawnTimer += delta * speedMultiplier;
-  
-  while (train.smokeSpawnTimer >= spawnInterval && train.smokeParticles.length < maxParticles) {
-    train.smokeSpawnTimer -= spawnInterval;
-    
-    // Spawn with some randomness around the stack
-    const spawnX = stackPos.x + (Math.random() - 0.5) * 4;
-    const spawnY = stackPos.y + (Math.random() - 0.5) * 2;
-    
-    // Initial velocity: mostly upward with slight drift in train direction
-    const driftAngle = stackPos.angle + (Math.random() - 0.5) * 0.8;
-    const vx = Math.cos(driftAngle) * TRAIN_SMOKE_DRIFT_SPEED * 0.3 + (Math.random() - 0.5) * TRAIN_SMOKE_DRIFT_SPEED * 0.5;
-    const vy = -TRAIN_SMOKE_RISE_SPEED * (0.7 + Math.random() * 0.6);
-    
-    // Random particle properties
-    const size = TRAIN_SMOKE_PARTICLE_SIZE_MIN + Math.random() * (TRAIN_SMOKE_PARTICLE_SIZE_MAX - TRAIN_SMOKE_PARTICLE_SIZE_MIN);
-    const maxAge = TRAIN_SMOKE_PARTICLE_MAX_AGE * (0.6 + Math.random() * 0.8);
-    
-    train.smokeParticles.push({
-      x: spawnX,
-      y: spawnY,
-      vx,
-      vy,
-      age: 0,
-      maxAge,
-      size,
-      opacity: TRAIN_SMOKE_BASE_OPACITY * (0.7 + Math.random() * 0.6),
-    });
-  }
-  
-  // Reset spawn timer if at max particles
-  if (train.smokeParticles.length >= maxParticles) {
-    train.smokeSpawnTimer = 0;
-  }
-  
-  // Update existing particles
-  updateExistingSmoke(train, delta, speedMultiplier);
-}
+  trainIdRef: { current: number },
+  cache: TrainSystemCache | null,
+  options: StepTrainOptions = {}
+): Train[] {
+  const isMobile = options.isMobile ?? false;
+  const demandFactor = options.demandFactor ?? 1;
 
-/**
- * Update existing smoke particles (movement, aging, culling)
- */
-function updateExistingSmoke(
-  train: Train,
-  delta: number,
-  speedMultiplier: number
-): void {
-  const adjustedDelta = delta * speedMultiplier;
-  
-  train.smokeParticles = train.smokeParticles.filter(particle => {
-    particle.age += adjustedDelta;
-    
-    if (particle.age >= particle.maxAge) {
-      return false; // Remove old particles
+  // 1) 轨道线路（按网格版本缓存）
+  let plan: RailPlan;
+  if (cache && options.version !== undefined) {
+    if (cache.version !== options.version || !cache.plan) {
+      cache.version = options.version;
+      cache.plan = planRailLines(grid, gridSize);
+      cache.spawnTimer = 0;
     }
-    
-    // Update position
-    particle.x += particle.vx * adjustedDelta;
-    particle.y += particle.vy * adjustedDelta;
-    
-    // Apply drag (slow down horizontal drift)
-    particle.vx *= 0.98;
-    
-    // Slow down vertical rise as particle ages
-    particle.vy *= 0.995;
-    
-    // Grow particle size over time (puff expands)
-    particle.size += TRAIN_SMOKE_PARTICLE_GROWTH * adjustedDelta;
-    
+    plan = cache.plan;
+  } else {
+    plan = planRailLines(grid, gridSize);
+  }
+  const lineById = new Map<number, RailLine>();
+  for (const line of plan.lines) lineById.set(line.id, line);
+
+  // 2) 线路被删除 / 改线（长度或制式变化）→ 车次退出运营
+  let fleet = trains.filter((train) => {
+    if (train.lineId === undefined) return false;
+    const line = lineById.get(train.lineId);
+    if (!line) return false;
+    if (train.lineKind !== line.kind) return false;
+    if (!train.route || train.route.length !== line.path.length) return false;
     return true;
   });
+
+  // 3) 推进在途列车
+  const allTrains = fleet;
+  fleet = fleet.filter((train) => updateTrain(train, delta, speedMultiplier, grid, gridSize, allTrains));
+
+  // 4) 按线路配车补车（限流：每个补车周期最多发 1 列）
+  const spawnInterval = isMobile ? TRAIN_SPAWN_INTERVAL_MOBILE : TRAIN_SPAWN_INTERVAL;
+  if (cache) {
+    cache.spawnTimer -= delta * speedMultiplier;
+    if (cache.spawnTimer > 0) return fleet;
+    cache.spawnTimer = spawnInterval;
+  }
+  if (plan.lines.length === 0) return fleet;
+
+  let railCount = 0;
+  let hsrCount = 0;
+  let metroCount = 0;
+  const lineUsage = new Map<number, number>();
+  const linePassenger = new Map<number, number>();
+  const lineFreight = new Map<number, number>();
+  for (const train of fleet) {
+    const kind = getLineKind(train);
+    if (kind === 'rail') railCount++;
+    else if (kind === 'high_speed') hsrCount++;
+    else metroCount++;
+    const id = train.lineId!;
+    lineUsage.set(id, (lineUsage.get(id) ?? 0) + 1);
+    if (train.type === 'passenger') linePassenger.set(id, (linePassenger.get(id) ?? 0) + 1);
+    else if (train.type === 'freight') lineFreight.set(id, (lineFreight.get(id) ?? 0) + 1);
+  }
+
+  const railCap = isMobile ? MAX_TRAINS_MOBILE : MAX_TRAINS;
+  const hsrCap = isMobile ? MAX_HSR_TRAINS_MOBILE : MAX_HSR_TRAINS;
+  const metroCap = isMobile ? MAX_METRO_TRAINS_MOBILE : MAX_METRO_TRAINS;
+
+  // 找到缺口率最大（缺额 / 目标）的线路补 1 列
+  let bestLine: RailLine | null = null;
+  let bestDeficit = 0;
+  for (const line of plan.lines) {
+    const target = railLineFleet(line, demandFactor);
+    const have = lineUsage.get(line.id) ?? 0;
+    if (have >= target) continue;
+    if (line.kind === 'rail' && railCount >= railCap) continue;
+    if (line.kind === 'high_speed' && hsrCount >= hsrCap) continue;
+    if (line.kind === 'metro' && metroCount >= metroCap) continue;
+    const deficit = (target - have) / Math.max(1, target);
+    if (deficit > bestDeficit) {
+      bestDeficit = deficit;
+      bestLine = line;
+    }
+  }
+
+  if (bestLine) {
+    const line = bestLine;
+    const have = lineUsage.get(line.id) ?? 0;
+    let trainType: TrainType;
+    if (line.kind === 'metro') trainType = 'metro';
+    else if (line.kind === 'high_speed') trainType = 'high_speed';
+    else {
+      // 普铁客货混跑：首车必为客车（保证线路有客运服务），之后客货交替
+      const p = linePassenger.get(line.id) ?? 0;
+      const f = lineFreight.get(line.id) ?? 0;
+      trainType = p <= f ? 'passenger' : 'freight';
+    }
+    const stopIndex = have % Math.max(1, line.stops.length);
+    const train = createLineTrain(trainIdRef.current++, line, trainType, stopIndex);
+    fleet.push(train);
+  }
+
+  return fleet;
 }
-
-// ============================================================================
-// Train Drawing
-// ============================================================================
-
-/**
- * Draw a single train carriage on the correct track based on direction
- * Handles curve interpolation for smooth movement on curved tracks
- */
-function drawCarriage(
-  ctx: CanvasRenderingContext2D,
-  carriage: TrainCarriage,
-  zoom: number,
-  grid: Tile[][],
-  gridSize: number,
-  visualHour: number,
-  trainId: number,
-  isMobile: boolean = false,
-  isHighSpeed: boolean = false
-): void {
-  const { screenX, screenY } = gridToScreen(carriage.tileX, carriage.tileY, 0, 0);
-  
-  // Get track type for this tile to check if we're on a curve
-  let trackType: TrackType = 'straight_ns';
-  if (carriage.tileX >= 0 && carriage.tileX < gridSize && 
-      carriage.tileY >= 0 && carriage.tileY < gridSize) {
-    const network: RailNetwork = isHighSpeed ? 'high_speed' : 'standard';
-    const connections = getAdjacentRail(grid, gridSize, carriage.tileX, carriage.tileY, network);
-    trackType = getTrackType(connections);
-  }
-  
-  // Calculate track offset based on direction
-  const trackSide = getTrackSide(carriage.direction);
-  const trackOffset = TILE_WIDTH * TRACK_SEPARATION_RATIO / 2;
-  const offsetMultiplier = trackSide === 0 ? 1 : -1;
-  
-  let carX: number, carY: number, carAngle: number;
-  
-  // Check if we're on a curve and should interpolate
-  const curveGeometry = getCurveGeometry(trackType, screenX, screenY);
-  const curveTraversal = curveGeometry ? getCurveTraversalDirection(trackType, carriage.direction) : null;
-  
-  if (curveGeometry && curveTraversal) {
-    // We're on a curve - interpolate position and angle along the bezier
-    const { from, to, control } = curveGeometry;
-    const { entryT, exitT, entryDirection } = curveTraversal;
-    const exitDirection = carriage.direction;
-    
-    // Map progress (0-1) to curve parameter t
-    const t = entryT + (exitT - entryT) * carriage.progress;
-    
-    // Check if we're traversing the curve in reverse (from high t to low t)
-    const isReverse = exitT < entryT;
-    
-    // Get position and angle on the curve
-    const bezierResult = bezierPositionAndAngle(from, control, to, t, isReverse);
-    
-    // Get perpendiculars and multipliers for entry and exit directions
-    // For right-hand traffic, trains should be on the RIGHT side relative to direction of travel
-    // EW tracks: east-bound on SOUTH side, west-bound on NORTH side
-    // NS tracks: north-bound on EAST side, south-bound on WEST side
-    //
-    // The track side must be consistent so trains stay on inner/outer through curves:
-    // - West-bound (north side of EW) turning north should stay outer → east side of NS
-    // - East-bound (south side of EW) turning south should stay outer → west side of NS
-    const getOffsetForDirection = (dir: CarDirection) => {
-      const trackSide = getTrackSide(dir);
-      const baseMultiplier = trackSide === 0 ? 1 : -1;
-      
-      if (dir === 'north' || dir === 'south') {
-        // NS tracks: flip the multiplier so north-bound is on EAST side, south-bound on WEST
-        // This maintains inner/outer consistency through curves
-        return { perp: ISO_EW, multiplier: -baseMultiplier };
-      } else {
-        // EW tracks: east-bound on SOUTH side, west-bound on NORTH side
-        return { perp: ISO_NS, multiplier: baseMultiplier };
-      }
-    };
-    
-    const entryOffset = getOffsetForDirection(entryDirection);
-    const exitOffset = getOffsetForDirection(exitDirection);
-    
-    // Compute entry and exit offset vectors
-    const entryOffsetX = entryOffset.perp.x * entryOffset.multiplier;
-    const entryOffsetY = entryOffset.perp.y * entryOffset.multiplier;
-    const exitOffsetX = exitOffset.perp.x * exitOffset.multiplier;
-    const exitOffsetY = exitOffset.perp.y * exitOffset.multiplier;
-    
-    // Use smooth interpolation (ease in/out) instead of linear
-    // This keeps the train closer to the correct track at entry/exit
-    // and smoothly transitions through the middle
-    const smoothProgress = carriage.progress * carriage.progress * (3 - 2 * carriage.progress);
-    
-    // Interpolate offset vectors with smooth blending
-    const offsetX = entryOffsetX + (exitOffsetX - entryOffsetX) * smoothProgress;
-    const offsetY = entryOffsetY + (exitOffsetY - entryOffsetY) * smoothProgress;
-    
-    // Normalize the interpolated offset to maintain constant distance from center
-    const offsetLen = Math.hypot(offsetX, offsetY);
-    const normalizedOffsetX = offsetLen > 0 ? offsetX / offsetLen : 0;
-    const normalizedOffsetY = offsetLen > 0 ? offsetY / offsetLen : 0;
-    
-    // Apply track offset
-    carX = bezierResult.x + normalizedOffsetX * trackOffset;
-    carY = bezierResult.y + normalizedOffsetY * trackOffset;
-    carAngle = bezierResult.angle;
-  } else {
-    // Straight track or unknown - use linear interpolation
-    const centerX = screenX + TILE_WIDTH / 2;
-    const centerY = screenY + TILE_HEIGHT / 2;
-    const meta = DIRECTION_META[carriage.direction];
-    
-    // Get perpendicular direction and multiplier for offset
-    // Must match the curve logic for consistent track assignment:
-    // - NS tracks: north-bound on EAST side, south-bound on WEST side
-    // - EW tracks: east-bound on SOUTH side, west-bound on NORTH side
-    let perpX = 0, perpY = 0;
-    let correctedMultiplier = offsetMultiplier;
-    
-    if (carriage.direction === 'north' || carriage.direction === 'south') {
-      perpX = ISO_EW.x;
-      perpY = ISO_EW.y;
-      // Flip multiplier for NS tracks to maintain inner/outer consistency with curves
-      correctedMultiplier = -offsetMultiplier;
-    } else {
-      perpX = ISO_NS.x;
-      perpY = ISO_NS.y;
-    }
-    
-    const offsetX = perpX * trackOffset * correctedMultiplier;
-    const offsetY = perpY * trackOffset * correctedMultiplier;
-    
-    carX = centerX + meta.vec.dx * carriage.progress + offsetX;
-    carY = centerY + meta.vec.dy * carriage.progress + offsetY;
-    carAngle = meta.angle;
-  }
-  
-  ctx.save();
-  ctx.translate(carX, carY);
-  ctx.rotate(carAngle);
-
-  // 缩小视图时整体略缩（与旧版 0.65 → 0.55 的比例一致），精灵本体按 0.65 基准烘焙
-  const sizeRatio = zoom >= 0.8 ? 1 : 0.55 / 0.65;
-  if (sizeRatio !== 1) ctx.scale(sizeRatio, sizeRatio);
-
-  drawTrainCarSprite(ctx, carriage.type, carriage.color);
-  if (carriage.type === 'locomotive') {
-    drawLocomotiveHeadlight(ctx, visualHour, trainId, isMobile);
-  }
-
-  ctx.restore();
-}
-
-/**
- * Draw all trains
- */
-export function drawTrains(
-  ctx: CanvasRenderingContext2D,
-  trains: Train[],
-  offset: { x: number; y: number },
-  zoom: number,
-  canvasSize: { width: number; height: number },
-  grid: Tile[][],
-  gridSize: number,
-  visualHour: number,
-  isMobile: boolean = false
-): void {
-  const dpr = window.devicePixelRatio || 1;
-  
-  ctx.save();
-  ctx.scale(dpr * zoom, dpr * zoom);
-  ctx.translate(offset.x / zoom, offset.y / zoom);
-  
-  // Calculate viewport bounds for culling
-  const viewWidth = canvasSize.width / (dpr * zoom);
-  const viewHeight = canvasSize.height / (dpr * zoom);
-  const viewLeft = -offset.x / zoom - TILE_WIDTH * 2;
-  const viewTop = -offset.y / zoom - TILE_HEIGHT * 4;
-  const viewRight = viewWidth - offset.x / zoom + TILE_WIDTH * 2;
-  const viewBottom = viewHeight - offset.y / zoom + TILE_HEIGHT * 4;
-  
-  // Sort trains by depth for proper rendering order
-  const sortedTrains = [...trains].sort((a, b) => {
-    const depthA = a.tileX + a.tileY;
-    const depthB = b.tileX + b.tileY;
-    return depthA - depthB;
-  });
-  
-  for (const train of sortedTrains) {
-    // Draw carriages from back to front
-    for (let i = train.carriages.length - 1; i >= 0; i--) {
-      const carriage = train.carriages[i];
-      
-      // Viewport culling
-      const { screenX, screenY } = gridToScreen(carriage.tileX, carriage.tileY, 0, 0);
-      if (screenX < viewLeft || screenX > viewRight || 
-          screenY < viewTop || screenY > viewBottom) {
-        continue;
-      }
-      
-      drawCarriage(ctx, carriage, zoom, grid, gridSize, visualHour, train.id, isMobile, train.type === 'high_speed');
-    }
-    
-    // Draw smoke particles for freight trains (after carriages so they appear above)
-    if (train.type === 'freight' && train.smokeParticles.length > 0) {
-      drawTrainSmoke(ctx, train, viewLeft, viewRight, viewTop, viewBottom);
-    }
-  }
-  
-  ctx.restore();
-}
-
-/**
- * Draw smoke particles for a freight train
- */
-function drawTrainSmoke(
-  ctx: CanvasRenderingContext2D,
-  train: Train,
-  viewLeft: number,
-  viewRight: number,
-  viewTop: number,
-  viewBottom: number
-): void {
-  for (const particle of train.smokeParticles) {
-    // Viewport culling for particles
-    if (particle.x < viewLeft - 50 || particle.x > viewRight + 50 || 
-        particle.y < viewTop - 100 || particle.y > viewBottom + 50) {
-      continue;
-    }
-    
-    // Calculate age-based opacity (quick fade in, slow fade out)
-    const ageRatio = particle.age / particle.maxAge;
-    let ageOpacity: number;
-    if (ageRatio < 0.15) {
-      // Quick fade in
-      ageOpacity = ageRatio / 0.15;
-    } else {
-      // Slow fade out
-      ageOpacity = 1 - ((ageRatio - 0.15) / 0.85);
-    }
-    
-    const finalOpacity = particle.opacity * ageOpacity;
-    if (finalOpacity <= 0.01) continue;
-    
-    // Draw compact smoke puff - dark gray core
-    ctx.fillStyle = `rgba(40, 40, 45, ${finalOpacity})`;
-    ctx.beginPath();
-    ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
-    ctx.fill();
-    
-    // Subtle lighter center highlight
-    if (particle.size > 2) {
-      ctx.fillStyle = `rgba(70, 70, 80, ${finalOpacity * 0.5})`;
-      ctx.beginPath();
-      ctx.arc(particle.x, particle.y - particle.size * 0.2, particle.size * 0.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-

@@ -13,8 +13,21 @@
  * 与图集里画好的车位线一一对应；游戏里模拟停放的车辆就停在这些位置。
  */
 
+import type { Building } from '@/types/game';
 import { msg } from 'gt-next';
 import type { LandmarkDefinition } from './landmarks';
+
+/** 每栋别墅有一个专属车位，独立于公共停车场目录。 */
+export type VillaType = 'terrace_villa' | 'pool_villa' | 'mansion';
+
+export function isVilla(type: string): type is VillaType {
+  return type === 'terrace_villa' || type === 'pool_villa' || type === 'mansion';
+}
+
+/** 独立停车场扩城后仍保留同一实体编号，固定设施沿用格坐标。 */
+export function parkingSiteId(building: Building, x: number, y: number) {
+  return building.freeLot && 'id' in building ? `building:${building.id}` : `${x},${y}`;
+}
 
 export type ParkingKind =
   | 'surface'

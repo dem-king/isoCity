@@ -8,18 +8,18 @@
  * - 接近机动车信号灯路口看红绿灯；铁路道口让行；同车道防追尾；优先汇入相邻自行车道。
  * - 骑行者由城市生活调度器（cityLife/useCityLife）按真实出行生成：从住宅/店铺门口的非机动车路缘
  *   淡入出发，按目的地贪心择向骑行，到达目的地路缘后淡出回收；本系统不再随机生成骑行者。
- * - 纯 Canvas 矢量绘制（无需外部贴图），低缩放自动降级 LOD。
  */
 
 import { speedMultiplierFor } from './speedMultiplier';
 import React, { useCallback, useRef } from 'react';
 import { Tile } from '@/types/game';
 import { isCarRoadType, type NonMotorizedKind } from '@/lib/roadTypes';
-import { TILE_WIDTH, TILE_HEIGHT, CarDirection, WorldRenderState } from './types';
-import type { JourneyPurpose } from './types';
+import { CarDirection, WorldRenderState } from './types';
+import type { JourneyPurpose, ParkedVehicle, TrafficWait, TravelerAppearance } from './types';
+import { stopCurbSearch, type CurbSearch } from './cityLife/curbParking';
 import { DIRECTION_META } from './constants';
+import { advanceRoadProgress, resolveFreeRoadTraversal } from './freeRoadVehiclePath';
 import {
-  gridToScreen,
   isTraversableTileForMode,
   canEnterTileForMode,
   getDirectionOptions,
@@ -29,9 +29,7 @@ import {
 import { getTrafficLightState, canProceedThroughIntersection } from './trafficSystem';
 import { isRailroadCrossing, shouldStopAtCrossing } from './railSystem';
 import { isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
-import { drawBikeSprite } from './sprites/vehicleSprites';
 import { cyclistWeatherSpeedFactor } from '@/games/isocity/realism/ambient';
-import { hash01 } from './pedestrianWeather';
 import type { Weather } from '@/games/isocity/types/realism';
 
 // ============================================================================
@@ -40,10 +38,15 @@ import type { Weather } from '@/games/isocity/types/realism';
 
 export interface NonMotorizedVehicle {
   id: number;
+  departingFrom?: ParkedVehicle;
+  curbSearch?: CurbSearch;
+  journeyId?: number;
+  waitingFor?: TrafficWait;
   kind: NonMotorizedKind;
   tileX: number;
   tileY: number;
   direction: CarDirection;
+  entryDir?: CarDirection;
   progress: number;
   speed: number; // 基础速度（格 / 秒）
   age: number;
@@ -67,6 +70,7 @@ export interface NonMotorizedVehicle {
   fadeOut?: number;
   /** 骑行出行来源（调度器据此安排返程） */
   journey?: {
+    appearance?: TravelerAppearance;
     leg: 'outbound' | 'inbound';
     purpose: JourneyPurpose;
     destX: number;
@@ -97,12 +101,6 @@ export interface NonMotorizedSystemRefs {
 export interface NonMotorizedSystemState {
   worldStateRef: React.MutableRefObject<WorldRenderState>;
   gridVersionRef: React.MutableRefObject<number>;
-  state: {
-    stats: {
-      population: number;
-    };
-  };
-  isMobile: boolean;
 }
 
 interface NetworkCache {
@@ -111,8 +109,6 @@ interface NetworkCache {
   intersections: Set<number>;
 }
 
-const NON_MOTORIZED_MIN_ZOOM = 0.45;
-const NON_MOTORIZED_MIN_ZOOM_MOBILE = 0.55;
 /** 骑行者到达/放弃后的淡出时长（秒） */
 export const CYCLIST_FADE_OUT_SECONDS = 0.65;
 
@@ -127,9 +123,6 @@ const RIDER_SHIRT_COLORS = [
 ];
 const HELMET_COLORS = ['#ffffff', '#facc15', '#ef4444', '#3b82f6', '#f8fafc', '#111827'];
 const DELIVERY_BOX_COLORS = ['#fbbf24', '#fbbf24', '#2563eb', '#f97316']; // 黄 / 蓝 外卖箱为主
-/** 雨披颜色：雨天骑行者披在身上的彩色雨披 */
-const PONCHO_COLORS = ['#f2c230', '#2f6fb5', '#d94f3d', '#3f9d6b', '#8a6fc0', '#e9edf2'];
-
 const OPPOSITE_DIR: Record<CarDirection, CarDirection> = {
   north: 'south',
   south: 'north',
@@ -252,6 +245,7 @@ function pickNextDirectionForCyclist(
 
 export interface CyclistSpec {
   id: number;
+  journeyId?: number;
   kind: NonMotorizedKind;
   /** 出发路缘格（家门口/目的地门口） */
   tileX: number;
@@ -276,6 +270,7 @@ export function createCyclist(spec: CyclistSpec): NonMotorizedVehicle {
     : (Math.random() < 0.3 ? pickRandom(HELMET_COLORS) : null);
   return {
     id: spec.id,
+    journeyId: spec.journeyId,
     kind,
     tileX: spec.tileX,
     tileY: spec.tileY,
@@ -309,7 +304,7 @@ export function cyclistLaneOffset(direction: CarDirection, roadType: string): nu
 
 export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState: NonMotorizedSystemState) {
   const { vehiclesRef, trafficLightTimerRef, trainsRef } = refs;
-  const { worldStateRef, gridVersionRef, isMobile } = systemState;
+  const { worldStateRef, gridVersionRef } = systemState;
 
   const networkCacheRef = useRef<NetworkCache | null>(null);
 
@@ -342,10 +337,7 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
   }, [gridVersionRef]);
 
   const updateNonMotorizedVehicles = useCallback((delta: number) => {
-    const { grid, gridSize, speed: currentSpeed, zoom: currentZoom } = worldStateRef.current;
-    const minZoom = isMobile ? NON_MOTORIZED_MIN_ZOOM_MOBILE : NON_MOTORIZED_MIN_ZOOM;
-    // 缩得太小时跳过更新但保留实例，放大后立即恢复
-    if (currentZoom < minZoom) return;
+    const { grid, gridSize, speed: currentSpeed } = worldStateRef.current;
     if (!grid || gridSize <= 0) return;
     if (vehiclesRef.current.length === 0) return;
 
@@ -373,12 +365,17 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
     const updated: NonMotorizedVehicle[] = [];
     for (const prev of vehiclesRef.current) {
       // 使用帧初快照的浅拷贝更新：既符合不可变数据规范，也避免同帧遍历顺序影响防追尾判断
-      const v: NonMotorizedVehicle = { ...prev };
+      const v: NonMotorizedVehicle = { ...prev, waitingFor: undefined };
+      if (v.curbSearch?.state === 'waiting' && isTraversableTileForMode(grid, gridSize, v.tileX, v.tileY, v.kind)) {
+        updated.push(v);
+        continue;
+      }
       v.age += delta * speedMultiplier;
 
       // 门口淡入 / 到达淡出
       if (v.fadeIn !== undefined && v.fadeIn < 1) {
-        v.fadeIn = Math.min(1, v.fadeIn + delta * speedMultiplier * 2.2);
+        v.fadeIn = Math.min(1, v.fadeIn + delta * speedMultiplier * (v.departingFrom ? 1.25 : 2.2));
+        if (v.fadeIn === 1) v.departingFrom = undefined;
       }
       if (v.fadeOut !== undefined) {
         v.fadeOut -= delta * speedMultiplier;
@@ -401,6 +398,7 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
               if (isTraversableTileForMode(grid, gridSize, nx, ny, v.kind)) {
                 v.tileX = nx;
                 v.tileY = ny;
+                v.entryDir = undefined;
                 v.progress = 0.5;
                 const opts = getDirectionOptionsForMode(grid, gridSize, nx, ny, v.kind);
                 if (opts.length > 0) v.direction = pickRandom(opts);
@@ -414,6 +412,12 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
               }
             }
           }
+        }
+        if (relocated && v.curbSearch) {
+          stopCurbSearch({ mode: 'bike', bike: v });
+          v.fadeOut = CYCLIST_FADE_OUT_SECONDS;
+          updated.push(v);
+          continue;
         }
         if (!relocated) {
           if (v.fadeOut === undefined) {
@@ -432,49 +436,47 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
         const nextY = v.tileY + stepMeta.step.y;
         const nextInBounds = nextX >= 0 && nextY >= 0 && nextX < gridSize && nextY < gridSize;
 
-        let shouldStop = false;
-
         // 1. 机动车信号灯路口（含从慢行道驶入路口前看灯）
         const currentIsIntersection = cache.intersections.has(v.tileY * gridSize + v.tileX);
         const nextIsIntersection = nextInBounds && cache.intersections.has(nextY * gridSize + nextX);
         if (!currentIsIntersection && nextIsIntersection) {
           if (!canProceedThroughIntersection(v.direction, lightState)) {
-            shouldStop = true;
+            v.waitingFor = 'signal';
           }
         }
 
         // 2. 铁路道口让行
-        if (!shouldStop && trainsRef.current.length > 0) {
+        if (!v.waitingFor && trainsRef.current.length > 0) {
           if (isRailroadCrossing(grid, gridSize, v.tileX, v.tileY)) {
             if (shouldStopAtCrossing(trainsRef.current, v.tileX, v.tileY) && v.progress < 0.3) {
-              shouldStop = true;
+              v.waitingFor = 'rail';
             }
           }
-          if (!shouldStop && v.progress > 0.5 && nextInBounds && isRailroadCrossing(grid, gridSize, nextX, nextY)) {
+          if (!v.waitingFor && v.progress > 0.5 && nextInBounds && isRailroadCrossing(grid, gridSize, nextX, nextY)) {
             if (shouldStopAtCrossing(trainsRef.current, nextX, nextY)) {
-              shouldStop = true;
+              v.waitingFor = 'rail';
             }
           }
         }
 
         // 3. 同车道前车避让（自行车与电动车都检查）
-        if (!shouldStop) {
+        if (!v.waitingFor) {
           const sameTile = byTile.get(v.tileY * gridSize + v.tileX);
           if (sameTile) {
             for (const other of sameTile) {
               if (other.id === v.id || other.direction !== v.direction) continue;
               if (other.progress > v.progress && other.progress - v.progress < 0.24) {
-                shouldStop = true;
+                v.waitingFor = 'traffic';
                 break;
               }
             }
           }
-          if (!shouldStop && v.progress > 0.72 && nextInBounds) {
+          if (!v.waitingFor && v.progress > 0.72 && nextInBounds) {
             const nextTileVehicles = byTile.get(nextY * gridSize + nextX);
             if (nextTileVehicles) {
               for (const other of nextTileVehicles) {
                 if (other.id !== v.id && other.direction === v.direction && other.progress < 0.28) {
-                  shouldStop = true;
+                  v.waitingFor = 'traffic';
                   break;
                 }
               }
@@ -482,9 +484,10 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
           }
         }
 
-        if (!shouldStop) {
+        if (!v.waitingFor) {
           const effSpeed = v.speed * getRoadSpeedFactor(curType) * weatherSpeed;
-          v.progress += effSpeed * delta * speedMultiplier;
+          const traversal = resolveFreeRoadTraversal(worldStateRef.current.roadNet, grid, v.tileX, v.tileY, v.entryDir, v.direction);
+          v.progress = advanceRoadProgress(v.progress, effSpeed * delta * speedMultiplier, traversal);
         }
 
         let guard = 0;
@@ -496,6 +499,11 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
 
           // 前方格不允许进入：在当前格重新选向
           if (!canEnterTileForMode(grid, gridSize, nx, ny, v.direction, v.kind)) {
+            if (v.curbSearch?.state === 'rerouting') {
+              stopCurbSearch({ mode: 'bike', bike: v });
+              v.fadeOut = CYCLIST_FADE_OUT_SECONDS;
+              break;
+            }
             const options = getDirectionOptionsForMode(grid, gridSize, v.tileX, v.tileY, v.kind);
             if (options.length > 0) {
               const others = options.filter(d => d !== v.direction);
@@ -510,6 +518,7 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
 
           v.tileX = nx;
           v.tileY = ny;
+          v.entryDir = v.direction;
           v.progress -= 1;
 
           // 沿规划路线推进一格
@@ -517,16 +526,17 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
             v.pathIndex = Math.min(v.pathIndex + 1, v.path.length - 1);
           }
 
+          // 在终点保持进格方向；停车后不能再为下一段随机转向。
+          if (v.goal && !v.arrived && v.tileX === v.goal.x && v.tileY === v.goal.y) {
+            v.arrived = true;
+            v.progress = 0;
+            v.fadeOut = CYCLIST_FADE_OUT_SECONDS;
+            break;
+          }
           const newType = grid[v.tileY][v.tileX].building.type;
           const nextDir = pickNextDirectionForCyclist(grid, gridSize, v, newType);
           if (nextDir) {
             v.direction = nextDir;
-          }
-
-          // 抵达目的地路缘：到达并开始淡出（真正在目的地「下车进门」，不是路中消失）
-          if (v.goal && !v.arrived && v.tileX === v.goal.x && v.tileY === v.goal.y) {
-            v.arrived = true;
-            v.fadeOut = CYCLIST_FADE_OUT_SECONDS;
           }
         }
       }
@@ -535,77 +545,12 @@ export function useNonMotorizedSystem(refs: NonMotorizedSystemRefs, systemState:
       const targetOffset = getTargetLaneOffset(v.direction, grid[v.tileY][v.tileX].building.type);
       v.laneOffset += (targetOffset - v.laneOffset) * Math.min(1, delta * 8);
 
+      if (v.arrived) v.waitingFor = undefined;
       updated.push(v);
     }
 
     vehiclesRef.current = updated;
-  }, [worldStateRef, vehiclesRef, trafficLightTimerRef, trainsRef, isMobile, getNetworkCache]);
+  }, [worldStateRef, vehiclesRef, trafficLightTimerRef, trainsRef, getNetworkCache]);
 
-  const drawNonMotorizedVehicles = useCallback((ctx: CanvasRenderingContext2D) => {
-    const { offset: currentOffset, zoom: currentZoom, grid, gridSize } = worldStateRef.current;
-    const minZoom = isMobile ? NON_MOTORIZED_MIN_ZOOM_MOBILE : NON_MOTORIZED_MIN_ZOOM;
-    if (currentZoom < minZoom) return;
-    if (!grid || gridSize <= 0 || vehiclesRef.current.length === 0) return;
-
-    const canvas = ctx.canvas;
-    const dpr = window.devicePixelRatio || 1;
-
-    ctx.save();
-    ctx.scale(dpr * currentZoom, dpr * currentZoom);
-    ctx.translate(currentOffset.x / currentZoom, currentOffset.y / currentZoom);
-
-    const viewLeft = -currentOffset.x / currentZoom - TILE_WIDTH;
-    const viewTop = -currentOffset.y / currentZoom - TILE_HEIGHT * 2;
-    const viewWidth = canvas.width / (dpr * currentZoom);
-    const viewHeight = canvas.height / (dpr * currentZoom);
-    const viewRight = viewLeft + viewWidth + TILE_WIDTH * 2;
-    const viewBottom = viewTop + viewHeight + TILE_HEIGHT * 3;
-
-    const visible: { v: NonMotorizedVehicle; x: number; y: number; angle: number }[] = [];
-
-    for (const v of vehiclesRef.current) {
-      const { screenX, screenY } = gridToScreen(v.tileX, v.tileY, 0, 0);
-      const centerX = screenX + TILE_WIDTH / 2;
-      const centerY = screenY + TILE_HEIGHT / 2;
-      const meta = DIRECTION_META[v.direction];
-      const px = centerX + meta.vec.dx * v.progress + meta.normal.nx * v.laneOffset;
-      const py = centerY + meta.vec.dy * v.progress + meta.normal.ny * v.laneOffset;
-
-      if (px < viewLeft - 30 || px > viewRight + 30 || py < viewTop - 30 || py > viewBottom + 30) {
-        continue;
-      }
-      visible.push({ v, x: px, y: py, angle: meta.angle });
-    }
-
-    // 按屏幕纵向排序，前后遮挡关系更自然
-    visible.sort((a, b) => a.y - b.y);
-
-    // 雨/暴雨天：多数骑行者披上雨披（按车辆 id 稳定分配，不逐帧闪烁）
-    const weather: Weather = worldStateRef.current.clock?.weather ?? 'clear';
-    const rainPoncho = weather === 'rain' || weather === 'storm';
-    const ponchoChance = weather === 'storm' ? 0.8 : 0.68;
-
-    for (const item of visible) {
-      const poncho = rainPoncho && hash01(item.v.id, 53) < ponchoChance
-        ? PONCHO_COLORS[Math.abs(Math.round(item.v.id)) % PONCHO_COLORS.length]
-        : null;
-      const alpha = Math.min(
-        item.v.fadeIn ?? 1,
-        item.v.fadeOut !== undefined ? Math.max(0, Math.min(1, item.v.fadeOut / CYCLIST_FADE_OUT_SECONDS)) : 1
-      );
-      ctx.save();
-      ctx.translate(item.x, item.y);
-      ctx.rotate(item.angle);
-      if (alpha < 1) ctx.globalAlpha = alpha;
-      drawBikeSprite(ctx, item.v.kind, item.v.id, poncho);
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }, [worldStateRef, vehiclesRef, isMobile]);
-
-  return {
-    updateNonMotorizedVehicles,
-    drawNonMotorizedVehicles,
-  };
+  return { updateNonMotorizedVehicles };
 }

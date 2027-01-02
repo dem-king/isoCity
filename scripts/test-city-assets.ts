@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { closeSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { decompressFromEncodedURIComponent } from 'lz-string';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FenceThumb } from '@/components/game/FenceThumb';
 import { calculateSpriteCoords, selectSpriteSource } from '@/components/game/buildingSprite';
 import { getPedestrianDestinationType } from '@/components/game/gridFinders';
 import { DECOR_BUILDING_TYPES, isFenceType } from '@/games/isocity/types/decorations';
@@ -10,19 +13,47 @@ import { compressGameState, decompressGameState } from '@/lib/shareState';
 import { bulldozeTile, createInitialGameState, getBuildingSize, placeBuilding, requiresWaterAdjacency, simulateTick } from '@/lib/simulation';
 import { BUILDING_STATS, TOOL_INFO } from '@/types/game';
 
-// 小区入口等图集并非 2048×2048。每张原图只读一次 PNG 签名和 IHDR 尺寸。
+// 小区入口等图集并非 2048×2048。发布包可能只有同名 WebP，按实际图集尺寸校验裁剪。
 const sheetSizes = new Map<string, { width: number; height: number }>();
+function webpDimensions(header: Buffer, src: string) {
+  assert.equal(header.toString('ascii', 0, 4), 'RIFF', src);
+  assert.equal(header.toString('ascii', 8, 12), 'WEBP', src);
+  switch (header.toString('ascii', 12, 16)) {
+    case 'VP8X':
+      return { width: header.readUIntLE(24, 3) + 1, height: header.readUIntLE(27, 3) + 1 };
+    case 'VP8L': {
+      assert.equal(header[20], 0x2f, src);
+      const packed = header.readUInt32LE(21);
+      return { width: (packed & 0x3fff) + 1, height: ((packed >>> 14) & 0x3fff) + 1 };
+    }
+    case 'VP8 ':
+      assert.equal(header.toString('hex', 23, 26), '9d012a', src);
+      return { width: header.readUInt16LE(26) & 0x3fff, height: header.readUInt16LE(28) & 0x3fff };
+    default:
+      assert.fail(`未知的 WebP 图集格式 ${src}`);
+  }
+}
+
 function getSheetSize(src: string) {
   const cached = sheetSizes.get(src);
   if (cached) return cached;
 
-  const header = Buffer.alloc(24);
-  const fd = openSync(`public${src}`, 'r');
+  const original = `public${src}`;
+  const file = existsSync(original) ? original : original.replace(/\.png$/, '.webp');
+  const header = Buffer.alloc(30);
+  const fd = openSync(file, 'r');
+  let bytes: number;
   try {
-    assert.equal(readSync(fd, header), header.length, src);
+    bytes = readSync(fd, header);
   } finally {
     closeSync(fd);
   }
+  if (file.endsWith('.webp')) {
+    const size = webpDimensions(header.subarray(0, bytes), file);
+    sheetSizes.set(src, size);
+    return size;
+  }
+  assert.ok(bytes >= 24, src);
   assert.equal(header.toString('hex', 0, 8), '89504e470d0a1a0a', src);
   assert.equal(header.toString('ascii', 12, 16), 'IHDR', src);
   const size = { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
@@ -39,11 +70,24 @@ assert.deepEqual(legacy.map((_, x) => packed.g[0][x][1]), [98, 99, 179, 180, 203
 
 const types = [...DECOR_BUILDING_TYPES, ...LANDMARK_TOOL_TYPES];
 assert.equal(new Set(types).size, types.length);
+const fenceIcons = types.filter(isFenceType).map(type => {
+  const icon = renderToStaticMarkup(createElement(FenceThumb, { type }));
+  assert.ok(icon.includes('/assets/fence-thumbs.webp'), type);
+  return icon;
+});
+assert.equal(new Set(fenceIcons).size, fenceIcons.length, '每种围栏应有独立的缩略图');
+assert.deepEqual(getSheetSize('/assets/fence-thumbs.webp'), { width: 512, height: 384 });
 for (const row of city.grid) {
   for (const tile of row) tile.building.type = 'grass';
 }
+const region=createInitialGameState(176);
+for(const row of region.grid) for(const t of row) t.building.type='grass';
+const archive=city;
 for (const [i, type] of types.entries()) {
   const { width, height } = getBuildingSize(type);
+  // The atlas round-trip fixture deliberately packs one origin per cell.
+  // Keep the placement sandbox independent and free of those marker cells.
+  const city = region;
   assert.equal(TOOL_INFO[type].size, width, type);
   assert.ok(TOOL_INFO[type].cost > 0 && BUILDING_STATS[type], type);
   const x = 4, y = 4;
@@ -74,7 +118,7 @@ for (const [i, type] of types.entries()) {
       `${type} (${pack.id}) 的裁剪框超出 ${source.source} 的 ${sheet.width}×${sheet.height} 范围`);
     }
   }
-  city.grid[10 + Math.floor(i / 32)][i % 32].building.type = type;
+  archive.grid[10 + Math.floor(i / 32)][i % 32].building.type = type;
   if (type === 'bus_stop') city.grid[y][x - 1].building.type = 'grass';
 }
 for (const [x, pack] of SPRITE_PACKS.entries()) {

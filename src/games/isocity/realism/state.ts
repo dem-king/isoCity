@@ -19,6 +19,8 @@ import type {
   YearbookEntry,
 } from '../types/realism';
 import { INFINITE_MONEY } from '@/lib/money';
+import { validFreeBuildings } from '@/lib/freeBuildingSave';
+import { bindFreeBuildings } from '../freeBuildings';
 import {
   DEFAULT_REALISM_FEATURES,
   DEFAULT_REALISM_SETTINGS,
@@ -27,7 +29,15 @@ import {
 } from '../config/realism';
 import { computeClock, createInitialClock } from './clock';
 import { createInitialParkingState, normalizeParkingState } from './parking';
+import { normalizeCitizenFeed, normalizeFeedHistory } from '@/games/isocity/feedback';
+import type { CitizenPost } from '../feedback/types';
+import { normalizeCitizenNotebook } from '@/games/isocity/feedback/notebook';
+import { reconcileRoadNetTiles } from '../roadNet/apply';
+import { sanitizeDistricts, syncCommunities } from '../districts';
+import { normalizeHealthcare } from './healthcareSave';
+import { normalizeInventory } from '../inventory';
 import { isRoadType } from '@/lib/roadTypes';
+import { isDeckLevel } from '../roadHeight';
 import { isPedestrianGateType, isVehicleGateType } from '../types/orientation';
 
 /**
@@ -133,6 +143,7 @@ export interface InitialRealismFields {
   realismMetrics: RealismMetrics;
   telemetry: RealismTelemetry;
   parking: GameState['parking'];
+  citizenFeed: CitizenPost[];
 }
 
 export function createInitialRealismFields(): InitialRealismFields {
@@ -151,6 +162,7 @@ export function createInitialRealismFields(): InitialRealismFields {
     realismMetrics: createDefaultMetrics(),
     telemetry: createDefaultTelemetry(),
     parking: createInitialParkingState(),
+    citizenFeed: [],
   };
 }
 
@@ -207,11 +219,16 @@ function normalizeTrips(raw: unknown): Trip[] {
     if (mode !== 'walk' && mode !== 'bike' && mode !== 'transit' && mode !== 'car') continue;
     const destType = item.destType;
     if (destType !== 'job' && destType !== 'shop' && destType !== 'school' && destType !== 'park' && destType !== 'home' && destType !== 'freight') continue;
-    let path: Array<{ x: number; y: number }> | undefined;
+    let path: Trip['path'];
     if (Array.isArray(item.path)) {
       path = [];
       for (const p of item.path) {
-        if (isObject(p)) path.push({ x: Number(p.x) || 0, y: Number(p.y) || 0 });
+        if (!isObject(p)) continue;
+        // 高架和地面可能共享同一坐标。旧档未指定层级时仍按地面处理。
+        path.push({
+          x: Number(p.x) || 0, y: Number(p.y) || 0,
+          ...(p.level === 0 || isDeckLevel(p.level) ? { level: p.level } : {}),
+        });
       }
     }
     out.push({
@@ -281,6 +298,10 @@ function normalizeRoadStates(raw: unknown): Record<string, RoadSegmentState> {
  */
 export function migrateGameState<T extends object>(input: T): T & GameState {
   const parsed = input as unknown as Record<string, unknown> & Partial<GameState>;
+  // 旧工具只会建普通道路，存量路段的几何仍由 roadNet 还原。
+  if (['free_road', 'free_curve'].includes(String(parsed.selectedTool))) parsed.selectedTool = 'road';
+  // 单格匝道仍按原方向通车，只替换读档时拿在手里的旧工具。
+  if (parsed.selectedTool === 'ramp_up' || parsed.selectedTool === 'ramp_down') parsed.selectedTool = 'elevated_road';
   const hadClock = isObject(parsed.clock);
   const prevVersion = typeof parsed.gameVersion === 'number' ? parsed.gameVersion : 0;
 
@@ -311,6 +332,12 @@ export function migrateGameState<T extends object>(input: T): T & GameState {
   parsed.realism = mergeRealismSettings(parsed.realism);
   // 停车状态：旧存档无该字段时初始化为空，新存档做一遍清洗
   parsed.parking = normalizeParkingState(parsed.parking);
+  // 市民吐槽：旧存档无该字段时补空数组，脏数据逐条清洗
+  if (!Number.isSafeInteger(parsed.citizenGridOffset)) parsed.citizenGridOffset = 0;
+  parsed.citizenFeed = normalizeCitizenFeed(parsed.citizenFeed, parsed.tick, parsed.gridSize, undefined, parsed.citizenGridOffset);
+  parsed.citizenFeedHistory = normalizeFeedHistory(parsed.citizenFeedHistory, parsed.tick);
+  parsed.citizenNotebook = normalizeCitizenNotebook(parsed.citizenNotebook, parsed.tick, parsed.gridSize, parsed.citizenGridOffset);
+  if (parsed.activePanel === 'citizen') parsed.activePanel = 'none';
 
   const defaultMetrics = createDefaultMetrics();
   if (isObject(parsed.realismMetrics)) {
@@ -330,7 +357,20 @@ export function migrateGameState<T extends object>(input: T): T & GameState {
   if (parsed.stats) {
     parsed.stats.money = INFINITE_MONEY;
   }
+  if (parsed.roadNet && parsed.grid) parsed.grid = reconcileRoadNetTiles(parsed.grid, parsed.roadNet);
+  // 路网恢复可能替换网格外壳。后续的库存和小区核对要能读到同一份手建实体。
+  if (Array.isArray(parsed.grid)) {
+    if (!validFreeBuildings(parsed.freeBuildings, parsed.grid.length)) throw new Error('存档中的自由建筑数据无效');
+    bindFreeBuildings(parsed.grid, parsed.freeBuildings);
+  }
   backfillParkGateOrientations(parsed.grid);
+  // 旧存档的围合住宅也应在暂停时就有小区名。先补齐门的朝向，再按实际围墙核对边界。
+  if (parsed.gridSize && Array.isArray(parsed.grid) && parsed.grid.length === parsed.gridSize) {
+    parsed.healthcare = normalizeHealthcare(parsed.healthcare, parsed.gridSize, parsed.tick);
+    parsed.inventory = normalizeInventory(parsed.inventory, parsed.grid, parsed.trips, parsed.tick);
+    parsed.districts = sanitizeDistricts(parsed.districts, parsed.gridSize);
+    parsed.districts = syncCommunities(parsed as GameState).districts;
+  }
   parsed.gameVersion = GAME_VERSION;
 
   // 清理旧版遗留字段合法性

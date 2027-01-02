@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useRef, useState, useCallback, useEffect, useEffectEvent } from 'react';
 import { useGame } from '@/context/GameContext';
 import { Tool } from '@/types/game';
 import { useMobile } from '@/hooks/useMobile';
@@ -20,15 +20,16 @@ import { useCopyRoomLink } from '@/hooks/useCopyRoomLink';
 import { useMultiplayerOptional } from '@/context/MultiplayerContext';
 import { ShareModal } from '@/components/multiplayer/ShareModal';
 import { Copy, Check, RotateCcw, RotateCw, Map as MapIcon } from 'lucide-react';
-import { TOOL_INFO } from '@/types/game';
-import { ToolThumb } from '@/components/game/ToolThumb';
-import { getRecentTools, useRecentTools } from '@/lib/recentTools';
+import { createRecentToolCycler } from '@/lib/recentTools';
 
 // Import game components
 import { OverlayMode } from '@/components/game/types';
 import { getOverlayForTool } from '@/components/game/overlays';
 import { OverlayModeToggle } from '@/components/game/OverlayModeToggle';
-import { Sidebar, FOCUS_BUILD_SEARCH_EVENT } from '@/components/game/Sidebar';
+import { DistrictPanel, useDistrictPlanner } from '@/components/game/DistrictPanel';
+import { Sidebar } from '@/components/game/Sidebar';
+import { BuildDock, useDockPreference, type DockGroup } from '@/components/game/BuildDock';
+import { BuildCatalogDialog } from '@/components/game/BuildCatalogDialog';
 import {
   BudgetPanel,
   StatisticsPanel,
@@ -36,72 +37,149 @@ import {
   AdvisorsPanel,
   YearbookPanel,
   BlueprintPanel,
+  CitizenFeedPanel,
 } from '@/components/game/panels';
+import { useCitizenMap } from '@/components/game/useCitizenMap';
+import { CitizenReminder } from '@/components/game/CitizenReminder';
+import { CitizenDanmaku } from '@/components/game/CitizenDanmaku';
 import { MiniMap } from '@/components/game/MiniMap';
+import type { CameraFootprint } from '@/components/game/roam/scene';
 import { TopBar } from '@/components/game/TopBar';
-import { CanvasIsometricGrid, RESET_VIEW_EVENT } from '@/components/game/CanvasIsometricGrid';
-import { WeatherOverlay } from '@/components/game/WeatherOverlay';
+import { CityScene, type CitySceneProps } from '@/components/game/CityScene';
 import { ViewRotateControl } from '@/components/game/ViewRotateControl';
-import { ViewRotation, normalizeViewRotation } from '@/components/game/viewRotation';
 import { ShortcutsHelp, openShortcutsHelp } from '@/components/game/ShortcutsHelp';
 import { KEY_TO_TOOL } from '@/components/game/keyboardShortcuts';
-
-// Persisted camera view rotation (0-3, each step = 90°)
-const VIEW_ROTATION_STORAGE_KEY = 'isocity-view-rotation';
-// Persisted sidebar collapsed state
-const SIDEBAR_COLLAPSED_STORAGE_KEY = 'isocity-sidebar-collapsed';
+import mobileStyles from '@/components/mobile/MobileBuild.module.css';
 
 // Cargo type names for notifications
 const CARGO_TYPE_NAMES = [msg('containers'), msg('bulk materials'), msg('oil')];
 
+type ViewportListener = (viewport: CameraFootprint) => void;
+
+// Keep frequent camera reports local to the map and compass. Moving in 3D
+// should not re-render Game, its construction panels or the simulation.
+function MapControls({ ref, showMiniMap, toggleMiniMap, onNavigate, onRotate }: {
+  ref: React.Ref<ViewportListener>;
+  showMiniMap: boolean;
+  toggleMiniMap: () => void;
+  onNavigate: (x: number, y: number) => void;
+  onRotate: (direction: 1 | -1) => void;
+}) {
+  const [viewport, setViewport] = useState<CameraFootprint | null>(null);
+  React.useImperativeHandle(ref, () => setViewport, []);
+  return (
+    <div className="relative flex flex-col items-end gap-1.5 justify-self-end lg:flex-row lg:items-center [&>*]:pointer-events-auto">
+      {showMiniMap && (
+        <div className="absolute bottom-full right-0 mb-2">
+          <MiniMap onNavigate={onNavigate} viewport={viewport} />
+        </div>
+      )}
+      <ViewRotateControl cameraAngle={viewport?.angle} onRotate={onRotate} />
+      <button type="button" onClick={toggleMiniMap} aria-expanded={showMiniMap}
+        aria-label="小地图" title={showMiniMap ? '折叠小地图 (M)' : '展开小地图 (M)'}
+        className="flex size-10 items-center justify-center rounded-xl border border-border/70 bg-card/95 shadow-lg hover:bg-muted">
+        <MapIcon className={showMiniMap ? 'size-4 text-primary' : 'size-4'} />
+      </button>
+    </div>
+  );
+}
+
 export default function Game({ onExit }: { onExit?: () => void }) {
   const gt = useGT();
   const m = useMessages();
-  const { state, setTool, setActivePanel, addMoney, addNotification, setSpeed, undo, canUndo, undoLabel, redo, canRedo, redoLabel, blueprintStamp, setBlueprintStamp, currentStyle } = useGame();
-  const [overlayMode, setOverlayMode] = useState<OverlayMode>('none');
+  const { state, setTool, setActivePanel, addMoney, addNotification, setSpeed, undo, redo, blueprintStamp, setBlueprintStamp } = useGame();
+  const [savedOverlay, setOverlayMode] = useState<OverlayMode>('none');
   const [overlayMenuOpen, setOverlayMenuOpen] = useState(false);
   const [miniMapCollapsed, setMiniMapCollapsed] = useState(false);
-  const recentTools = useRecentTools();
-  const [selectedTile, setSelectedTile] = useState<{ x: number; y: number } | null>(null);
-  const [viewRotation, setViewRotation] = useState<ViewRotation>(0);
-  const rotateView = useCallback((direction: 1 | -1) => {
-    setViewRotation(prev => normalizeViewRotation(prev + direction));
+  const [buildGroup, setBuildGroup] = useState<DockGroup | null>(null);
+  const [pinned, togglePin] = useDockPreference('pinned');
+  const [cycleRecentTool] = useState(createRecentToolCycler);
+  const [catalog, setCatalog] = useState<{ group?: string; section?: string } | null>(null);
+  const [pickingTool, setPickingTool] = useState(false);
+  const [placementPending, setPlacementPending] = useState(false);
+  const [selectedTile, setSelectedTile] = useState<CitySceneProps['selectedTile']>(null);
+  const [navigationTarget, setNavigationTarget] = useState<CitySceneProps['navigationTarget']>(null);
+  const [selectionCity, setSelectionCity] = useState(state.id);
+  if (selectionCity !== state.id) {
+    setSelectionCity(state.id);
+    setSelectedTile(null);
+    setNavigationTarget(null);
+  }
+  const onNavigationComplete = useCallback(() => setNavigationTarget(null), []);
+  const citizen = useCitizenMap(setNavigationTarget, setSelectedTile);
+  const planner = useDistrictPlanner();
+  const { close: closeDistricts } = planner;
+  const planning = !!planner.map;
+  const keepOverlayOnSelect = useEffectEvent(() => !!citizen.map || pickingTool);
+  const overlayMode = citizen.map?.temporary ?? savedOverlay;
+  const closeCitizenMap = citizen.map?.close;
+  const chooseOverlay = (mode: OverlayMode) => {
+    closeDistricts();
+    citizen.releaseLayer();
+    setOverlayMode(mode);
+  };
+  const mapControls = useRef<ViewportListener | null>(null);
+  const reportViewport = useCallback((next: CameraFootprint) => mapControls.current?.(next), []);
+  const navigateMap = useCallback((x: number, y: number) => setNavigationTarget({ x, y }), []);
+  const watchAmbulanceRef = useRef<((id: number) => void) | null>(null);
+  const rotate3DRef = useRef<((direction: 1 | -1) => void) | null>(null);
+  const turnCamera = useCallback((direction: 1 | -1) => {
+    rotate3DRef.current?.(direction);
   }, []);
-  const [navigationTarget, setNavigationTarget] = useState<{ x: number; y: number } | null>(null);
-  const [viewport, setViewport] = useState<{ offset: { x: number; y: number }; zoom: number; canvasSize: { width: number; height: number } } | null>(null);
   const isInitialMount = useRef(true);
-  const { isMobileDevice, isSmallScreen } = useMobile();
-  const isMobile = isMobileDevice || isSmallScreen;
+  const { isMobileDevice, isSmallScreen, isTouchDevice, screenWidth, screenHeight } = useMobile();
+  // Keep the same canvas (and its live trips and camera) on phones rotated to landscape.
+  const isMobile = isMobileDevice || isSmallScreen || (isTouchDevice && screenHeight < 540 && screenWidth < 1024);
   const [showShareModal, setShowShareModal] = useState(false);
   const multiplayer = useMultiplayerOptional();
 
-  // 侧边栏折叠状态（本地持久化）
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const sidebarRestoredRef = useRef(false);
-  const toggleSidebar = useCallback(() => setSidebarCollapsed(prev => !prev), []);
-  useEffect(() => {
-    // 延迟到下一帧恢复，避免在 effect 内同步 setState 触发级联渲染
-    const rafId = requestAnimationFrame(() => {
-      try {
-        if (window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === '1') {
-          setSidebarCollapsed(true);
-        }
-      } catch {
-        // localStorage unavailable - keep expanded
-      }
-      sidebarRestoredRef.current = true;
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, []);
-  useEffect(() => {
-    if (!sidebarRestoredRef.current) return;
-    try {
-      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
-    } catch {
-      // ignore persistence failures
+  // 选择工具、取同款和盖蓝图互斥。切换工具不会关闭已固定的素材栏。
+  const chooseTool = useCallback((tool: Tool) => {
+    closeDistricts();
+    setPickingTool(false);
+    setBlueprintStamp(null);
+    setSelectedTile(null);
+    if (!pinned || tool === 'select' || tool === 'bulldoze') setBuildGroup(null);
+    setTool(tool);
+  }, [closeDistricts, setBlueprintStamp, setTool, pinned]);
+
+  const openDistricts = () => {
+    closeCitizenMap?.();
+    chooseTool('select');
+    setOverlayMenuOpen(false);
+    setOverlayMode('none');
+    planner.select();
+  };
+
+  const changePickingTool = useCallback((active: boolean) => {
+    if (active) {
+      closeDistricts();
+      closeCitizenMap?.();
+      setOverlayMenuOpen(false);
+      setBlueprintStamp(null);
+      setSelectedTile(null);
+      if (!pinned) setBuildGroup(null);
+      setTool('select');
     }
-  }, [sidebarCollapsed]);
-  
+    setPickingTool(active);
+  }, [closeDistricts, closeCitizenMap, pinned, setBlueprintStamp, setTool]);
+
+  const showCatalog = useCallback((group?: string, section?: string) => {
+    setPickingTool(false);
+    setOverlayMenuOpen(false);
+    closeDistricts();
+    setCatalog({ group, section });
+  }, [closeDistricts]);
+
+  // 小屏下建造时暂时让出地图位置，关闭面板后恢复玩家原来的偏好。
+  const compactMap = screenWidth < 1280;
+  const showMiniMap = !miniMapCollapsed && !(compactMap && buildGroup) && !selectedTile;
+  const toggleMiniMap = useCallback(() => {
+    if (compactMap && buildGroup) setBuildGroup(null);
+    setSelectedTile(null);
+    setMiniMapCollapsed(showMiniMap);
+  }, [buildGroup, compactMap, showMiniMap]);
+
   // Cheat code system
   const {
     triggeredCheat,
@@ -121,13 +199,16 @@ export default function Game({ onExit }: { onExit?: () => void }) {
   // Multiplayer sync
   const {
     isMultiplayer,
-    isHost,
-    playerCount,
     roomCode,
     players,
-    broadcastPlace,
     leaveRoom,
   } = useMultiplayerSync();
+
+  // The launcher keeps its multiplayer provider mounted when returning to the city list.
+  const handleExit = useCallback(() => {
+    if (roomCode) leaveRoom();
+    onExit?.();
+  }, [roomCode, leaveRoom, onExit]);
   
   const { copied: copiedRoomLink, handleCopyRoomLink } = useCopyRoomLink(roomCode, 'coop');
   const initialSelectedToolRef = useRef<Tool | null>(null);
@@ -140,39 +221,6 @@ export default function Game({ onExit }: { onExit?: () => void }) {
     currentSelectedToolRef.current = state.selectedTool;
   }, [state.selectedTool]);
 
-  // Restore + persist the camera view rotation.
-  // Restore is deferred to the next frame (same pattern as the landing page)
-  // and the persist effect waits for it so the default 0° never overwrites a
-  // saved orientation before it has been read back.
-  const rotationRestoredRef = useRef(false);
-  useEffect(() => {
-    const restoreRotation = () => {
-      try {
-        const saved = window.localStorage.getItem(VIEW_ROTATION_STORAGE_KEY);
-        if (saved !== null) {
-          const parsed = parseInt(saved, 10);
-          if (!Number.isNaN(parsed)) {
-            setViewRotation(normalizeViewRotation(parsed));
-          }
-        }
-      } catch {
-        // localStorage unavailable - keep default view
-      }
-      rotationRestoredRef.current = true;
-    };
-    const rafId = requestAnimationFrame(restoreRotation);
-    return () => cancelAnimationFrame(rafId);
-  }, []);
-
-  useEffect(() => {
-    if (!rotationRestoredRef.current) return;
-    try {
-      window.localStorage.setItem(VIEW_ROTATION_STORAGE_KEY, String(viewRotation));
-    } catch {
-      // ignore persistence failures
-    }
-  }, [viewRotation]);
-  
   // Track the initial selectedTool after localStorage loads (with a small delay to allow state to load)
   useEffect(() => {
     if (!hasCapturedInitialTool.current) {
@@ -193,22 +241,19 @@ export default function Game({ onExit }: { onExit?: () => void }) {
       return;
     }
     
-    // Select tool always resets overlay to none (user is explicitly switching to select)
+    // Visiting a post and sampling both switch to select. Keep the current layer, especially underground tracks.
     if (state.selectedTool === 'select') {
-      setTimeout(() => {
-        setOverlayMode('none');
-      }, 0);
       previousSelectedToolRef.current = state.selectedTool;
-      return;
+      if (keepOverlayOnSelect()) return;
+      const timer = setTimeout(() => setOverlayMode('none'), 0);
+      return () => clearTimeout(timer);
     }
     
     // Subway tool sets overlay when actively selected (not on page load)
     if (state.selectedTool === 'subway' || state.selectedTool === 'subway_station') {
-      setTimeout(() => {
-        setOverlayMode('subway');
-      }, 0);
       previousSelectedToolRef.current = state.selectedTool;
-      return;
+      const timer = setTimeout(() => setOverlayMode('subway'), 0);
+      return () => clearTimeout(timer);
     }
     
     // Don't auto-set overlay until we've captured the initial tool
@@ -230,16 +275,15 @@ export default function Game({ onExit }: { onExit?: () => void }) {
     // Update previous tool reference
     previousSelectedToolRef.current = state.selectedTool;
     
-    setTimeout(() => {
-      setOverlayMode(getOverlayForTool(state.selectedTool));
-    }, 0);
+    const timer = setTimeout(() => setOverlayMode(getOverlayForTool(state.selectedTool)), 0);
+    return () => clearTimeout(timer);
   }, [state.selectedTool]);
   
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't trigger shortcuts when typing in input fields
       const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      if (e.defaultPrevented || e.isComposing || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) {
         return;
       }
 
@@ -250,28 +294,37 @@ export default function Game({ onExit }: { onExit?: () => void }) {
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        undo();
+        if (!isMobile || !placementPending) undo();
         return;
       }
 
       // 重做：Ctrl+Shift+Z / Ctrl+Y
       if ((e.ctrlKey || e.metaKey) && ((e.shiftKey && e.key.toLowerCase() === 'z') || (!e.shiftKey && e.key.toLowerCase() === 'y'))) {
         e.preventDefault();
-        redo();
+        if (!isMobile || !placementPending) redo();
         return;
       }
 
       if (e.key === 'Escape') {
         if (overlayMenuOpen) {
           setOverlayMenuOpen(false);
+        } else if (planning) {
+          closeDistricts();
+        } else if (pickingTool) {
+          setPickingTool(false);
+        } else if (closeCitizenMap) {
+          closeCitizenMap();
         } else if (blueprintStamp) {
           setBlueprintStamp(null);
-        } else if (overlayMode !== 'none') {
-          setOverlayMode('none');
+        } else if (state.selectedTool !== 'select') {
+          // 先退出当前工具（与右键一致）；选中服务建筑时自动打开的数据覆盖层会随工具一起复位
+          setTool('select');
+        } else if (buildGroup) {
+          setBuildGroup(null);
         } else if (selectedTile) {
           setSelectedTile(null);
-        } else if (state.selectedTool !== 'select') {
-          setTool('select');
+        } else if (overlayMode !== 'none') {
+          setOverlayMode('none');
         }
         return;
       }
@@ -291,24 +344,24 @@ export default function Game({ onExit }: { onExit?: () => void }) {
       } else if (e.key === 'q' || e.key === 'Q') {
         // Rotate camera view counter-clockwise
         e.preventDefault();
-        rotateView(-1);
+        turnCamera(-1);
       } else if (e.key === 'e' || e.key === 'E') {
         // Rotate camera view clockwise
         e.preventDefault();
-        rotateView(1);
+        turnCamera(1);
       } else if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         // Toggle pause/unpause: if paused (speed 0), resume to normal (speed 1)
         // If running, pause (speed 0)
         setSpeed(state.speed === 0 ? 1 : 0);
       } else if (e.key === 'g' || e.key === 'G') {
-        // 聚焦侧栏建筑搜索
+        if (isMobile || e.repeat) return;
         e.preventDefault();
-        window.dispatchEvent(new Event(FOCUS_BUILD_SEARCH_EVENT));
+        showCatalog();
       } else if (e.key === 'm' || e.key === 'M') {
         // 折叠 / 展开小地图
         e.preventDefault();
-        setMiniMapCollapsed(prev => !prev);
+        toggleMiniMap();
       } else if (e.key === 'o' || e.key === 'O') {
         // 打开 / 关闭数据视图面板
         e.preventDefault();
@@ -317,46 +370,43 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         // 全局搜索
         e.preventDefault();
         openCommandMenu();
-      } else if (e.key === 'Home') {
-        // 复位视角：旋转归零、缩放 1x、地图居中
-        e.preventDefault();
-        setViewRotation(0);
-        window.setTimeout(() => window.dispatchEvent(new Event(RESET_VIEW_EVENT)), 0);
       } else if (e.key === '`') {
         // 轮换最近使用的工具
         e.preventDefault();
-        const recents = getRecentTools();
-        if (recents.length > 0) {
-          const currentIndex = recents.indexOf(state.selectedTool);
-          const next = recents[(currentIndex + 1) % recents.length];
-          if (next) setTool(next);
-        }
+        const next = cycleRecentTool(state.selectedTool);
+        if (next) chooseTool(next);
       } else {
         // 工具快捷键：1/2/3 道路类，R/C/I 分区，B 推土机
         const hotkeyTool = KEY_TO_TOOL[e.key.toLowerCase()];
         if (hotkeyTool) {
           e.preventDefault();
-          setTool(hotkeyTool);
+          chooseTool(hotkeyTool);
         }
       }
     };
     
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [state.selectedTool, state.speed, selectedTile, setTool, setSpeed, overlayMode, overlayMenuOpen, rotateView, undo, redo, blueprintStamp, setBlueprintStamp]);
+  }, [state.selectedTool, state.speed, selectedTile, setTool, setSpeed, overlayMode, overlayMenuOpen, turnCamera, undo, redo, blueprintStamp, setBlueprintStamp, closeCitizenMap, planning, closeDistricts, buildGroup, pickingTool, cycleRecentTool, chooseTool, isMobile, placementPending, showCatalog, toggleMiniMap]);
 
-  // 画布右键取消：优先退出当前工具，其次关闭覆盖层 / 取消选中地块
+  // 画布右键取消：优先退出当前工具，再关闭地块详情，保留正在查看的图层
   const handleCanvasCancel = useCallback(() => {
-    if (blueprintStamp) {
+    if (planning) {
+      closeDistricts();
+    } else if (closeCitizenMap) {
+      closeCitizenMap();
+    } else if (blueprintStamp) {
       setBlueprintStamp(null);
     } else if (state.selectedTool !== 'select') {
       setTool('select');
-    } else if (overlayMode !== 'none') {
-      setOverlayMode('none');
+    } else if (buildGroup) {
+      setBuildGroup(null);
     } else if (selectedTile) {
       setSelectedTile(null);
+    } else if (overlayMode !== 'none') {
+      setOverlayMode('none');
     }
-  }, [state.selectedTool, overlayMode, selectedTile, setTool, blueprintStamp, setBlueprintStamp]);
+  }, [state.selectedTool, overlayMode, selectedTile, setTool, blueprintStamp, setBlueprintStamp, closeCitizenMap, planning, closeDistricts, buildGroup]);
 
   // Handle cheat code triggers
   useEffect(() => {
@@ -409,17 +459,68 @@ export default function Game({ onExit }: { onExit?: () => void }) {
     }
   }, [addMoney, addNotification, gt, m]);
 
+  const citizenFeedPanel = citizen.enabled && (
+    <CitizenFeedPanel
+      open={state.activePanel === 'citizen'}
+      onLocate={citizen.locate}
+      onShowMap={citizen.showMap}
+      focusId={citizen.focusId}
+    />
+  );
+  const canShowCitizenPosts = !planning && citizen.enabled && !citizen.map && state.activePanel === 'none'
+    && state.selectedTool === 'select' && !selectedTile && !blueprintStamp && !isTipVisible
+    && !buildGroup && !pickingTool && !catalog && !overlayMenuOpen && !showShareModal && !showVinnieDialog;
+  const citizenReminder = (
+    <>
+      <CitizenReminder mobile={isMobile} onRead={citizen.read} onLocate={post => citizen.locate(post, true, true)}
+        visible={canShowCitizenPosts} />
+      <CitizenDanmaku key={state.id} mobile={isMobile} multiplayer={isMultiplayer}
+        onRead={citizen.read} visible={canShowCitizenPosts} />
+    </>
+  );
+
+  // The camera stays put when the shelf or tile summary opens. Only floating controls move.
+  const mobileShell = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const shell = mobileShell.current;
+    if (!isMobile || !shell) return;
+    const top = shell.querySelector<HTMLElement>('[data-mobile-topbar]');
+    const bottom = shell.querySelector<HTMLElement>('[data-mobile-toolbar]');
+    if (!top || !bottom) return;
+    const align = () => {
+      shell.style.setProperty('--mobile-top', top.offsetHeight + 'px');
+      shell.style.setProperty('--mobile-controls-bottom', (bottom.offsetHeight + 8) + 'px');
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(top);
+    observer.observe(bottom);
+    return () => observer.disconnect();
+  }, [isMobile]);
+
+  const tipToast = !planning && state.activePanel === 'none' && !citizen.map && !catalog && !pickingTool &&
+    !buildGroup && !blueprintStamp && state.selectedTool === 'select' && !selectedTile && (
+    <TipToast
+      message={currentTip || ''}
+      isVisible={isTipVisible}
+      onContinue={onTipContinue}
+      onSkipAll={onTipSkipAll}
+    />
+  );
+
   // Mobile layout
   if (isMobile) {
     return (
       <TooltipProvider>
-        <div className="w-full h-full overflow-hidden bg-background flex flex-col">
+        <div ref={mobileShell} className={mobileStyles.shell}>
           {/* Mobile Top Bar */}
           <MobileTopBar 
-            selectedTile={selectedTile && state.selectedTool === 'select' ? state.grid[selectedTile.y]?.[selectedTile.x] ?? null : null}
+            selectedTile={state.selectedTool === 'select' ? selectedTile : null}
+            onSelectRoad={setSelectedTile}
             onCloseTile={() => setSelectedTile(null)}
+            onWatchAmbulance={id => watchAmbulanceRef.current?.(id)}
             onShare={() => setShowShareModal(true)}
-            onExit={onExit}
+            onExit={onExit && handleExit}
           />
           
           {/* Share Modal for mobile co-op */}
@@ -431,38 +532,33 @@ export default function Game({ onExit }: { onExit?: () => void }) {
           )}
           
           {/* Main canvas area - fills remaining space, with padding for top/bottom bars */}
-          <div className="flex-1 relative overflow-hidden" style={{ paddingTop: '72px', paddingBottom: '76px' }}>
-            <CanvasIsometricGrid 
+          <div className={mobileStyles.map}>
+            <CityScene
               overlayMode={overlayMode} 
               selectedTile={selectedTile} 
               setSelectedTile={setSelectedTile}
               isMobile={true}
+              watchAmbulanceRef={watchAmbulanceRef}
+              onPlacementPendingChange={setPlacementPending}
+              pickingTool={pickingTool}
+              onPickingToolChange={changePickingTool}
+              onPickTool={chooseTool}
+              onCancel={handleCanvasCancel}
+              districtMap={planner.map}
+              showDistrictNames={planner.showNames}
+              citizenMap={citizen.map}
+              navigationTarget={navigationTarget}
+              onNavigationComplete={onNavigationComplete}
               onBargeDelivery={handleBargeDelivery}
-              viewRotation={viewRotation}
-              onRotateView={rotateView}
+              rotate3DRef={rotate3DRef}
             />
-            <WeatherOverlay />
-            {blueprintStamp && (
-              <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[92vw] rounded-full border border-primary/40 bg-card/95 backdrop-blur-md px-4 py-1.5 text-xs shadow-lg flex items-center gap-3">
-                <span className="truncate">
-                  蓝图印章：<span className="font-medium">{blueprintStamp.name}</span>
-                  <span className="text-muted-foreground">（{blueprintStamp.width}×{blueprintStamp.height}，点击地块作为左上角 · 右键 / Esc 取消）</span>
-                </span>
-                <button
-                  type="button"
-                  className="text-muted-foreground hover:text-foreground shrink-0"
-                  onClick={() => setBlueprintStamp(null)}
-                >
-                  取消
-                </button>
-              </div>
-            )}
-
+            {citizenReminder}
+            {planning && <DistrictPanel planner={planner} onLocate={setNavigationTarget} mobile={isMobile} />}
             {/* Mobile view rotation buttons */}
-            <div className="absolute right-[calc(0.75rem+env(safe-area-inset-right))] bottom-[calc(6.5rem+env(safe-area-inset-bottom))] z-20 flex gap-2">
+            <div className="absolute right-[calc(0.75rem+env(safe-area-inset-right))] bottom-[var(--mobile-controls-bottom,7rem)] z-20 flex gap-2">
               <button
                 type="button"
-                onClick={() => rotateView(-1)}
+                onClick={() => turnCamera(-1)}
                 className="flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl border border-white/15 bg-slate-950/80 text-[11px] text-white shadow-lg active:scale-95"
                 aria-label="向左旋转视角"
               >
@@ -471,7 +567,7 @@ export default function Game({ onExit }: { onExit?: () => void }) {
               </button>
               <button
                 type="button"
-                onClick={() => rotateView(1)}
+                onClick={() => turnCamera(1)}
                 className="flex h-11 w-11 flex-col items-center justify-center gap-0.5 rounded-xl border border-white/15 bg-slate-950/80 text-[11px] text-white shadow-lg active:scale-95"
                 aria-label="向右旋转视角"
               >
@@ -481,8 +577,8 @@ export default function Game({ onExit }: { onExit?: () => void }) {
             </div>
             
             {/* Multiplayer Players Indicator - Mobile */}
-            {isMultiplayer && (
-              <div className="absolute top-2 right-2 z-20">
+            {!planning && isMultiplayer && state.selectedTool === 'select' && !pickingTool && !selectedTile && (
+              <div className="absolute left-2 top-[calc(var(--mobile-top)+0.5rem)] z-20">
                 <div className="bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1.5 shadow-lg">
                   <div className="flex items-center gap-1.5 text-xs text-white">
                     {roomCode && (
@@ -518,29 +614,29 @@ export default function Game({ onExit }: { onExit?: () => void }) {
           </div>
           
           {/* Mobile Bottom Toolbar */}
-          <MobileToolbar 
+          <MobileToolbar
+            onDistricts={openDistricts}
+            picking={pickingTool}
+            placementPending={placementPending}
+            onPick={changePickingTool}
+            onSelect={chooseTool}
             onOpenPanel={(panel) => setActivePanel(panel)}
             overlayMode={overlayMode}
-            setOverlayMode={setOverlayMode}
+            setOverlayMode={chooseOverlay}
           />
           
           {/* Panels - render as fullscreen modals on mobile */}
           {state.activePanel === 'budget' && <BudgetPanel />}
           {state.activePanel === 'statistics' && <StatisticsPanel />}
           {state.activePanel === 'advisors' && <AdvisorsPanel />}
+          {citizenFeedPanel}
           {state.activePanel === 'yearbook' && <YearbookPanel />}
           {state.activePanel === 'blueprint' && <BlueprintPanel selectedTile={selectedTile} />}
           {state.activePanel === 'settings' && <SettingsPanel />}
           
           <VinnieDialog open={showVinnieDialog} onOpenChange={setShowVinnieDialog} />
           
-          {/* Tip Toast for helping new players */}
-          <TipToast
-            message={currentTip || ''}
-            isVisible={isTipVisible}
-            onContinue={onTipContinue}
-            onSkipAll={onTipSkipAll}
-          />
+          {tipToast}
         </div>
       </TooltipProvider>
     );
@@ -550,24 +646,32 @@ export default function Game({ onExit }: { onExit?: () => void }) {
   return (
     <TooltipProvider>
       <div className="w-full h-full overflow-hidden bg-background flex">
-        <Sidebar onExit={onExit} collapsed={sidebarCollapsed} onToggleCollapse={toggleSidebar} />
+        <Sidebar planning={planning} onDistricts={planning ? closeDistricts : openDistricts} onExit={onExit && handleExit} />
         
-        <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${sidebarCollapsed ? 'ml-12' : 'ml-56'}`}>
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           <TopBar />
-          <div className="flex-1 min-h-0 relative overflow-visible">
-            <CanvasIsometricGrid 
+          <div className="flex-1 min-h-0 relative overflow-visible [--tile-panel-width:clamp(19rem,24vw,21rem)]">
+            <CityScene
               overlayMode={overlayMode} 
               selectedTile={selectedTile} 
               setSelectedTile={setSelectedTile}
+              districtMap={planner.map}
+              showDistrictNames={planner.showNames}
+              citizenMap={citizen.map}
               navigationTarget={navigationTarget}
-              onNavigationComplete={() => setNavigationTarget(null)}
-              onViewportChange={setViewport}
+              onNavigationComplete={onNavigationComplete}
+              onLocateTile={navigateMap}
+              onChangeOverlay={chooseOverlay}
+              onViewportChange={reportViewport}
               onBargeDelivery={handleBargeDelivery}
-              viewRotation={viewRotation}
-              onRotateView={rotateView}
+              rotate3DRef={rotate3DRef}
               onCancel={handleCanvasCancel}
+              pickingTool={pickingTool}
+              onPickingToolChange={changePickingTool}
+              onPickTool={chooseTool}
             />
-            <WeatherOverlay />
+            {citizenReminder}
+            {planning && <DistrictPanel planner={planner} onLocate={setNavigationTarget} mobile={isMobile} />}
             {blueprintStamp && (
               <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-auto max-w-[92vw] rounded-full border border-primary/40 bg-card/95 backdrop-blur-md px-4 py-1.5 text-xs shadow-lg flex items-center gap-3">
                 <span className="truncate">
@@ -584,63 +688,43 @@ export default function Game({ onExit }: { onExit?: () => void }) {
               </div>
             )}
 
-            {/* 底部 Dock：数据视图（左） / 最近使用（中） / 视角 + 小地图（右） */}
-            <div className="absolute bottom-4 left-0 right-0 z-50 flex items-end justify-between gap-4 px-4 pointer-events-none">
-              <div className="pointer-events-auto">
+            {/* 两侧给数据视图、视角和小地图留位。中间面板开合不改变画布尺寸。 */}
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 z-40 grid grid-cols-[44px_minmax(0,1fr)_44px] items-end gap-2 lg:grid-cols-[minmax(0,1fr)_min(880px,calc(100%_-_19rem))_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_min(880px,calc(100%_-_22rem))_minmax(0,1fr)]">
+              <div className="pointer-events-auto relative z-10 justify-self-start">
                 <OverlayModeToggle
                   overlayMode={overlayMode}
-                  setOverlayMode={setOverlayMode}
+                  setOverlayMode={chooseOverlay}
                   open={overlayMenuOpen}
                   onOpenChange={setOverlayMenuOpen}
                 />
               </div>
 
-              {recentTools.length > 0 && (
-                <div className="pointer-events-auto hidden xl:flex items-center gap-1 rounded-xl border border-border/70 bg-card/90 backdrop-blur-md px-2 py-1.5 shadow-lg">
-                  <span className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">最近</span>
-                  {recentTools.slice(0, 8).map((tool) => {
-                    const info = TOOL_INFO[tool];
-                    if (!info) return null;
-                    const isSelected = state.selectedTool === tool;
-                    const disabled = info.cost > 0 && state.stats.money < info.cost;
-                    return (
-                      <button
-                        key={tool}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => setTool(tool)}
-                        title={`${m(info.name)} · $${info.cost}`}
-                        className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
-                          isSelected ? 'border-primary bg-primary/15' : 'border-transparent hover:bg-muted/70'
-                        } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
-                      >
-                        <ToolThumb tool={tool} pack={currentStyle} size={26} />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <BuildDock
+                onDistricts={openDistricts}
+                group={buildGroup}
+                pinned={pinned}
+                togglePin={togglePin}
+                onGroup={group => {
+                  if (group) {
+                    closeDistricts();
+                    setSelectedTile(null);
+                    setPickingTool(false);
+                  }
+                  setBuildGroup(group);
+                }}
+                onSelect={chooseTool}
+                picking={pickingTool}
+                onPick={changePickingTool}
+                onCatalog={showCatalog}
+              />
 
-              <div className="flex items-end gap-3 [&>*]:pointer-events-auto">
-                <ViewRotateControl viewRotation={viewRotation} onRotate={rotateView} />
-                {!miniMapCollapsed && (
-                  <MiniMap onNavigate={(x, y) => setNavigationTarget({ x, y })} viewport={viewport} viewRotation={viewRotation} />
-                )}
-                <button
-                  type="button"
-                  onClick={() => setMiniMapCollapsed(prev => !prev)}
-                  title={miniMapCollapsed ? '展开小地图 (M)' : '折叠小地图 (M)'}
-                  className="flex h-10 items-center gap-1.5 rounded-lg border border-border/70 bg-card/90 px-3 text-xs font-medium shadow-lg backdrop-blur-md hover:bg-card transition-colors"
-                >
-                  <MapIcon className="w-4 h-4 text-primary" />
-                  <span className="hidden lg:inline">{miniMapCollapsed ? '地图' : '收起'}</span>
-                </button>
-              </div>
+              <MapControls ref={mapControls} showMiniMap={showMiniMap} toggleMiniMap={toggleMiniMap}
+                onNavigate={navigateMap} onRotate={turnCamera} />
             </div>
-            
+
             {/* Multiplayer Players Indicator（左上，避开右上角地块信息面板） */}
-            {isMultiplayer && (
-              <div className="absolute top-4 left-4 z-20">
+            {!planning && isMultiplayer && (
+              <div className={`absolute z-20 left-4 ${citizen.map ? 'top-28' : 'top-4'}`}>
                 <div className="bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 shadow-lg min-w-[120px]">
                   <div className="flex items-center gap-2 text-sm text-white">
                     {roomCode && (
@@ -679,21 +763,23 @@ export default function Game({ onExit }: { onExit?: () => void }) {
         {state.activePanel === 'budget' && <BudgetPanel />}
         {state.activePanel === 'statistics' && <StatisticsPanel />}
         {state.activePanel === 'advisors' && <AdvisorsPanel />}
+        {citizenFeedPanel}
         {state.activePanel === 'yearbook' && <YearbookPanel />}
         {state.activePanel === 'blueprint' && <BlueprintPanel selectedTile={selectedTile} />}
         {state.activePanel === 'settings' && <SettingsPanel />}
         
         <VinnieDialog open={showVinnieDialog} onOpenChange={setShowVinnieDialog} />
-        <CommandMenu />
+        <CommandMenu onSelectTool={chooseTool} />
+        <BuildCatalogDialog
+          open={catalog !== null}
+          initialGroup={catalog?.group}
+          initialSection={catalog?.section}
+          onSelect={chooseTool}
+          onOpenChange={open => { if (!open) setCatalog(null); }}
+        />
         <ShortcutsHelp />
         
-        {/* Tip Toast for helping new players */}
-        <TipToast
-          message={currentTip || ''}
-          isVisible={isTipVisible}
-          onContinue={onTipContinue}
-          onSkipAll={onTipSkipAll}
-        />
+        {tipToast}
       </div>
     </TooltipProvider>
   );

@@ -1,3 +1,4 @@
+import { motorEntrance } from './frontage';
 /**
  * IsoCity 公交线路规划（真实线路）
  *
@@ -12,7 +13,10 @@
 
 import type { Tile } from '@/types/game';
 import { isCarRoadType, isRoadBridgeTrack } from '@/lib/roadTypes';
+import { allowsRoadStep, hasRoadTravel } from '@/games/isocity/roadNet/travel';
 import { isVehicleGateType } from '@/games/isocity/types/orientation';
+import type { CarDirection } from '@/components/game/types';
+import { allowsLaneMove, createLaneFlowLookup } from '@/components/game/trafficSystem';
 
 export interface BusStopNode {
   /** 站牌（或总站）建筑左上角坐标 */
@@ -44,6 +48,13 @@ export interface BusLine {
   stopPathIndices: number[];
   /** 环线长度（格） */
   length: number;
+  /**
+   * 对向环线路径（车场 → 末站 → … → 首站 → 车场），同样首尾为车场出入口道路格。
+   * 双向对开时反向车沿此路径行驶；若反向路段受单行道限制无法拼接则缺省（只开单向）。
+   */
+  reversePath?: { x: number; y: number }[];
+  /** 对向环线上每个站牌的停靠下标（与 stops 原顺序一一对应） */
+  reverseStopPathIndices?: number[];
 }
 
 export interface TransitPlanConfig {
@@ -75,7 +86,7 @@ export function isBusRoadTile(grid: Tile[][], gridSize: number, x: number, y: nu
   if (!b) return false;
   if (b.type === 'bridge') return isRoadBridgeTrack(b.bridgeTrackType);
   if (isVehicleGateType(b.type)) return true;
-  return isCarRoadType(b.type);
+  return isCarRoadType(b.type) || hasRoadTravel(grid[y][x], 'motor');
 }
 
 /**
@@ -97,7 +108,7 @@ export function findRoadAccess(
       for (let gx = x - r; gx <= x + width - 1 + r; gx++) {
         // 只取环上的格子（不在内圈矩形内）
         const insideInner = gx >= x - r + 1 && gx <= x + width - 1 + r - 1 && gy >= y - r + 1 && gy <= y + height - 1 + r - 1;
-        if (insideInner) continue;
+        if (insideInner || grid[gy]?.[gx]?.terrainSpan) continue;
         if (isBusRoadTile(grid, gridSize, gx, gy)) return { x: gx, y: gy };
       }
     }
@@ -111,7 +122,7 @@ export function collectBusDepots(grid: Tile[][], gridSize: number): BusStopNode[
   for (let y = 0; y < gridSize; y++) {
     for (let x = 0; x < gridSize; x++) {
       if (grid[y]?.[x]?.building.type !== 'bus_terminal') continue;
-      const access = findRoadAccess(grid, gridSize, x, y, 2, 2, 2);
+      const access = motorEntrance(grid, x, y, 2) ?? findRoadAccess(grid, gridSize, x, y, 2, 2, 2);
       if (!access) continue;
       depots.push({ x, y, roadX: access.x, roadY: access.y });
     }
@@ -159,6 +170,9 @@ export function findRoadPath(
 
   const DX = [-1, 1, 0, 0];
   const DY = [0, 0, -1, 1];
+  const DIRS: CarDirection[] = ['north', 'south', 'east', 'west'];
+  // 公交车也按路面箭头顺行：不逆行、只在路口格转弯 / 掉头
+  const flowLookup = createLaneFlowLookup(grid, gridSize);
   let found = false;
 
   while (head < tail && tail < queue.length) {
@@ -169,6 +183,7 @@ export function findRoadPath(
     }
     const cx = cur % gridSize;
     const cy = (cur / gridSize) | 0;
+    const fromFlow = flowLookup.at(cx, cy);
     for (let d = 0; d < 4; d++) {
       const nx = cx + DX[d];
       const ny = cy + DY[d];
@@ -176,6 +191,8 @@ export function findRoadPath(
       const nIdx = ny * gridSize + nx;
       if (visited[nIdx]) continue;
       if (!isBusRoadTile(grid, gridSize, nx, ny)) continue;
+      if (!allowsRoadStep(grid[cy][cx], grid[ny][nx], DIRS[d], 'motor', grid)) continue;
+      if (!allowsLaneMove(fromFlow, DIRS[d], flowLookup.at(nx, ny))) continue;
       visited[nIdx] = 1;
       prev[nIdx] = cur;
       if (tail >= queue.length) continue;
@@ -209,12 +226,15 @@ function roadDistanceField(grid: Tile[][], gridSize: number, sx: number, sy: num
   queue[tail++] = startIdx;
   const DX = [-1, 1, 0, 0];
   const DY = [0, 0, -1, 1];
+  const DIRS: CarDirection[] = ['north', 'south', 'east', 'west'];
+  const flowLookup = createLaneFlowLookup(grid, gridSize);
 
   while (head < tail) {
     const cur = queue[head++];
     const cx = cur % gridSize;
     const cy = (cur / gridSize) | 0;
     const nd = dist[cur] + 1;
+    const fromFlow = flowLookup.at(cx, cy);
     for (let d = 0; d < 4; d++) {
       const nx = cx + DX[d];
       const ny = cy + DY[d];
@@ -222,6 +242,8 @@ function roadDistanceField(grid: Tile[][], gridSize: number, sx: number, sy: num
       const nIdx = ny * gridSize + nx;
       if (dist[nIdx] !== -1) continue;
       if (!isBusRoadTile(grid, gridSize, nx, ny)) continue;
+      if (!allowsRoadStep(grid[cy][cx], grid[ny][nx], DIRS[d], 'motor', grid)) continue;
+      if (!allowsLaneMove(fromFlow, DIRS[d], flowLookup.at(nx, ny))) continue;
       dist[nIdx] = nd;
       queue[tail++] = nIdx;
     }
@@ -333,6 +355,16 @@ export function planBusLines(
     stopPathIndices = result.indices;
     if (path.length < 8 || stopPathIndices.length < 2) continue;
 
+    // 对向环线：按站序倒序再拼一圈（沿路网箭头合法行驶），用于双向对开；拼不出则只开单向
+    let reversePath: { x: number; y: number }[] | undefined;
+    let reverseStopPathIndices: number[] | undefined;
+    const revResult = buildLoop([...chosen].reverse());
+    if (revResult && revResult.path.length >= 8 && revResult.indices.length === chosen.length) {
+      reversePath = revResult.path;
+      // 还原为与 stops 原顺序一一对应的下标
+      reverseStopPathIndices = chosen.map((_, i) => revResult.indices[chosen.length - 1 - i]);
+    }
+
     // 去掉与其它线路完全重复的站牌集合（同一批站只开一条线）
     const signature = chosen.map((s) => `${s.x},${s.y}`).sort().join('|');
     if (lines.some((l) => l.stops.map((s) => `${s.x},${s.y}`).sort().join('|') === signature)) continue;
@@ -347,6 +379,8 @@ export function planBusLines(
       path,
       stopPathIndices,
       length: path.length - 1,
+      reversePath,
+      reverseStopPathIndices,
     });
     lineSeq++;
   }
@@ -355,15 +389,30 @@ export function planBusLines(
 }
 
 /**
+ * 公交时段需求系数：早晚高峰加密班次，深夜减班（与轨道 trainDemandFactor 同一套作息）。
+ * 配车数 = 基础配车 × 该系数（向上取整），用于 busFleetSizes。
+ */
+export function busDemandFactor(hour: number): number {
+  const h = ((hour % 24) + 24) % 24;
+  if ((h >= 7 && h < 9) || (h >= 17 && h < 19)) return 1.3;
+  if (h >= 22 || h < 5) return 0.6;
+  if ((h >= 5 && h < 7) || (h >= 11 && h < 14)) return 0.9;
+  return 1.0;
+}
+
+/**
  * 按线路长度分配配车数（与车辆系统实际投放一致）：
- * 每条线 1–3 辆（约每 22 格 1 辆），并受全城车辆上限 maxBuses 约束。
+ * 每条线 1–4 辆（约每 22 格 1 辆，再乘以时段需求系数 demandFactor），并受全城车辆上限 maxBuses 约束。
  * 返回与 lines 同序的配车数数组。
  */
-export function busFleetSizes(lines: BusLine[], maxBuses: number): number[] {
+export function busFleetSizes(lines: BusLine[], maxBuses: number, demandFactor: number = 1): number[] {
   const sizes: number[] = [];
   let remaining = Math.max(0, maxBuses);
+  const factor = Math.max(0.5, Math.min(1.5, demandFactor));
   for (const line of lines) {
-    const want = Math.max(1, Math.min(3, Math.floor(line.length / 22) + 1));
+    const base = Math.max(1, Math.min(3, Math.floor(line.length / 22) + 1));
+    // 高峰四舍五入加密（1.3 倍 → 2 辆的线加到 3 辆），平峰/深夜减班
+    const want = Math.max(1, Math.min(4, Math.round(base * factor)));
     const assign = Math.min(want, remaining);
     sizes.push(assign);
     remaining -= assign;
@@ -379,6 +428,6 @@ export function hasBusService(grid: Tile[][], gridSize: number): boolean {
 /** 线路签名：用于车辆系统判断线路是否发生变化，避免每次放建筑都重置公交 */
 export function busLineSignature(lines: BusLine[]): string {
   return lines
-    .map((l) => `${l.id}:${l.depotRoad.x},${l.depotRoad.y}:${l.length}:${l.stopPathIndices.join(',')}`)
+    .map((l) => `${l.id}:${l.depotRoad.x},${l.depotRoad.y}:${l.length}:${l.reversePath?.length ?? 0}:${l.stopPathIndices.join(',')}:${(l.reverseStopPathIndices ?? []).join(',')}`)
     .join('|');
 }

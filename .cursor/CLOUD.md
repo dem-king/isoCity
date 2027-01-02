@@ -1,12 +1,10 @@
-# IsoCity & IsoCoaster - Development Guide
+# IsoCity - Development Guide
 
 ## Overview
 
-This repository contains two isometric simulation games:
-- **IsoCity** (`/`) - City builder with traffic, pedestrians, and economy simulation
-- **IsoCoaster** (`/coaster`) - Theme park builder with rides and guests
+IsoCity is a 3D city builder with traffic, pedestrians and an economy simulation.
 
-**Tech Stack**: Next.js 16 + React 19 + TypeScript + TailwindCSS + HTML5 Canvas
+**Tech Stack**: Next.js 16 + React 19 + TypeScript + TailwindCSS + Three.js
 
 ## Quick Reference
 
@@ -22,7 +20,7 @@ This repository contains two isometric simulation games:
 - **Frontend-only**: No database or backend required for core functionality
 - **State storage**: localStorage (client-side)
 - **Supabase**: Optional, only for Co-op multiplayer features
-- **Rendering**: Custom HTML5 Canvas engine (no external game libraries)
+- **Rendering**: Three.js and WebGL 2 for the city, HTML5 Canvas for the minimap and terrain previews
 - **Hot reload**: Dev server uses Turbopack for fast compilation (~700ms ready time)
 
 ## Known Lint Warnings
@@ -31,7 +29,5 @@ The codebase has pre-existing React Hooks warnings (`react-hooks/set-state-in-ef
 
 ## Routes
 
-- `/` - IsoCity main game
-- `/coaster` - IsoCoaster theme park builder
+- `/` and `/city` - IsoCity menu and game
 - `/coop/[roomCode]` - IsoCity multiplayer
-- `/coaster/coop/[roomCode]` - IsoCoaster multiplayer

@@ -1,12 +1,18 @@
 // Multiplayer types for co-op gameplay
 
-import { Tool as IsoCityTool, GameState as IsoCityGameState, Budget, BridgeTrackType } from '@/types/game';
-import { Tool as CoasterTool, GameState as CoasterGameState } from '@/games/coaster/types';
-import { ParkSettings } from '@/games/coaster/types/economy';
-import { CoasterType } from '@/games/coaster/types/tracks';
+import type { RoadNameTarget } from '@/games/isocity/roadNames';
+import type { DistrictEdit } from '@/games/isocity/districts';
+import type { DecorOrientation } from '@/games/isocity/types/orientation';
+import type { FreeRoadDraft } from '@/games/isocity/roadNet';
+import type { FreeFenceDraft } from '@/games/isocity/freeFence';
+import type { ElevatedRoadTool } from '@/games/isocity/elevated';
+import type { Tool, GameState, Budget, BridgeTrackType } from '@/types/game';
 
-export type MultiplayerGameState = IsoCityGameState | CoasterGameState;
-export type MultiplayerTool = IsoCityTool | CoasterTool;
+export type MultiplayerGameState = GameState;
+export type Placement = {
+  x: number; y: number; tool: Tool; style?: string; orientation?: DecorOrientation; streetAim?: [number, number];
+  freeLot?: [number, number, number];
+};
 
 // Base action properties
 interface BaseAction {
@@ -15,35 +21,25 @@ interface BaseAction {
 }
 
 // Game actions that get synced via Supabase Realtime
-export type GameAction =
-  | (BaseAction & { type: 'place'; x: number; y: number; tool: MultiplayerTool; style?: string })
-  | (BaseAction & { type: 'placeBatch'; placements: Array<{ x: number; y: number; tool: MultiplayerTool; style?: string }> })
-  | (BaseAction & { type: 'bulldoze'; x: number; y: number })
-  | (BaseAction & { type: 'setTaxRate'; rate: number })
-  | (BaseAction & { type: 'setBudget'; key: keyof Budget; funding: number })
-  | (BaseAction & { type: 'setSpeed'; speed: 0 | 1 | 2 | 3 })
-  | (BaseAction & { type: 'setDisasters'; enabled: boolean })
-  | (BaseAction & { type: 'createBridges'; pathTiles: Array<{ x: number; y: number }>; trackType: BridgeTrackType })
-  | (BaseAction & { type: 'setParkSettings'; settings: Partial<ParkSettings> })
-  | (BaseAction & { type: 'coasterStartBuild'; coasterType: CoasterType; coasterId: string })
-  | (BaseAction & { type: 'coasterFinishBuild' })
-  | (BaseAction & { type: 'coasterCancelBuild' })
-  | (BaseAction & { type: 'fullState'; state: MultiplayerGameState })
-  | (BaseAction & { type: 'tick'; tickData: TickData });
+export type GameAction = BaseAction & GameActionInput;
 
 // Action input types (without timestamp and playerId, which are added automatically)
-export type PlaceAction = { type: 'place'; x: number; y: number; tool: MultiplayerTool; style?: string };
-export type PlaceBatchAction = { type: 'placeBatch'; placements: Array<{ x: number; y: number; tool: MultiplayerTool; style?: string }> };
+export type PlaceAction = { type: 'place' } & Placement;
+export type PlaceBatchAction = { type: 'placeBatch'; placements: Placement[] };
 export type BulldozeAction = { type: 'bulldoze'; x: number; y: number };
 export type SetTaxRateAction = { type: 'setTaxRate'; rate: number };
 export type SetBudgetAction = { type: 'setBudget'; key: keyof Budget; funding: number };
 export type SetSpeedAction = { type: 'setSpeed'; speed: 0 | 1 | 2 | 3 };
 export type SetDisastersAction = { type: 'setDisasters'; enabled: boolean };
-export type CreateBridgesAction = { type: 'createBridges'; pathTiles: Array<{ x: number; y: number }>; trackType: BridgeTrackType };
-export type SetParkSettingsAction = { type: 'setParkSettings'; settings: Partial<ParkSettings> };
-export type CoasterStartBuildAction = { type: 'coasterStartBuild'; coasterType: CoasterType; coasterId: string };
-export type CoasterFinishBuildAction = { type: 'coasterFinishBuild' };
-export type CoasterCancelBuildAction = { type: 'coasterCancelBuild' };
+export type RoadAction =
+  | { type: 'drawRoad'; draft: FreeRoadDraft }
+  | { type: 'drawFence'; draft: FreeFenceDraft; gridSize: number }
+  | { type: 'terrain'; tool: Tool; path: Array<{ x: number; y: number }>; brush: number; gridSize: number }
+  | { type: 'terrainResize'; city: string; gridSize: number; delta: 30 | -30 }
+  | { type: 'editDistrict'; edit: DistrictEdit; gridSize: number }
+  | { type: 'orientBuilding'; x: number; y: number; orientation: DecorOrientation; gridSize: number }
+  | { type: 'nameRoad'; target: RoadNameTarget; name: string };
+export type CreateBridgesAction = { type: 'createBridges'; pathTiles: Array<{ x: number; y: number }>; trackType: BridgeTrackType | ElevatedRoadTool };
 export type FullStateAction = { type: 'fullState'; state: MultiplayerGameState };
 export type TickAction = { type: 'tick'; tickData: TickData };
 
@@ -55,11 +51,8 @@ export type GameActionInput =
   | SetBudgetAction
   | SetSpeedAction
   | SetDisastersAction
+  | RoadAction
   | CreateBridgesAction
-  | SetParkSettingsAction
-  | CoasterStartBuildAction
-  | CoasterFinishBuildAction
-  | CoasterCancelBuildAction
   | FullStateAction
   | TickAction;
 
@@ -70,12 +63,12 @@ export interface TickData {
   day: number;
   hour: number;
   tick: number;
-  stats: IsoCityGameState['stats'];
+  stats: GameState['stats'];
   // Only send changed tiles to minimize bandwidth
   changedTiles?: Array<{
     x: number;
     y: number;
-    tile: IsoCityGameState['grid'][0][0];
+    tile: GameState['grid'][0][0];
   }>;
 }
 
@@ -107,7 +100,7 @@ export interface RoomData {
 export interface AwarenessState {
   player: Player;
   cursor?: { x: number; y: number };
-  selectedTool?: MultiplayerTool;
+  selectedTool?: Tool;
 }
 
 // Word lists for random name generation

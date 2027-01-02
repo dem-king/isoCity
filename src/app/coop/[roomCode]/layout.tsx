@@ -8,9 +8,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { roomCode } = await params;
   const code = roomCode.toUpperCase();
   
-  const title = `Join co-op ${code}`;
+  const title = `加入共建房间 ${code}`;
   const fullTitle = `大帅哥城市 — ${title}`;
-  const description = `You've been invited to build a city together! Join room ${code} to start playing.`;
+  const description = `加入房间 ${code}，和朋友一起建造 3D 城市。`;
 
   return {
     title,

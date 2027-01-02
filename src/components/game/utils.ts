@@ -1,9 +1,14 @@
+import { freeBuildingAt } from '@/games/isocity/freeBuildings';
 import { Tile } from '@/types/game';
-import type { WorldClock } from '@/games/isocity/types/realism';
+import type { RoadNet } from '@/games/isocity/roadNet/types';
+import { canCrossFreeGrid } from '@/games/isocity/roadNet/gridConnections';
+import { allowsRoadStep, hasRoadTravel } from '@/games/isocity/roadNet/travel';
+import type { WorldClock, TileCoord } from '@/games/isocity/types/realism';
 import { CarDirection, TILE_WIDTH, TILE_HEIGHT } from './types';
 import { OPPOSITE_DIRECTION } from './constants';
-import { getViewRotation, getRotationGridSize, viewToWorld } from './viewRotation';
+import { allowsLaneMove, createLaneFlowLookup, type LaneFlowLookup } from './trafficSystem';
 import {
+  getOneWayAxis,
   isCarRoadType,
   isRoadType,
   isBikeAllowedType,
@@ -13,15 +18,29 @@ import {
   isSlowRoadType,
 } from '@/lib/roadTypes';
 import { getGateAxis, isPedestrianGateType, isVehicleGateType } from '@/games/isocity/types/orientation';
+import {
+  ELEVATED_DIRS,
+  deckLevel,
+  elevatedAt,
+  rampIndex,
+  rampLength,
+  type RoadLevel,
+  rampHeightAt,
+  rampEntryLevel,
+  rampExitLevel,
+} from '@/games/isocity/elevated';
+import { elevatedPassage, roadPositionKey } from '@/games/isocity/elevatedTravel';
+import { levelFromMeters } from '@/games/isocity/roadHeight';
+import { roadsideLot } from './roadsideLots';
 
-// PERF: Pre-allocated typed arrays for BFS pathfinding to reduce GC pressure
-// Max path length of 2048 nodes should be sufficient for most city sizes
-const MAX_PATH_LENGTH = 2048;
-const BFS_QUEUE_X = new Int16Array(MAX_PATH_LENGTH);
-const BFS_QUEUE_Y = new Int16Array(MAX_PATH_LENGTH);
-const BFS_PARENT_X = new Int16Array(MAX_PATH_LENGTH); // Parent index for path reconstruction
-const BFS_PARENT_Y = new Int16Array(MAX_PATH_LENGTH);
-const BFS_VISITED = new Uint8Array(256 * 256); // Max 256x256 grid size
+// 地面按地块复用，桥面只记录本次搜索访问的节点。高程以整数分米编码，避免浮点索引。
+let bfsQueue = new Int32Array(0);
+let bfsParent = new Int32Array(0);
+const bfsDeckParent = new Map<number, number>();
+
+function bfsHeight(key: number, total: number): RoadLevel {
+  return key < total ? 0 : levelFromMeters(Math.floor(key / total) / 10);
+}
 
 export function clockForRendering(clock: WorldClock, weatherEnabled: boolean): WorldClock {
   return weatherEnabled ? clock : { ...clock, weather: 'clear', weatherIntensity: 0 };
@@ -38,31 +57,26 @@ export function isRoadTile(gridData: Tile[][], gridSizeValue: number, x: number,
   if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
   const tile = gridData[y]?.[x];
-  if (!tile?.building) return false;
+  if (!tile?.building || tile.elevated?.ramp) return false;
   const type = tile.building.type;
   // Road bridges are valid, rail/high-speed viaduct bridges are not
   if (type === 'bridge') {
     return isRoadBridgeTrack(tile.building.bridgeTrackType);
   }
-  if (type === 'pedestrian_path') return includePedestrian;
   if (isVehicleGateType(type)) return true;
-  if (isCarRoadType(type)) return true;
+  if (isCarRoadType(type) || hasRoadTravel(tile, 'motor')) return true;
   // 自行车道只供行人 / 骑行者使用，机动车不可通行
   return includePedestrian && isRoadType(type);
 }
 
-// One-way roads derive their axis from neighbouring roads; `flipped` reverses the flow.
-function getOneWayAxis(gridData: Tile[][], gridSizeValue: number, x: number, y: number): 'ns' | 'ew' {
-  const ns = isRoadTile(gridData, gridSizeValue, x - 1, y) || isRoadTile(gridData, gridSizeValue, x + 1, y);
-  const ew = isRoadTile(gridData, gridSizeValue, x, y - 1) || isRoadTile(gridData, gridSizeValue, x, y + 1);
-  return ns && !ew ? 'ns' : ew && !ns ? 'ew' : 'ns';
-}
-
 export function getOneWayDirection(gridData: Tile[][], gridSizeValue: number, x: number, y: number): CarDirection | null {
   const tile = gridData[y]?.[x];
-  if (!tile || tile.building.type !== 'road_oneway') return null;
+  // 曲线的入口、出口方向可能不同，按实际跨过的格边判断，不能猜网格主轴。
+  if (!tile || tile.roadEdgeId) return null;
+  if (tile.building.roadDirection) return tile.building.roadDirection;
+  if (tile.building.type !== 'road_oneway') return null;
   const flipped = tile.building.flipped === true;
-  return getOneWayAxis(gridData, gridSizeValue, x, y) === 'ns'
+  return getOneWayAxis(gridData, gridSizeValue, x, y, true) !== 'ew'
     ? (flipped ? 'south' : 'north')
     : (flipped ? 'west' : 'east');
 }
@@ -119,10 +133,16 @@ export function getGateLaneFactor(
 
 // Check if a car can enter a tile from a given direction
 // Bridges can only be entered along their orientation (ns bridges: north/south, ew bridges: east/west)
-function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x: number, y: number, direction: CarDirection): boolean {
+export function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x: number, y: number, direction: CarDirection): boolean {
   if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
   const tile = gridData[y]?.[x];
   if (!tile) return false;
+  const step = CAR_DIRECTION_STEP[direction];
+  const from = gridData[y - step.dy]?.[x - step.dx];
+  if (!allowsRoadStep(from, tile, direction, 'motor', gridData)) return false;
+  if (from?.building.type === 'bridge' && from.building.bridgeOrientation &&
+      from.building.bridgeOrientation !== (step.dx ? 'ns' : 'ew')) return false;
+  if (blocksVehicleGateEntry(gridData, gridSizeValue, x - step.dx, y - step.dy, direction)) return false;
   
   // If it's a bridge, check if the direction matches the bridge orientation
   if (tile.building.type === 'bridge') {
@@ -144,10 +164,10 @@ function canEnterTileFromDirection(gridData: Tile[][], gridSizeValue: number, x:
   }
   
   // Regular roads can be entered from any direction; one-way roads only from their flow direction
-  if (tile.building.type === 'road_oneway') {
+  if (!tile.roadEdgeId && tile.building.type === 'road_oneway') {
     return direction === getOneWayDirection(gridData, gridSizeValue, x, y);
   }
-  return isCarRoadType(tile.building.type);
+  return isCarRoadType(tile.building.type) || hasRoadTravel(tile, 'motor');
 }
 
 // Get available direction options from a tile
@@ -158,7 +178,7 @@ const CAR_DIRECTION_STEP: Record<CarDirection, { dx: number; dy: number }> = {
   west: { dx: 0, dy: 1 },
 };
 
-export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x: number, y: number): CarDirection[] {
+export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x: number, y: number, includeRamps = false): CarDirection[] {
   const options: CarDirection[] = [];
   const currentOneWay = getOneWayDirection(gridData, gridSizeValue, x, y);
   const candidates: { dir: CarDirection; nx: number; ny: number }[] = [
@@ -170,6 +190,10 @@ export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x
 
   for (const { dir, nx, ny } of candidates) {
     if (currentOneWay && dir !== currentOneWay) continue;
+    if (includeRamps && gridData[ny]?.[nx]?.elevated?.ramp) {
+      if (canVehicleEnterCell(gridData, gridSizeValue, nx, ny, dir, 0)) options.push(dir);
+      continue;
+    }
     if (!isRoadTile(gridData, gridSizeValue, nx, ny)) continue;
     if (!canEnterTileFromDirection(gridData, gridSizeValue, nx, ny, dir)) continue;
     // 死胡同门道（穿过门洞后不是可继续车行的路）：不主动拐进去，避免车辆进门后原地掉头
@@ -187,7 +211,28 @@ export function getDirectionOptions(gridData: Tile[][], gridSizeValue: number, x
   return options;
 }
 
-// Pick next direction for vehicle movement
+/**
+ * 机动车可走的下一步方向：在道路连通（getDirectionOptions）的基础上叠加车道规则
+ * （靠右行驶 + 按路面箭头行驶，见 allowsLaneMove）。普通单格双向路不受影响。
+ */
+export function getVehicleDirectionOptions(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  flowLookup?: LaneFlowLookup
+): CarDirection[] {
+  const lookup = flowLookup ?? createLaneFlowLookup(gridData, gridSizeValue);
+  const from = lookup.at(x, y);
+  const options: CarDirection[] = [];
+  for (const dir of getDirectionOptions(gridData, gridSizeValue, x, y)) {
+    const step = CAR_DIRECTION_STEP[dir];
+    if (allowsLaneMove(from, dir, lookup.at(x + step.dx, y + step.dy))) options.push(dir);
+  }
+  return options;
+}
+
+// Pick next direction for vehicle movement（遵守车道规则：不逆行、只在路口格转弯）
 // On bridges, cars can only go straight (no turning)
 // Cars can only enter bridges from valid directions matching the bridge orientation
 export function pickNextDirection(
@@ -197,42 +242,39 @@ export function pickNextDirection(
   x: number,
   y: number
 ): CarDirection | null {
-  const options = getDirectionOptions(gridData, gridSizeValue, x, y);
-  if (options.length === 0) return null;
-  
+  const geoOptions = getDirectionOptions(gridData, gridSizeValue, x, y);
+  if (geoOptions.length === 0) return null;
+
+  const flowLookup = createLaneFlowLookup(gridData, gridSizeValue);
+  const validOptions = getVehicleDirectionOptions(gridData, gridSizeValue, x, y, flowLookup);
+  if (validOptions.length === 0) return null;
+
   // Check if current tile is a bridge or vehicle gate - if so, only allow going straight
   const currentTile = gridData[y]?.[x];
   if (currentTile && (currentTile.building.type === 'bridge' || isVehicleGateType(currentTile.building.type))) {
     // On a bridge or inside a gate opening, only continue in the same direction (no turning)
-    if (options.includes(previousDirection)) {
+    if (validOptions.includes(previousDirection)) {
       return previousDirection;
     }
     // If we can't continue straight, fall back to normal behavior
   }
-  
-  // Filter out directions that would enter a bridge from an invalid angle
-  // For each direction, check if the target tile can be entered from that direction
-  const validOptions = options.filter(dir => {
-    const offset = CAR_DIRECTION_STEP[dir];
-    const targetX = x + offset.dx;
-    const targetY = y + offset.dy;
-    return canEnterTileFromDirection(gridData, gridSizeValue, targetX, targetY, dir);
-  });
-  
-  if (validOptions.length === 0) return null;
-  
+
   const incoming = getOppositeDirection(previousDirection);
   const filtered = validOptions.filter(dir => dir !== incoming);
   const pool = filtered.length > 0 ? filtered : validOptions;
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-// PERF: Pre-allocated arrays for findNearestRoadToBuilding BFS
-const ROAD_BFS_MAX_SIZE = 4096; // Max tiles to check
-const ROAD_BFS_QUEUE_X = new Int16Array(ROAD_BFS_MAX_SIZE);
-const ROAD_BFS_QUEUE_Y = new Int16Array(ROAD_BFS_MAX_SIZE);
-const ROAD_BFS_QUEUE_DIST = new Int16Array(ROAD_BFS_MAX_SIZE);
-const ROAD_BFS_VISITED = new Uint8Array(256 * 256); // Max 256x256 grid
+// The old search expanded distance 20 and inspected its neighbours too.
+// Keep that range independent of map size, including after several expansions.
+const ROAD_RADIUS = 21;
+const ROAD_STRIDE = 2 * ROAD_RADIUS + 1;
+const ROAD_BFS_MAX_SIZE = ROAD_STRIDE ** 2;
+const ROAD_BFS_QUEUE_X = new Int32Array(ROAD_BFS_MAX_SIZE);
+const ROAD_BFS_QUEUE_Y = new Int32Array(ROAD_BFS_MAX_SIZE);
+const ROAD_BFS_QUEUE_DIST = new Uint8Array(ROAD_BFS_MAX_SIZE);
+const ROAD_BFS_VISITED = new Uint16Array(ROAD_BFS_MAX_SIZE);
+let roadSearchId = 0;
 
 // Direction offsets for 8-directional search
 const ADJ_DX = [-1, 1, 0, 0, -1, -1, 1, 1];
@@ -247,34 +289,33 @@ export function findNearestRoadToBuilding(
   buildingY: number,
   includePedestrian = false
 ): { x: number; y: number } | null {
+  if (freeBuildingAt(gridData, buildingX, buildingY)) {
+    const front = roadsideLot(gridData, buildingX, buildingY)?.front;
+    if (!front || !includePedestrian && !isCarRoadType(front.kind)) return null;
+    return isRoadTile(gridData, gridSizeValue, front.access.x, front.access.y, includePedestrian) ? front.access : null;
+  }
+  if (!Number.isInteger(buildingX) || !Number.isInteger(buildingY)) return null;
   // Check adjacent tiles first (distance 1) - including diagonals
   for (let d = 0; d < 8; d++) {
     const nx = buildingX + ADJ_DX[d];
     const ny = buildingY + ADJ_DY[d];
-    if (isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
+    if (!gridData[ny]?.[nx]?.terrainSpan && isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
       return { x: nx, y: ny };
     }
   }
   
-  // For larger grids or edge cases, use optimized BFS
-  const maxIdx = gridSizeValue * gridSizeValue;
-  if (maxIdx > ROAD_BFS_VISITED.length) {
-    // Fallback to string-based Set for very large grids
-    return findNearestRoadLegacy(gridData, gridSizeValue, buildingX, buildingY, includePedestrian);
+  if (++roadSearchId > 0xffff) {
+    ROAD_BFS_VISITED.fill(0);
+    roadSearchId = 1;
   }
-  
-  // Clear visited array for the area we need
-  for (let i = 0; i < maxIdx; i++) {
-    ROAD_BFS_VISITED[i] = 0;
-  }
-  
+  const center = ROAD_RADIUS * ROAD_STRIDE + ROAD_RADIUS;
   // BFS using pre-allocated arrays
   let queueHead = 0;
   let queueTail = 1;
   ROAD_BFS_QUEUE_X[0] = buildingX;
   ROAD_BFS_QUEUE_Y[0] = buildingY;
   ROAD_BFS_QUEUE_DIST[0] = 0;
-  ROAD_BFS_VISITED[buildingY * gridSizeValue + buildingX] = 1;
+  ROAD_BFS_VISITED[center] = roadSearchId;
   
   while (queueHead < queueTail && queueTail < ROAD_BFS_MAX_SIZE) {
     const cx = ROAD_BFS_QUEUE_X[queueHead];
@@ -282,7 +323,7 @@ export function findNearestRoadToBuilding(
     const dist = ROAD_BFS_QUEUE_DIST[queueHead];
     queueHead++;
     
-    if (dist > 20) break; // Max search distance
+    if (dist >= ROAD_RADIUS) break;
     
     for (let d = 0; d < 8; d++) {
       const nx = cx + ADJ_DX[d];
@@ -290,11 +331,11 @@ export function findNearestRoadToBuilding(
       
       if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
       
-      const visitedIdx = ny * gridSizeValue + nx;
-      if (ROAD_BFS_VISITED[visitedIdx]) continue;
-      ROAD_BFS_VISITED[visitedIdx] = 1;
+      const visitedIdx = center + (ny - buildingY) * ROAD_STRIDE + nx - buildingX;
+      if (ROAD_BFS_VISITED[visitedIdx] === roadSearchId) continue;
+      ROAD_BFS_VISITED[visitedIdx] = roadSearchId;
       
-      if (isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
+      if (!gridData[ny]?.[nx]?.terrainSpan && isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
         return { x: nx, y: ny };
       }
       
@@ -308,44 +349,13 @@ export function findNearestRoadToBuilding(
   return null;
 }
 
-// Legacy fallback for very large grids
-function findNearestRoadLegacy(
-  gridData: Tile[][],
-  gridSizeValue: number,
-  buildingX: number,
-  buildingY: number,
-  includePedestrian = false
-): { x: number; y: number } | null {
-  const queue: { x: number; y: number; dist: number }[] = [{ x: buildingX, y: buildingY, dist: 0 }];
-  const visited = new Set<number>(); // PERF: Use numeric keys
-  visited.add(buildingY * gridSizeValue + buildingX);
-  
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (current.dist > 20) break;
-    
-    for (let d = 0; d < 8; d++) {
-      const nx = current.x + ADJ_DX[d];
-      const ny = current.y + ADJ_DY[d];
-      
-      if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
-      
-      const key = ny * gridSizeValue + nx;
-      if (visited.has(key)) continue;
-      visited.add(key);
-      
-      if (isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) {
-        return { x: nx, y: ny };
-      }
-      
-      queue.push({ x: nx, y: ny, dist: current.dist + 1 });
-    }
-  }
-  
-  return null;
+/** 居民、货车和过境车可顺行穿越高架；停车、公交和应急服务继续使用地面寻路。 */
+export function findDrivingPath(grid: Tile[][], size: number, x: number, y: number, toX: number, toY: number) {
+  return findPathOnRoads(grid, size, x, y, toX, toY, false, true, true);
 }
 
 // 若起点或终点已在道路上，必须走到该格。只有建筑才需要就近寻找接入道路。
+// respectLaneFlow = true 时按车道规则寻路（机动车顺行、不逆行，只在路口格转弯；行人不受此限）。
 // PERF: Uses pre-allocated typed arrays to avoid GC pressure from path copying
 export function findPathOnRoads(
   gridData: Tile[][],
@@ -354,8 +364,10 @@ export function findPathOnRoads(
   startY: number,
   targetX: number,
   targetY: number,
-  includePedestrian = false
-): { x: number; y: number }[] | null {
+  includePedestrian = false,
+  respectLaneFlow = false,
+  allowElevated = false
+): TileCoord[] | null {
   const targetRoad = isRoadTile(gridData, gridSizeValue, targetX, targetY, includePedestrian)
     ? { x: targetX, y: targetY }
     : findNearestRoadToBuilding(gridData, gridSizeValue, targetX, targetY, includePedestrian);
@@ -371,143 +383,67 @@ export function findPathOnRoads(
     return [{ x: startRoad.x, y: startRoad.y }];
   }
   
-  // PERF: Clear visited array only for the area we need (faster than full clear)
-  // Using numeric keys: index = y * gridSize + x
-  const maxIdx = gridSizeValue * gridSizeValue;
-  if (maxIdx > BFS_VISITED.length) {
-    // Fallback to old method for very large grids
-    return findPathOnRoadsLegacy(gridData, gridSizeValue, startRoad, targetRoad, includePedestrian);
-  }
-  
-  // Clear visited (only the portion we'll use)
-  for (let i = 0; i < maxIdx; i++) {
-    BFS_VISITED[i] = 0;
-  }
-  
-  // BFS using pre-allocated arrays
+  // 居民自驾与货车可走高架。坡上两个方向各占一个入口层，同一坐标的上下层互不影响。
+  const layered = allowElevated && !includePedestrian;
+  const total = gridSizeValue * gridSizeValue;
+  if (bfsQueue.length < total) bfsQueue = new Int32Array(total);
+  if (bfsParent.length < total) bfsParent = new Int32Array(total);
   let queueHead = 0;
   let queueTail = 1;
-  BFS_QUEUE_X[0] = startRoad.x;
-  BFS_QUEUE_Y[0] = startRoad.y;
-  BFS_PARENT_X[0] = -1; // -1 indicates start node
-  BFS_PARENT_Y[0] = -1;
-  BFS_VISITED[startRoad.y * gridSizeValue + startRoad.x] = 1;
-  
-  // Direction offsets
-  const DX = [-1, 1, 0, 0];
-  const DY = [0, 0, -1, 1];
-  
+  const start = startRoad.y * gridSizeValue + startRoad.x;
+  bfsQueue[0] = start;
+  // 0 表示未访问，父节点用 index + 1 存储，-1 表示起点。
+  bfsParent[start] = -1;
+  const flow = respectLaneFlow || layered ? createLaneFlowLookup(gridData, gridSizeValue) : undefined;
   let foundIdx = -1;
-  
-  while (queueHead < queueTail && queueTail < MAX_PATH_LENGTH) {
-    const cx = BFS_QUEUE_X[queueHead];
-    const cy = BFS_QUEUE_Y[queueHead];
-    const currentIdx = queueHead;
-    queueHead++;
-    
-    // Check if we reached the target road
-    if (cx === targetRoad.x && cy === targetRoad.y) {
+  while (queueHead < queueTail) {
+    const currentIdx = bfsQueue[queueHead++];
+    const flat = currentIdx % total;
+    const cx = flat % gridSizeValue;
+    const cy = (flat / gridSizeValue) | 0;
+    const level = bfsHeight(currentIdx, total);
+    if (level === 0 && cx === targetRoad.x && cy === targetRoad.y) {
       foundIdx = currentIdx;
       break;
     }
-    
-    for (let d = 0; d < 4; d++) {
-      const nx = cx + DX[d];
-      const ny = cy + DY[d];
-      
+    const exit = layered ? levelAfterLeavingTile(gridData, gridSizeValue, cx, cy, level) : 0;
+    const directions = layered
+      ? getVehicleDirectionOptionsAtLevel(gridData, gridSizeValue, cx, cy, level, flow)
+      : ELEVATED_DIRS;
+    for (const dir of directions) {
+      const step = CAR_DIRECTION_STEP[dir];
+      const nx = cx + step.dx;
+      const ny = cy + step.dy;
       if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
-      
-      const visitedIdx = ny * gridSizeValue + nx;
-      if (BFS_VISITED[visitedIdx]) continue;
-      if (!isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) continue;
-      
-      BFS_VISITED[visitedIdx] = 1;
-      BFS_QUEUE_X[queueTail] = nx;
-      BFS_QUEUE_Y[queueTail] = ny;
-      BFS_PARENT_X[queueTail] = cx;
-      BFS_PARENT_Y[queueTail] = cy;
-      queueTail++;
-    }
-  }
-  
-  if (foundIdx === -1) return null;
-  
-  // Reconstruct path by walking back through parents
-  const pathReverse: { x: number; y: number }[] = [];
-  let idx = foundIdx;
-  
-  // Walk back through the BFS tree to reconstruct path
-  while (idx >= 0) {
-    pathReverse.push({ x: BFS_QUEUE_X[idx], y: BFS_QUEUE_Y[idx] });
-    
-    // Find parent index by searching queue
-    const px = BFS_PARENT_X[idx];
-    const py = BFS_PARENT_Y[idx];
-    
-    if (px === -1) break; // Reached start
-    
-    // Search backwards for parent position in queue
-    let parentIdx = -1;
-    for (let i = idx - 1; i >= 0; i--) {
-      if (BFS_QUEUE_X[i] === px && BFS_QUEUE_Y[i] === py) {
-        parentIdx = i;
-        break;
+      const index = roadPositionKey(gridSizeValue, nx, ny, exit);
+      if (exit ? bfsDeckParent.has(index) : bfsParent[index]) continue;
+      if (!layered) {
+        if (!isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) continue;
+        if (includePedestrian ? !allowsRoadStep(gridData[cy][cx], gridData[ny][nx], dir, 'pedestrian', gridData) :
+            !canEnterTileFromDirection(gridData, gridSizeValue, nx, ny, dir)) continue;
+        if (flow && !allowsLaneMove(flow.at(cx, cy), dir, flow.at(nx, ny))) continue;
       }
+      if (exit) bfsDeckParent.set(index, currentIdx);
+      else bfsParent[index] = currentIdx + 1;
+      if (queueTail === bfsQueue.length) {
+        const larger = new Int32Array(queueTail * 2);
+        larger.set(bfsQueue);
+        bfsQueue = larger;
+      }
+      bfsQueue[queueTail++] = index;
     }
-    idx = parentIdx;
   }
-  
-  // Reverse to get path from start to target
-  return pathReverse.reverse();
-}
 
-// Legacy implementation for very large grids (fallback)
-function findPathOnRoadsLegacy(
-  gridData: Tile[][],
-  gridSizeValue: number,
-  startRoad: { x: number; y: number },
-  targetRoad: { x: number; y: number },
-  includePedestrian = false
-): { x: number; y: number }[] | null {
-  const queue: { x: number; y: number; path: { x: number; y: number }[] }[] = [
-    { x: startRoad.x, y: startRoad.y, path: [{ x: startRoad.x, y: startRoad.y }] }
-  ];
-  const visited = new Set<string>();
-  visited.add(`${startRoad.x},${startRoad.y}`);
-  
-  const directions = [
-    { dx: -1, dy: 0 },
-    { dx: 1, dy: 0 },
-    { dx: 0, dy: -1 },
-    { dx: 0, dy: 1 },
-  ];
-  
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    
-    if (current.x === targetRoad.x && current.y === targetRoad.y) {
-      return current.path;
-    }
-    
-    for (const { dx, dy } of directions) {
-      const nx = current.x + dx;
-      const ny = current.y + dy;
-      const key = `${nx},${ny}`;
-      
-      if (nx < 0 || ny < 0 || nx >= gridSizeValue || ny >= gridSizeValue) continue;
-      if (visited.has(key)) continue;
-      if (!isRoadTile(gridData, gridSizeValue, nx, ny, includePedestrian)) continue;
-      
-      visited.add(key);
-      queue.push({
-        x: nx,
-        y: ny,
-        path: [...current.path, { x: nx, y: ny }],
-      });
-    }
+  const pathReverse: TileCoord[] = [];
+  for (let idx = foundIdx; idx >= 0; idx = idx < total ? bfsParent[idx] - 1 : bfsDeckParent.get(idx)!) {
+    const level = bfsHeight(idx, total);
+    const flat = idx % total;
+    const x = flat % gridSizeValue, y = (flat / gridSizeValue) | 0;
+    pathReverse.push(level ? { x, y, level } : { x, y });
   }
-  
-  return null;
+  for (let i = 0; i < queueTail; i++) if (bfsQueue[i] < total) bfsParent[bfsQueue[i]] = 0;
+  if (bfsDeckParent.size) bfsDeckParent.clear();
+  return foundIdx < 0 ? null : pathReverse.reverse();
 }
 
 // ============================================================================
@@ -530,6 +466,7 @@ export function isTraversableTileForMode(
   const tile = gridData[y]?.[x];
   if (!tile?.building) return false;
   const type = tile.building.type;
+  if (hasRoadTravel(tile, mode)) return true;
   if (type === 'bridge') {
     return isRoadBridgeTrack(tile.building.bridgeTrackType);
   }
@@ -550,6 +487,8 @@ export function canEnterTileForMode(
   if (!isTraversableTileForMode(gridData, gridSizeValue, x, y, mode)) return false;
   const tile = gridData[y]?.[x];
   if (!tile?.building) return false;
+  const step = CAR_DIRECTION_STEP[direction];
+  if (!allowsRoadStep(gridData[y - step.dy]?.[x - step.dx], tile, direction, mode, gridData)) return false;
   if (tile.building.type === 'bridge') {
     const orientation = tile.building.bridgeOrientation;
     if (orientation === 'ns') return direction === 'north' || direction === 'south';
@@ -564,7 +503,7 @@ export function canEnterTileForMode(
       : direction === 'east' || direction === 'west';
   }
   // 非机动车顺向驶入单行道（不逆行进入），行人不受单行道限制
-  if (tile.building.type === 'road_oneway' && mode !== 'pedestrian') {
+  if (!tile.roadEdgeId && tile.building.type === 'road_oneway' && mode !== 'pedestrian') {
     return direction === getOneWayDirection(gridData, gridSizeValue, x, y);
   }
   return true;
@@ -617,6 +556,12 @@ export function findNearestTileForMode(
 ): { x: number; y: number } | null {
   if (!Number.isFinite(buildingX) || !Number.isFinite(buildingY)) return null;
   if (buildingX < 0 || buildingY < 0 || buildingX >= gridSizeValue || buildingY >= gridSizeValue) return null;
+  if (freeBuildingAt(gridData, buildingX, buildingY)) {
+    const front = roadsideLot(gridData, buildingX, buildingY)?.front;
+    if (!front || (mode === 'ebike' && !isEBikeAllowedType(front.kind))) return null;
+    return isTraversableTileForMode(gridData, gridSizeValue, front.access.x, front.access.y, mode) ? front.access : null;
+  }
+  if (!Number.isInteger(buildingX) || !Number.isInteger(buildingY)) return null;
   if (isTraversableTileForMode(gridData, gridSizeValue, buildingX, buildingY, mode)) {
     return { x: buildingX, y: buildingY };
   }
@@ -634,7 +579,7 @@ export function findNearestTileForMode(
       const key = ny * gridSizeValue + nx;
       if (visited.has(key)) continue;
       visited.add(key);
-      if (isTraversableTileForMode(gridData, gridSizeValue, nx, ny, mode)) {
+      if (!gridData[ny]?.[nx]?.terrainSpan && isTraversableTileForMode(gridData, gridSizeValue, nx, ny, mode)) {
         return { x: nx, y: ny };
       }
       queue.push({ x: nx, y: ny, dist: cur.dist + 1 });
@@ -807,61 +752,198 @@ export function getDirectionToTile(fromX: number, fromY: number, toX: number, to
   return null;
 }
 
-// Project VIEW-space grid coordinates onto the screen (pure isometric projection).
-// The main renderer iterates the rotated view grid and calls this directly.
-export function viewGridToScreen(x: number, y: number, offsetX: number, offsetY: number): { screenX: number; screenY: number } {
-  const screenX = (x - y) * (TILE_WIDTH / 2) + offsetX;
-  const screenY = (x + y) * (TILE_HEIGHT / 2) + offsetY;
-  return { screenX, screenY };
+// Aircraft and ships use fixed isometric coordinates for their routes and speeds.
+// Only their 3D models apply terrain height and camera rotation.
+export function gridToScreen(x: number, y: number, offsetX: number, offsetY: number) {
+  return { screenX: (x - y) * TILE_WIDTH / 2 + offsetX, screenY: (x + y) * TILE_HEIGHT / 2 + offsetY };
 }
 
-// Convert WORLD grid coordinates to screen coordinates (isometric, view-rotation aware).
-// Entity systems (vehicles, trains, boats, planes, particles, lighting...) work in world
-// coordinates and call this, so their screen positions follow the current view rotation.
-export function gridToScreen(x: number, y: number, offsetX: number, offsetY: number): { screenX: number; screenY: number } {
-  const rotation = getViewRotation();
-  const gridSize = getRotationGridSize();
-  if (rotation !== 0 && gridSize > 0) {
-    // World -> view rotation around the map centre (see viewRotation.ts).
-    const n1 = gridSize - 1;
-    let vx: number;
-    let vy: number;
-    if (rotation === 1) {
-      vx = n1 - y;
-      vy = x;
-    } else if (rotation === 2) {
-      vx = n1 - x;
-      vy = n1 - y;
-    } else {
-      vx = y;
-      vy = n1 - x;
+export function screenToGridFloat(screenX: number, screenY: number, offsetX: number, offsetY: number) {
+  const x = (screenX - offsetX) / TILE_WIDTH - 0.5;
+  const y = (screenY - offsetY) / TILE_HEIGHT - 0.5;
+  return { gridX: x + y, gridY: y - x };
+}
+
+export function screenToGrid(screenX: number, screenY: number, offsetX: number, offsetY: number) {
+  const { gridX, gridY } = screenToGridFloat(screenX, screenY, offsetX, offsetY);
+  return { gridX: Math.round(gridX), gridY: Math.round(gridY) };
+}
+
+// ============================================================================
+// 高架层通行规则（地面、高架主线、上下匝道与跨层联络匝道）
+// ============================================================================
+
+/**
+ * 指定层上的机动车道判定（含车辆当前所在格）：
+ *  - level 0：地面机动车道（沿用 isRoadTile）+ 上匝道（车辆驶上匝道时仍在 0 层）
+ *  - level > 0：对应高度的高架主线及从该高度进入的匝道
+ */
+export function isMotorRoadAtLevel(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  level: RoadLevel
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
+  const tile = gridData[y]?.[x];
+  if (!tile?.building) return false;
+  if (level || tile.elevated?.ramp) return !!elevatedPassage(gridData, x, y, level);
+  return isRoadTile(gridData, gridSizeValue, x, y);
+}
+
+/**
+ * 车辆（当前处于 level 层）沿 direction 驶入 (x, y) 是否合法。
+ * 匝道只有一个合法进入方向：上匝道从低端（地面层）驶入，下匝道从高端（高架层）驶入。
+ */
+export function canVehicleEnterCell(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  direction: CarDirection,
+  level: RoadLevel
+): boolean {
+  if (x < 0 || y < 0 || x >= gridSizeValue || y >= gridSizeValue) return false;
+  const tile = gridData[y]?.[x];
+  if (!tile?.building) return false;
+  const e = tile.elevated;
+  const step = CAR_DIRECTION_STEP[direction];
+  const from = gridData[y - step.dy]?.[x - step.dx];
+  const source = from?.elevated?.ramp ? from.elevated : elevatedAt(from, level);
+  if (source?.oneWay && source.oneWay.to !== direction) return false;
+  if (!level && e?.ramp && !allowsRoadStep(from, tile, direction)) return false;
+  if (level || e?.ramp) {
+    const passage = elevatedPassage(gridData, x, y, level);
+    if (!passage || (passage.entry && passage.entry !== direction)) return false;
+    if (!e?.ramp) return true;
+    // 坡道的高低两端只能接对应的主线和地面，不能通过断坡或直接串入另一条坡道。
+    const uphill = level === (e.baseLevel ?? 0);
+    const remaining = uphill ? rampLength(e) - rampIndex(e) : rampIndex(e) + 1;
+    const endX = x + remaining * step.dx;
+    const endY = y + remaining * step.dy;
+    const endLevel = uphill ? deckLevel(e) : e.baseLevel;
+    if (endLevel) {
+      const end = elevatedPassage(gridData, endX, endY, endLevel);
+      return !!end && !end.ramp && (!end.entry || end.entry === direction);
     }
-    return viewGridToScreen(vx, vy, offsetX, offsetY);
+    return isRoadTile(gridData, gridSizeValue, endX, endY) &&
+      canEnterTileFromDirection(gridData, gridSizeValue, endX, endY, direction);
   }
-  return viewGridToScreen(x, y, offsetX, offsetY);
+  if (!isRoadTile(gridData, gridSizeValue, x, y)) return false;
+  return canEnterTileFromDirection(gridData, gridSizeValue, x, y, direction);
 }
 
-// Convert screen coordinates to WORLD grid coordinates (inverse of gridToScreen).
-export function screenToGrid(screenX: number, screenY: number, offsetX: number, offsetY: number): { gridX: number; gridY: number } {
-  // Adjust for the fact that tile centers are offset by half a tile from gridToScreen coordinates
-  // gridToScreen returns the top-left corner of the bounding box, but the visual center of the
-  // diamond tile is at (screenX + TILE_WIDTH/2, screenY + TILE_HEIGHT/2)
-  const adjustedX = screenX - offsetX - TILE_WIDTH / 2;
-  const adjustedY = screenY - offsetY - TILE_HEIGHT / 2;
-  
-  const viewX = (adjustedX / (TILE_WIDTH / 2) + adjustedY / (TILE_HEIGHT / 2)) / 2;
-  const viewY = (adjustedY / (TILE_HEIGHT / 2) - adjustedX / (TILE_WIDTH / 2)) / 2;
-  
-  // Round in view space (closest tile center), then map back to world space
-  const roundedViewX = Math.round(viewX);
-  const roundedViewY = Math.round(viewY);
-
-  const rotation = getViewRotation();
-  const gridSize = getRotationGridSize();
-  if (rotation !== 0 && gridSize > 0) {
-    const world = viewToWorld(roundedViewX, roundedViewY, gridSize, rotation);
-    return { gridX: world.x, gridY: world.y };
+/** 指定层上当前格可驶向的方向（匝道内只允许沿坡向直行） */
+export function getDirectionOptionsAtLevel(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  level: RoadLevel
+): CarDirection[] {
+  const tile = gridData[y]?.[x];
+  if (!tile) return [];
+  if (!level && !tile.elevated?.ramp) {
+    return isRoadTile(gridData, gridSizeValue, x, y) ? getDirectionOptions(gridData, gridSizeValue, x, y, true) : [];
   }
+  const passage = elevatedPassage(gridData, x, y, level);
+  if (!passage) return [];
+  if (passage.exit) {
+    const dir = passage.exit;
+    const step = CAR_DIRECTION_STEP[dir];
+    return canVehicleEnterCell(gridData, gridSizeValue, x + step.dx, y + step.dy, dir, passage.exitLevel) ? [dir] : [];
+  }
+  const options: CarDirection[] = [];
+  for (const dir of ELEVATED_DIRS) {
+    const step = CAR_DIRECTION_STEP[dir];
+    const nx = x + step.dx;
+    const ny = y + step.dy;
+    if (canVehicleEnterCell(gridData, gridSizeValue, nx, ny, dir, level)) options.push(dir);
+  }
+  return options;
+}
 
-  return { gridX: roundedViewX, gridY: roundedViewY };
+/** 分层版机动车方向选项：level 0 在地面车道规则基础上追加“上匝道入口”；高架按同层连通与单行出口通行 */
+export function getVehicleDirectionOptionsAtLevel(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  level: RoadLevel,
+  flowLookup?: LaneFlowLookup,
+  roadNet?: RoadNet
+): CarDirection[] {
+  const directions = getDirectionOptionsAtLevel(gridData, gridSizeValue, x, y, level);
+  const hereTile = gridData[y]?.[x];
+  if (level || hereTile?.elevated?.ramp) return directions;
+  // 自由道路格：格内沿曲线行驶，不受网格车道箭头约束
+  if (hereTile?.roadEdgeId) {
+    return roadNet ? directions.filter(dir => canCrossFreeGrid(roadNet, gridData, x, y, dir)) : directions;
+  }
+  const lookup = flowLookup ?? createLaneFlowLookup(gridData, gridSizeValue);
+  const from = lookup.at(x, y);
+  const options: CarDirection[] = [];
+  for (const dir of directions) {
+    const step = CAR_DIRECTION_STEP[dir];
+    if (roadNet && !canCrossFreeGrid(roadNet, gridData, x, y, dir)) continue;
+    if (allowsLaneMove(from, dir, lookup.at(x + step.dx, y + step.dy))) options.push(dir);
+  }
+  return options;
+}
+
+/** 分层版下一方向选择（匝道内强制直行；地面桥梁 / 门道仍只许直行；高架出入口有向通行） */
+export function pickNextDirectionAtLevel(
+  previousDirection: CarDirection,
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  level: RoadLevel,
+  roadNet?: RoadNet
+): CarDirection | null {
+  const base = getVehicleDirectionOptionsAtLevel(gridData, gridSizeValue, x, y, level, undefined, roadNet);
+  if (base.length === 0) return null;
+  const tile = gridData[y]?.[x];
+  if (tile?.elevated?.ramp) {
+    return base.includes(previousDirection) ? previousDirection : base[0];
+  }
+  if (level === 0 && tile && (tile.building.type === 'bridge' || isVehicleGateType(tile.building.type))) {
+    if (base.includes(previousDirection)) return previousDirection;
+  }
+  const incoming = getOppositeDirection(previousDirection);
+  const filtered = base.filter(dir => dir !== incoming);
+  const pool = filtered.length > 0 ? filtered : base;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/** 车辆驶离 (x, y) 格后所处的层：离开匝道时切换到对端层 */
+export function levelAfterLeavingTile(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  x: number,
+  y: number,
+  level: RoadLevel
+): RoadLevel {
+  const e = gridData[y]?.[x]?.elevated;
+  if (e?.ramp) return rampExitLevel(e, level);
+  return level;
+}
+
+/** 车辆渲染高程。0 为地面，每单位为 7.2 米，匝道与坡面使用同一条曲线。 */
+export function vehicleElevationUnits(
+  gridData: Tile[][],
+  gridSizeValue: number,
+  tileX: number,
+  tileY: number,
+  level: RoadLevel,
+  progress: number
+): number {
+  if (tileX < 0 || tileY < 0 || tileX >= gridSizeValue || tileY >= gridSizeValue) return level;
+  const e = gridData[tileY]?.[tileX]?.elevated;
+  if (e?.ramp) {
+    return rampHeightAt(e, rampEntryLevel(e, level) === (e.baseLevel ?? 0) ? progress : 1 - progress);
+  }
+  return level;
 }

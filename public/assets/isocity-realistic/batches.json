@@ -1,0 +1,130 @@
+[
+  {
+    "id": "mansion:0:3",
+    "lod": "near",
+    "instances": 1,
+    "calls": 1,
+    "triangles": 8589,
+    "instanceBytes": 68
+  },
+  {
+    "id": "mansion:0:3",
+    "lod": "near",
+    "instances": 5,
+    "calls": 1,
+    "triangles": 42945,
+    "instanceBytes": 340
+  },
+  {
+    "id": "mansion:0:3",
+    "lod": "near",
+    "instances": 14,
+    "calls": 1,
+    "triangles": 120246,
+    "instanceBytes": 952
+  },
+  {
+    "id": "mansion:0:3",
+    "lod": "far",
+    "instances": 64,
+    "calls": 1,
+    "triangles": 67840,
+    "instanceBytes": 4352
+  },
+  {
+    "id": "shop:0:3",
+    "lod": "near",
+    "instances": 1,
+    "calls": 1,
+    "triangles": 8592,
+    "instanceBytes": 68
+  },
+  {
+    "id": "shop:0:3",
+    "lod": "near",
+    "instances": 5,
+    "calls": 1,
+    "triangles": 42960,
+    "instanceBytes": 340
+  },
+  {
+    "id": "shop:0:3",
+    "lod": "near",
+    "instances": 14,
+    "calls": 1,
+    "triangles": 120288,
+    "instanceBytes": 952
+  },
+  {
+    "id": "shop:0:3",
+    "lod": "far",
+    "instances": 64,
+    "calls": 1,
+    "triangles": 39168,
+    "instanceBytes": 4352
+  },
+  {
+    "id": "modern:0:0",
+    "lod": "near",
+    "instances": 1,
+    "calls": 1,
+    "triangles": 13664,
+    "instanceBytes": 68
+  },
+  {
+    "id": "modern:0:0",
+    "lod": "near",
+    "instances": 5,
+    "calls": 1,
+    "triangles": 68320,
+    "instanceBytes": 340
+  },
+  {
+    "id": "modern:0:0",
+    "lod": "near",
+    "instances": 14,
+    "calls": 1,
+    "triangles": 191296,
+    "instanceBytes": 952
+  },
+  {
+    "id": "modern:0:0",
+    "lod": "far",
+    "instances": 64,
+    "calls": 1,
+    "triangles": 120576,
+    "instanceBytes": 4352
+  },
+  {
+    "id": "normal:city_hall",
+    "lod": "near",
+    "instances": 1,
+    "calls": 1,
+    "triangles": 11881,
+    "instanceBytes": 68
+  },
+  {
+    "id": "normal:city_hall",
+    "lod": "near",
+    "instances": 5,
+    "calls": 1,
+    "triangles": 59405,
+    "instanceBytes": 340
+  },
+  {
+    "id": "normal:city_hall",
+    "lod": "near",
+    "instances": 14,
+    "calls": 1,
+    "triangles": 166334,
+    "instanceBytes": 952
+  },
+  {
+    "id": "normal:city_hall",
+    "lod": "far",
+    "instances": 64,
+    "calls": 1,
+    "triangles": 69696,
+    "instanceBytes": 4352
+  }
+]
